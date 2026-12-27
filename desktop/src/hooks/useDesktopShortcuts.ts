@@ -7,6 +7,7 @@ export interface UseDesktopShortcutsDeps {
   keybindings: DesktopKeybindings;
   previewSupported: boolean;
   paletteOpen: boolean;
+  globalSearchOpen?: boolean;
   projectModalOpen: boolean;
   orchModalOpen: boolean;
   settingsOpen: boolean;
@@ -24,6 +25,7 @@ export interface UseDesktopShortcutsDeps {
   setPreviewOpen: React.Dispatch<React.SetStateAction<boolean>>;
   onOpenTranscriptSearch?: () => void;
   onCloseTranscriptSearch?: () => void;
+  onOpenGlobalSearch?: () => void;
   onOpenPromptJump?: () => void;
   onToggleTerminal: () => void;
   onToggleSidebar: () => void;
@@ -41,6 +43,7 @@ export function useDesktopShortcuts({
   keybindings,
   previewSupported,
   paletteOpen,
+  globalSearchOpen = false,
   projectModalOpen,
   orchModalOpen,
   settingsOpen,
@@ -58,6 +61,7 @@ export function useDesktopShortcuts({
   setPreviewOpen,
   onOpenTranscriptSearch,
   onCloseTranscriptSearch,
+  onOpenGlobalSearch,
   onOpenPromptJump,
   onToggleTerminal,
   onToggleSidebar,
@@ -81,6 +85,7 @@ export function useDesktopShortcuts({
       );
       const anyModalOpen =
         paletteOpen ||
+        globalSearchOpen ||
         promptJumpOpen ||
         projectModalOpen ||
         orchModalOpen ||
@@ -119,10 +124,23 @@ export function useDesktopShortcuts({
 
       const mod = e.ctrlKey || e.metaKey;
       if (
+        mod &&
+        e.shiftKey &&
+        !e.altKey &&
+        e.key.toLowerCase() === 'f' &&
+        !anyModalOpen &&
+        onOpenGlobalSearch
+      ) {
+        e.preventDefault();
+        onOpenGlobalSearch();
+        return;
+      }
+      if (
         activeThreadId &&
         !activeOrchRunId &&
         !blockingModalOpen &&
         !paletteOpen &&
+        !globalSearchOpen &&
         !promptJumpOpen &&
         !hasDomOverlay &&
         mod &&
@@ -258,6 +276,7 @@ export function useDesktopShortcuts({
     onAdjustZoom,
     onCloseTranscriptSearch,
     onInterruptTurn,
+    onOpenGlobalSearch,
     onOpenPromptJump,
     onOpenTranscriptSearch,
     onResetToHome,
@@ -270,6 +289,7 @@ export function useDesktopShortcuts({
     onToggleTerminal,
     orchModalOpen,
     paletteOpen,
+    globalSearchOpen,
     pendingTurn,
     previewSupported,
     projectModalOpen,

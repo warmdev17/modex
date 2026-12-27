@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Loader2, Target, Trash2 } from 'lucide-react';
 import { ChatGlyph } from './icons/ChatGlyph';
-import { QuotaWindowBar, fmtCompactTokens } from './UsagePopover';
+import { SessionInsightsCard } from './SessionInsightsCard';
+import { QuotaWindowBar } from './UsagePopover';
 import { Skeleton } from './Skeleton';
 import type { Dict } from '../i18n/strings';
 import {
@@ -12,8 +13,10 @@ import {
   partitionSubagents,
   permissionProfileLabel,
 } from '../lib/parsers';
-import type { AgentInfo, SessionGoal, SessionPermissionState, SessionUsage, SubagentFilter, SubagentItem } from '../lib/types';
+import type { AgentInfo, ChatMessage, SessionGoal, SessionPermissionState, SessionUsage, SubagentFilter, SubagentItem } from '../lib/types';
 import type { ModexWSClient } from '../lib/wsClient';
+
+const EMPTY_MESSAGES: ChatMessage[] = [];
 
 function subagentStatusText(status: string, t: Dict): string {
   switch (status.trim().toLowerCase()) {
@@ -56,6 +59,7 @@ interface SessionInspectorProps {
   permissionState: SessionPermissionState | null;
   agents: AgentInfo[];
   subagents?: SubagentItem[];
+  messages?: ChatMessage[];
   usage: SessionUsage | null;
   loadingUsage?: boolean;
   goal: SessionGoal | null;
@@ -76,6 +80,7 @@ export function SessionInspector({
   permissionState,
   agents,
   subagents = [],
+  messages = EMPTY_MESSAGES,
   usage,
   loadingUsage = false,
   goal,
@@ -108,10 +113,9 @@ export function SessionInspector({
   const agInfo = agents.find((a) => a.id === activeAgent);
   const supportsGoals = Boolean(activeThreadId) && (agInfo?.capabilities.includes('goals') ?? false);
 
-  const ctxPct =
-    usage?.contextTokens && usage?.contextWindow && usage.contextWindow > 0
-      ? Math.min(100, Math.round((usage.contextTokens / usage.contextWindow) * 100))
-      : null;
+  const hasQuotaData = Boolean(
+    usage && (usage.groups.length > 0 || usage.primary || usage.secondary),
+  );
 
   const saveGoal = async () => {
     const obj = goalDraft.trim();
@@ -325,31 +329,11 @@ export function SessionInspector({
             </div>
           ))}
         </div>
-      ) : usage && (
+      ) : hasQuotaData && usage && (
         <div className="mx-card">
           <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--mx-subtext)' }}>
-            {t.contextWindow} & {t.quotaUsage}
+            {t.quotaUsage}
           </div>
-
-          {ctxPct !== null && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12 }}>
-                <span>{t.contextWindow}</span>
-                <span className="mono tabular">
-                  {fmtCompactTokens(usage.contextTokens)} / {fmtCompactTokens(usage.contextWindow)} ({ctxPct}%)
-                </span>
-              </div>
-              <div className="mx-progress-track">
-                <div
-                  className="mx-progress-fill"
-                  style={{
-                    width: `${ctxPct}%`,
-                    background: ctxPct >= 85 ? 'var(--mx-danger)' : ctxPct >= 65 ? 'var(--mx-warning)' : 'var(--mx-accent)',
-                  }}
-                />
-              </div>
-            </div>
-          )}
 
           {usage.groups.length > 0
             ? usage.groups.map((grp) => (
@@ -366,6 +350,33 @@ export function SessionInspector({
                 </div>
               )}
         </div>
+      )}
+
+      {activeThreadId && (
+        <SessionInsightsCard
+          messages={messages}
+          usage={usage}
+          title={t.sessionInsightsTitle}
+          emptyText={t.sessionInsightsEmpty}
+          labels={{
+            context: t.contextWindow,
+            noWindowData: t.insightsNoWindowData,
+            turns: t.insightsTurns,
+            turnsCount: t.insightsTurnsCount,
+            avg: t.insightsAvg,
+            max: t.insightsMax,
+            tools: t.insightsTools,
+            failed: t.insightsFailed,
+            active: t.insightsActive,
+            diffFiles: t.insightsDiffFiles,
+            fileSingular: t.insightsFileSingular,
+            filePlural: t.insightsFilePlural,
+            turnDurations: t.insightsTurnDurations,
+            noTurnTimings: t.insightsNoTurnTimings,
+            chartAria: t.insightsChartAria,
+            turnBarTitle: t.insightsTurnBarTitle,
+          }}
+        />
       )}
 
       {supportsGoals && (

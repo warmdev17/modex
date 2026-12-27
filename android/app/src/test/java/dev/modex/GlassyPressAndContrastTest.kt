@@ -195,15 +195,15 @@ class GlassyPressAndContrastTest {
         assertTrue(glassyReduced.alpha > glassy.alpha)
         assertEquals(0.5.dp, modexGlassBorder(p, ModexUiStyle.BASIC).width)
         assertEquals(0.75.dp, modexGlassBorder(p, ModexUiStyle.GLASSY).width)
-        assertEquals(0.89f, modexGlassSurfaceColor(p.mantle, p, ModexUiStyle.GLASSY, strong = true, enhancedEffects = true).alpha, 0.004f)
-        assertEquals(0.80f, modexGlassSurfaceColor(p.mantle, p, ModexUiStyle.GLASSY, strong = false, enhancedEffects = true).alpha, 0.004f)
-        assertEquals(0.94f, modexGlassSurfaceColor(p.mantle, p, ModexUiStyle.GLASSY, strong = true, enhancedEffects = false).alpha, 0.004f)
-        assertEquals(0.91f, modexGlassSurfaceColor(p.mantle, p, ModexUiStyle.GLASSY, strong = false, enhancedEffects = false).alpha, 0.004f)
+        assertEquals(0.72f, modexGlassSurfaceColor(p.mantle, p, ModexUiStyle.GLASSY, strong = true, enhancedEffects = true).alpha, 0.004f)
+        assertEquals(0.56f, modexGlassSurfaceColor(p.mantle, p, ModexUiStyle.GLASSY, strong = false, enhancedEffects = true).alpha, 0.004f)
+        assertEquals(0.82f, modexGlassSurfaceColor(p.mantle, p, ModexUiStyle.GLASSY, strong = true, enhancedEffects = false).alpha, 0.004f)
+        assertEquals(0.72f, modexGlassSurfaceColor(p.mantle, p, ModexUiStyle.GLASSY, strong = false, enhancedEffects = false).alpha, 0.004f)
         val light = MODEX_THEMES.first { !it.palette.isDark }.palette
-        assertEquals(0.91f, modexGlassSurfaceColor(light.mantle, light, ModexUiStyle.GLASSY, strong = true, enhancedEffects = true).alpha, 0.004f)
-        assertEquals(0.85f, modexGlassSurfaceColor(light.mantle, light, ModexUiStyle.GLASSY, strong = false, enhancedEffects = true).alpha, 0.004f)
-        assertEquals(0.95f, modexGlassSurfaceColor(light.mantle, light, ModexUiStyle.GLASSY, strong = true, enhancedEffects = false).alpha, 0.004f)
-        assertEquals(0.93f, modexGlassSurfaceColor(light.mantle, light, ModexUiStyle.GLASSY, strong = false, enhancedEffects = false).alpha, 0.004f)
+        assertEquals(0.78f, modexGlassSurfaceColor(light.mantle, light, ModexUiStyle.GLASSY, strong = true, enhancedEffects = true).alpha, 0.004f)
+        assertEquals(0.66f, modexGlassSurfaceColor(light.mantle, light, ModexUiStyle.GLASSY, strong = false, enhancedEffects = true).alpha, 0.004f)
+        assertEquals(0.86f, modexGlassSurfaceColor(light.mantle, light, ModexUiStyle.GLASSY, strong = true, enhancedEffects = false).alpha, 0.004f)
+        assertEquals(0.78f, modexGlassSurfaceColor(light.mantle, light, ModexUiStyle.GLASSY, strong = false, enhancedEffects = false).alpha, 0.004f)
         assertTrue(modexGlassSurfaceColor(light.mantle, light, ModexUiStyle.GLASSY, strong = false, enhancedEffects = false).alpha >
             modexGlassSurfaceColor(light.mantle, light, ModexUiStyle.GLASSY, strong = false, enhancedEffects = true).alpha)
     }
@@ -1085,6 +1085,120 @@ class GlassyPressAndContrastTest {
         assertFalse(
             "ActivityList must not hardcode palette.mantle card fill",
             activityText.contains("modexGlassSurfaceColor(palette.mantle"),
+        )
+    }
+
+    @Test
+    fun chromeEdgeFadeMaskKeepsZeroScrolledContentBehindTopAndBottomChrome() {
+        val h = 2000f
+        val both = computeChromeEdgeFadeStops(
+            heightPx = h,
+            topClearPx = 220f,
+            bottomClearPx = 300f,
+            topFadeSpanPx = 30f,
+            bottomFadeLeadPx = 30f,
+            bottomFadeInsetPx = 0f,
+        )
+        assertTrue("topZero leaked into top bar: ${both.topZeroFrac * h}", both.topZeroFrac * h >= 220f - 0.01f)
+        assertTrue("topFull dimmed resting content past 10dp: ${both.topFullFrac * h}", both.topFullFrac * h <= 250.01f)
+        assertTrue("botZero leaked into bottom chrome: ${both.botZeroFrac * h}", both.botZeroFrac * h <= 1700f + 0.01f)
+        assertTrue("botFull dimmed resting content above 10dp: ${both.botFullFrac * h}", both.botFullFrac * h >= 1670f - 0.01f)
+        assertTrue(0f <= both.topZeroFrac && both.topZeroFrac <= both.topFullFrac)
+        assertTrue(both.topFullFrac <= both.botFullFrac && both.botFullFrac <= both.botZeroFrac && both.botZeroFrac <= 1f)
+
+        val topOnly = computeChromeEdgeFadeStops(
+            heightPx = h,
+            topClearPx = 180f,
+            bottomClearPx = 0f,
+            topFadeSpanPx = 30f,
+            bottomFadeLeadPx = 30f,
+        )
+        assertEquals(180f / h, topOnly.topZeroFrac, 0.0001f)
+        assertEquals(210f / h, topOnly.topFullFrac, 0.0001f)
+        assertEquals(1f, topOnly.botFullFrac, 0.0001f)
+        assertEquals(1f, topOnly.botZeroFrac, 0.0001f)
+
+        val bottomOnly = computeChromeEdgeFadeStops(
+            heightPx = h,
+            topClearPx = 0f,
+            bottomClearPx = 240f,
+            topFadeSpanPx = 30f,
+            bottomFadeLeadPx = 30f,
+        )
+        assertEquals(0f, bottomOnly.topZeroFrac, 0.0001f)
+        assertEquals(0f, bottomOnly.topFullFrac, 0.0001f)
+        assertEquals(1730f / h, bottomOnly.botFullFrac, 0.0001f)
+        assertEquals(1760f / h, bottomOnly.botZeroFrac, 0.0001f)
+
+        val tallIme = computeChromeEdgeFadeStops(
+            heightPx = 2000f,
+            topClearPx = 220f,
+            bottomClearPx = 1300f,
+            topFadeSpanPx = 30f,
+            bottomFadeLeadPx = 30f,
+            bottomFadeInsetPx = 0f,
+        )
+        assertTrue("tall IME botZero clamped too low: ${tallIme.botZeroFrac * 2000f}", tallIme.botZeroFrac * 2000f <= 700.01f)
+        assertTrue("tall IME botFull > botZero", tallIme.botFullFrac <= tallIme.botZeroFrac)
+    }
+
+    @Test
+    fun floatingOverlaysUseOpaqueOverlayFillAndGlassyTopBarsSkipDivider() {
+        val srcCandidates = listOf(
+            java.io.File("src/main/java/dev/modex"),
+            java.io.File("app/src/main/java/dev/modex"),
+            java.io.File("android/app/src/main/java/dev/modex"),
+        )
+        val srcDir = srcCandidates.firstOrNull { it.isDirectory }
+            ?: error("Could not locate android main sources from cwd=${java.io.File(".").absolutePath}")
+
+        val popupMenu = java.io.File(srcDir, "PopupMenu.kt").readText()
+        assertTrue(
+            "PopupMenu.kt must use modexFloatingGlassOverlayColor",
+            popupMenu.contains("modexFloatingGlassOverlayColor("),
+        )
+        assertFalse(
+            "PopupMenu.kt must not fall back to sheer modexGlassSurfaceColor",
+            popupMenu.contains("modexGlassSurfaceColor("),
+        )
+
+        val modexSheets = java.io.File(srcDir, "ModexSheets.kt").readText()
+        val sheetOverlayCount = Regex("""modexFloatingGlassOverlayColor\(""").findAll(modexSheets).count()
+        assertTrue(
+            "ModexSheets.kt must use modexFloatingGlassOverlayColor for ModexAlertDialog, ModexBottomSheet, and WorkspaceFilePicker (found $sheetOverlayCount)",
+            sheetOverlayCount >= 3,
+        )
+
+        for (fileName in listOf(
+            "NativeCommandPicker.kt",
+            "ReferencePicker.kt",
+            "ComposerStrips.kt",
+            "FollowUpQueueStrip.kt",
+            "TranscriptSearch.kt",
+            "WorkspaceHeaderBanners.kt",
+        )) {
+            val text = java.io.File(srcDir, fileName).readText()
+            assertTrue(
+                "$fileName must use modexFloatingGlassOverlayColor",
+                text.contains("modexFloatingGlassOverlayColor("),
+            )
+            assertFalse(
+                "$fileName must not use sheer modexGlassSurfaceColor",
+                text.contains("modexGlassSurfaceColor("),
+            )
+        }
+        val hostReload = java.io.File(srcDir, "HostReloadCard.kt").readText()
+        assertTrue(
+            "HostReloadCard.kt floating banner must use modexFloatingGlassOverlayColor",
+            hostReload.contains("modexFloatingGlassOverlayColor("),
+        )
+
+        val themeSource = java.io.File(srcDir, "ModexTheme.kt").readText()
+        val topBarBody = themeSource.substringAfter("internal fun ModexGlassTopBar(")
+            .substringBefore("internal data class ModexPressIndication")
+        assertTrue(
+            "ModexGlassTopBar must guard its divider with if (showDivider && !glassy)",
+            topBarBody.contains("if (showDivider && !glassy)"),
         )
     }
 }

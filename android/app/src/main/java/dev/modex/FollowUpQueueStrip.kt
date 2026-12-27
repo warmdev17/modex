@@ -44,7 +44,7 @@ internal fun FollowUpQueueStrip(
     val rowShape = RoundedCornerShape(10.dp)
     Surface(
         shape = stripShape,
-        color = modexGlassSurfaceColor(palette.mantle, palette, strong = true),
+        color = modexFloatingGlassOverlayColor(palette.mantle, palette),
         border = modexGlassBorder(palette),
         modifier = Modifier.fillMaxWidth().blockSidebarSwipe(),
     ) {

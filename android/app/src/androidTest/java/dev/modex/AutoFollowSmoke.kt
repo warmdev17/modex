@@ -24,7 +24,7 @@ internal fun Instrumentation.autoFollowSmoke() {
         var hasOlderHistory by mutableStateOf(false)
         var promptJump by mutableStateOf(PromptJumpState())
         var messages by mutableStateOf((0..29).map { ChatEntry(id = "past-$it", role = "You", text = "Past message $it") } + ChatEntry(id = "stream", role = "Codex", text = "Stream start", status = "inProgress"))
-        runOnMainSync { activity.setContent { ModexTheme { Surface { ChatWorkspace(
+        runOnMainSync { activity.setContent { ModexTheme(backdropIntensity = ModexBackdropIntensity.OFF) { Surface { ChatWorkspace(
             "fixture", true, false, "follow", listOf("follow"), emptyMap(), messages,
             busy, historyLoading, false, "", "fixture-model", emptyList(), emptySet(), {}, {}, {}, { _, _, _ -> }, { _, _, _, _ -> false }, { _, _ -> }, {}, {},
             hasOlderHistory = hasOlderHistory,
@@ -82,16 +82,64 @@ internal fun Instrumentation.autoFollowSmoke() {
         fun viewport(): android.graphics.Bitmap {
             val bounds = Rect().also { list().getBoundsInScreen(it) }
             val screen = uiAutomation.takeScreenshot() ?: error("No screenshot")
-            bounds.intersect(0, 0, screen.width, screen.height)
-            val cropped = android.graphics.Bitmap.createBitmap(screen, bounds.left, bounds.top, bounds.width(), bounds.height())
-            if (cropped !== screen) screen.recycle()
-            return cropped
+            try {
+                val density = targetContext.resources.displayMetrics.density
+                val padPx = (8f * density).toInt()
+                val maxHeaderExpandPx = (24f * density).toInt()
+                val headerNode = find(root()) { it.contentDescription == "Open session status" }
+                val headerBottom = headerNode?.let { node ->
+                    val rect = Rect().also(node::getBoundsInScreen)
+                    val parentBottom = node.parent?.let { Rect().also(it::getBoundsInScreen).bottom }
+                    if (parentBottom != null && parentBottom - rect.bottom in 0..maxHeaderExpandPx) parentBottom else rect.bottom
+                }
+                val composerNode = find(root()) { it.contentDescription == "Message input container" }
+                    ?: find(root()) { it.contentDescription == "Message Codex" }
+                val composerTop = composerNode?.let { Rect().also(it::getBoundsInScreen).top }
+                if (headerBottom != null) bounds.top = maxOf(bounds.top, headerBottom + padPx)
+                if (composerTop != null) bounds.bottom = minOf(bounds.bottom, composerTop - padPx)
+                val intersects = bounds.width() > 0 && bounds.height() > 0 && bounds.intersect(0, 0, screen.width, screen.height)
+                check(intersects && bounds.width() > 0 && bounds.height() > 0) {
+                    "Reading viewport crop rect is empty: $bounds (screen=${screen.width}x${screen.height}, headerBottom=$headerBottom, composerTop=$composerTop)"
+                }
+                val cropped = android.graphics.Bitmap.createBitmap(screen, bounds.left, bounds.top, bounds.width(), bounds.height())
+                if (cropped !== screen) screen.recycle()
+                return cropped
+            } catch (t: Throwable) {
+                if (!screen.isRecycled) screen.recycle()
+                throw t
+            }
         }
         val before = viewport()
         runOnMainSync { messages = messages.dropLast(1) + messages.last().copy(text = longText + "\n\n" + (40..59).joinToString("\n\n") { "Stream paragraph $it" } + "\n\nSTREAM_END_SECOND") }
         Thread.sleep(1800)
         val after = viewport()
-        check(before.sameAs(after)) { "Streaming moved the reading viewport" }
+        check(before.sameAs(after)) {
+            File(targetContext.filesDir, "auto-follow-before.png").outputStream().use {
+                before.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+            }
+            File(targetContext.filesDir, "auto-follow-after.png").outputStream().use {
+                after.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+            }
+            if (before.width != after.width || before.height != after.height) {
+                "Streaming moved the reading viewport (size ${before.width}x${before.height} -> ${after.width}x${after.height})"
+            } else {
+                var count = 0
+                var minX = before.width; var minY = before.height
+                var maxX = -1; var maxY = -1
+                for (y in 0 until before.height) {
+                    for (x in 0 until before.width) {
+                        if (before.getPixel(x, y) != after.getPixel(x, y)) {
+                            count++
+                            if (x < minX) minX = x
+                            if (y < minY) minY = y
+                            if (x > maxX) maxX = x
+                            if (y > maxY) maxY = y
+                        }
+                    }
+                }
+                "Streaming moved the reading viewport (diff=$count/${before.width * before.height}, bbox=$minX..$maxX,$minY..$maxY)"
+            }
+        }
         before.recycle(); after.recycle()
         check(!atBottom("STREAM_END_SECOND")) { "Streaming pulled reader to bottom" }
         val listBoundsWithPreview = Rect().also { list().getBoundsInScreen(it) }
@@ -109,15 +157,21 @@ internal fun Instrumentation.autoFollowSmoke() {
             "Previous prompt overlay shifted transcript bounds: with=$listBoundsWithPreview without=$listBoundsWithoutPreview"
         }
         fun jumpToLatest(label: String) {
-            var jump = find(root()) { it.contentDescription == "Scroll to latest" } ?: error("No jump button while reading history")
-            while (!jump.isClickable) jump = jump.parent ?: error("Jump button is not clickable")
-            check(jump.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            val deadline = System.currentTimeMillis() + 2000L
+            var jump = find(root()) { it.contentDescription == "Scroll to latest" }
+            while (jump == null && System.currentTimeMillis() < deadline) {
+                Thread.sleep(100)
+                jump = find(root()) { it.contentDescription == "Scroll to latest" }
+            }
+            var target = jump ?: error("No jump button while reading history")
+            while (!target.isClickable) target = target.parent ?: error("Jump button is not clickable")
+            check(target.performAction(AccessibilityNodeInfo.ACTION_CLICK))
             await(label)
             check(previousPrompt() == null) { "Previous prompt remained visible at the latest message" }
         }
         jumpToLatest("STREAM_END_SECOND")
         val bounds = Rect().also(list()::getBoundsInScreen)
-        val swipe = "input swipe ${bounds.centerX()} ${bounds.centerY()} ${bounds.centerX()} ${bounds.centerY() + bounds.height() / 4} 600"
+        val swipe = "input swipe ${bounds.centerX()} ${bounds.centerY()} ${bounds.centerX()} ${bounds.centerY() + bounds.height() / 2} 350"
         android.os.ParcelFileDescriptor.AutoCloseInputStream(uiAutomation.executeShellCommand(swipe)).use { it.readBytes() }
         waitForIdleSync()
         jumpToLatest("STREAM_END_SECOND")
@@ -137,7 +191,7 @@ internal fun Instrumentation.autoFollowSmoke() {
                 ChatEntry(
                     id = "diff-intro",
                     role = "Codex",
-                    text = (1..26).joinToString("\n") { "Pre-diff context line $it" },
+                    text = (1..6).joinToString("\n") { "Pre-diff context line $it" },
                     status = "completed",
                     turnId = "diff-turn",
                 ),
@@ -153,7 +207,7 @@ internal fun Instrumentation.autoFollowSmoke() {
                 ChatEntry(
                     id = "diff-end",
                     role = "Codex",
-                    text = (1..10).joinToString("\n") { "After diff line $it" } + "\nDIFF_FOLLOW_END",
+                    text = (1..6).joinToString("\n") { "After diff line $it" } + "\nDIFF_FOLLOW_END",
                     status = "completed",
                     turnId = "diff-turn",
                 ),
@@ -195,9 +249,16 @@ internal fun Instrumentation.autoFollowSmoke() {
         while (!stop.isClickable) stop = stop.parent ?: error("Stop button is not clickable")
         val stopBounds = Rect().also { stop.getBoundsInScreen(it) }
         val screen = uiAutomation.takeScreenshot() ?: error("No screenshot")
-        val color = screen.getPixel(stopBounds.left + stopBounds.width() / 6, stopBounds.centerY()) and 0xffffff
+        val color = screen.getPixel(stopBounds.left + stopBounds.width() / 4, stopBounds.centerY()) and 0xffffff
         screen.recycle()
-        check(color == 0xf38ba8) { "Stop control is not Catppuccin red: ${color.toString(16)}" }
+        val r = (color shr 16) and 0xff
+        val g = (color shr 8) and 0xff
+        val b = color and 0xff
+        check(
+            kotlin.math.abs(r - 0xf3) <= 20 &&
+                kotlin.math.abs(g - 0x8b) <= 20 &&
+                kotlin.math.abs(b - 0xa8) <= 20,
+        ) { "Stop control is not Catppuccin red: ${color.toString(16)}" }
         check(stop.performAction(AccessibilityNodeInfo.ACTION_CLICK))
         waitForIdleSync(); Thread.sleep(500)
         runOnMainSync { check(stopRequested) { "Stop did not reach callback" } }

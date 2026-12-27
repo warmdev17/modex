@@ -12,7 +12,7 @@ interface PaletteAction {
   id: string;
   label: string;
   subtitle?: string;
-  icon: 'chat' | 'project' | 'mode' | 'term' | 'preview' | 'theme' | 'settings' | 'accounts' | 'host' | 'agent' | 'session' | 'orch' | 'snippets' | 'read';
+  icon: 'chat' | 'project' | 'mode' | 'term' | 'preview' | 'theme' | 'settings' | 'accounts' | 'host' | 'agent' | 'session' | 'orch' | 'snippets' | 'read' | 'search';
   agent?: string;
   run: () => void;
 }
@@ -34,6 +34,7 @@ interface CommandPaletteProps {
   onSelectOrchestratorRun?: (runId: string) => void;
   onInsertSnippet?: (s: PromptSnippet) => void;
   onMarkAllRead?: () => void;
+  onOpenGlobalSearch?: () => void;
   onTogglePreview?: () => void;
   onOpenFiles?: () => void;
   onToggleTerminal: () => void;
@@ -59,6 +60,7 @@ export function CommandPalette({
   onSelectOrchestratorRun,
   onInsertSnippet,
   onMarkAllRead,
+  onOpenGlobalSearch,
   onTogglePreview,
   onOpenFiles,
   onToggleTerminal,
@@ -81,6 +83,9 @@ export function CommandPalette({
       { id: 'act-new', label: t.newChat, subtitle: t.paletteNewChatHint, icon: 'chat', run: () => onNewChat() },
       ...(unreadCount > 0 && onMarkAllRead
         ? [{ id: 'act-mark-read', label: t.markAllRead, subtitle: `${unreadCount}`, icon: 'read' as const, run: onMarkAllRead }]
+        : []),
+      ...(onOpenGlobalSearch
+        ? [{ id: 'act-global-search', label: t.globalSearchTitle, subtitle: formatKeySpecLabel('ctrl+shift+f'), icon: 'search' as const, run: onOpenGlobalSearch }]
         : []),
       { id: 'act-proj', label: t.newProject, subtitle: t.paletteNewProjectHint, icon: 'project', run: onNewProject },
       ...(onNewOrchestratorRun ? [{ id: 'act-orch-new', label: `${t.orchestratorSection}: ${t.newOrchRun}`, subtitle: t.startOrchRun, icon: 'orch' as const, run: onNewOrchestratorRun }] : []),
@@ -140,7 +145,7 @@ export function CommandPalette({
     const q = query.trim().toLowerCase();
     if (!q) return base;
     return base.filter((a) => a.label.toLowerCase().includes(q) || (a.subtitle ?? '').toLowerCase().includes(q));
-  }, [agents, keybindings.toggle_mode, keybindings.toggle_preview, keybindings.toggle_terminal, onCycleMode, onInsertSnippet, onNewChat, onNewOrchestratorRun, onNewProject, onOpenFiles, onOpenSettings, onSelectOrchestratorRun, onSelectSession, onTogglePreview, onToggleTerminal, onToggleThemeMode, orchestratorRuns, query, sessions, snippets, t]);
+  }, [agents, keybindings.toggle_mode, keybindings.toggle_preview, keybindings.toggle_terminal, onCycleMode, onInsertSnippet, onMarkAllRead, onNewChat, onNewOrchestratorRun, onNewProject, onOpenFiles, onOpenGlobalSearch, onOpenSettings, onSelectOrchestratorRun, onSelectSession, onTogglePreview, onToggleTerminal, onToggleThemeMode, orchestratorRuns, query, sessions, snippets, t, unreadCount]);
 
   useEffect(() => {
     setSelected(0);
@@ -221,6 +226,8 @@ export function CommandPalette({
                   <FileText size={15} style={{ color: 'var(--mx-accent)' }} />
                 ) : act.icon === 'read' ? (
                   <CheckCheck size={15} style={{ color: 'var(--mx-accent)' }} />
+                ) : act.icon === 'search' ? (
+                  <ChatGlyph name="search" size={15} style={{ color: 'var(--mx-accent)' }} />
                 ) : (
                   <ChatGlyph name="settings" size={15} />
                 )}

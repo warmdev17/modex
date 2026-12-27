@@ -286,7 +286,7 @@ internal fun TranscriptSearchBar(
     BackHandler(onBack = onClose)
 
     Surface(
-        color = modexGlassSurfaceColor(palette.base, palette, strong = true),
+        color = modexFloatingGlassOverlayColor(palette.base, palette),
         contentColor = palette.text,
         modifier = modifier.fillMaxWidth(),
     ) {

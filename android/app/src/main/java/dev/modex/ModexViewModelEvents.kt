@@ -1,5 +1,6 @@
 package dev.modex
 
+import android.app.Application
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -345,10 +346,12 @@ internal fun ModexViewModel.pruneDeletedThreadsLocallyImpl(
     if (wasSelected && !notifyIfSelected.isNullOrBlank()) {
         error = notifyIfSelected
     }
+    val bookmarks = (getApplication<Application>() as? ModexApplication)?.messageBookmarks
     deletedThreads.forEach { tid ->
         sharedThreadPages.remove(tid)
         historyCache.remove(tid)
         sessions.remove(tid)
+        bookmarks?.pruneThread(storageName, tid)
         promptDrafts.update(tid, PromptDraft())
         attachments.clearThread(tid)
         antigravityTitleEventRequests.remove(tid)

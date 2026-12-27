@@ -170,6 +170,195 @@ class TauriWebDriverTests(unittest.TestCase):
         ):
             self.assertIn(expected, reasons)
 
+    def test_evaluate_e2e_report_v124_checks_pass_and_skip(self) -> None:
+        import e2e_desktop
+
+        clean_v124 = {
+            "checks": {
+                "global_search": {
+                    "opened": True,
+                    "trigger": "shortcut",
+                    "dialogVisible": True,
+                    "overflowX": 0,
+                    "query": "modex",
+                    "resultCount": 3,
+                    "emptyStateVisible": False,
+                    "renderedCleanly": True,
+                    "consoleErrorsDelta": [],
+                    "closedOnEscape": True,
+                },
+                "split_pane": {
+                    "opened": True,
+                    "trigger": "shortcut",
+                    "overflowX": 0,
+                    "primaryHeaderHeight": 40,
+                    "secondaryHeaderHeight": 40,
+                    "symmetricHeaders": True,
+                    "closedCleanly": True,
+                },
+                "session_insights": {
+                    "status": "ran",
+                    "inspectorOpened": True,
+                    "tabClicked": True,
+                    "present": True,
+                    "overflowX": 0,
+                    "cardOverflowX": 0,
+                    "hasContent": True,
+                    "isEmptyState": False,
+                },
+                "git_diff_toggle": {
+                    "status": "ran",
+                    "filePath": "desktop/src/App.tsx",
+                    "toggleFound": True,
+                    "splitPressed": True,
+                    "splitGridVisible": True,
+                    "splitOverflowX": 0,
+                    "unifiedPressed": True,
+                    "splitGridHiddenAfterRestore": True,
+                    "consoleErrorsDelta": [],
+                },
+                "appearance_switch": {
+                    "opened": True,
+                    "appearanceTabActive": True,
+                    "origAccentVar": "#89b4fa",
+                    "origBaseVar": "#1e1e2e",
+                    "switchedAccentVar": "#38bdf8",
+                    "accentChanged": True,
+                    "switchedBaseVar": "#24273a",
+                    "baseChanged": True,
+                    "restoredAccentVar": "#89b4fa",
+                    "restoredBaseVar": "#1e1e2e",
+                    "restoredOk": True,
+                    "overflowX": 0,
+                },
+                "audit": {"docOverflowX": 0, "missingAriaIconBtns": 0, "consoleErrors": []},
+            },
+            "errors": [],
+        }
+        self.assertEqual(e2e_desktop.evaluate_e2e_report(clean_v124), [])
+
+        # Graceful skips when workspace has no git repo / clean tree or no active thread
+        skipped_v124 = {
+            "checks": {
+                "session_insights": {"status": "skipped_no_active_thread"},
+                "git_diff_toggle": {"status": "skipped_clean_tree"},
+                "audit": {"docOverflowX": 0, "missingAriaIconBtns": 0, "consoleErrors": []},
+            },
+            "errors": [],
+        }
+        self.assertEqual(e2e_desktop.evaluate_e2e_report(skipped_v124), [])
+
+        # Not-a-git-repo skip is also accepted without failing
+        skipped_not_repo = {
+            "checks": {
+                "git_diff_toggle": {"status": "skipped_not_git_repo"},
+                "audit": {"docOverflowX": 0, "missingAriaIconBtns": 0, "consoleErrors": []},
+            },
+            "errors": [],
+        }
+        self.assertEqual(e2e_desktop.evaluate_e2e_report(skipped_not_repo), [])
+
+    def test_evaluate_e2e_report_v124_checks_catch_failures(self) -> None:
+        import e2e_desktop
+
+        bad_v124 = {
+            "checks": {
+                "global_search": {
+                    "opened": True,
+                    "dialogVisible": True,
+                    "overflowX": 14,
+                    "renderedCleanly": False,
+                    "consoleErrorsDelta": ["search boom"],
+                    "closedOnEscape": False,
+                },
+                "split_pane": {
+                    "opened": True,
+                    "overflowX": 6,
+                    "primaryHeaderHeight": 52,
+                    "secondaryHeaderHeight": 40,
+                    "symmetricHeaders": False,
+                    "closedCleanly": False,
+                },
+                "session_insights": {
+                    "status": "ran",
+                    "inspectorOpened": True,
+                    "present": True,
+                    "overflowX": 3,
+                    "cardOverflowX": 10,
+                    "hasContent": False,
+                },
+                "git_diff_toggle": {
+                    "status": "ran",
+                    "toggleFound": True,
+                    "splitPressed": False,
+                    "splitGridVisible": False,
+                    "splitOverflowX": 9,
+                    "unifiedPressed": False,
+                    "splitGridHiddenAfterRestore": False,
+                    "consoleErrorsDelta": ["diff error"],
+                },
+                "appearance_switch": {
+                    "opened": True,
+                    "appearanceTabActive": True,
+                    "origAccentVar": "#89b4fa",
+                    "origBaseVar": "#1e1e2e",
+                    "accentChanged": False,
+                    "baseChanged": False,
+                    "restoredAccentVar": "#38bdf8",
+                    "restoredBaseVar": "#24273a",
+                    "restoredOk": False,
+                    "overflowX": 2,
+                },
+                "audit": {"docOverflowX": 0, "missingAriaIconBtns": 0, "consoleErrors": []},
+            },
+            "errors": [],
+        }
+        reasons = "\n".join(e2e_desktop.evaluate_e2e_report(bad_v124))
+        for expected in (
+            "global_search_overflow_x",
+            "global_search_body_empty",
+            "global_search_console_errors",
+            "global_search_did_not_close_on_escape",
+            "split_pane_overflow_x",
+            "split_pane_headers_not_symmetric",
+            "split_pane_did_not_close",
+            "session_insights_overflow_x",
+            "session_insights_card_overflow_x",
+            "session_insights_empty_card",
+            "git_diff_split_toggle_failed",
+            "git_diff_split_grid_not_rendered",
+            "git_diff_split_overflow_x",
+            "git_diff_unified_restore_failed",
+            "git_diff_split_grid_remained_after_unified",
+            "git_diff_console_errors",
+            "appearance_overflow_x",
+            "appearance_accent_var_did_not_update",
+            "appearance_base_var_did_not_update",
+            "appearance_restore_failed",
+        ):
+            self.assertIn(expected, reasons)
+
+        missing_v124 = {
+            "checks": {
+                "global_search": {"opened": False, "dialogVisible": False},
+                "split_pane": {"opened": False},
+                "session_insights": {"status": "ran", "inspectorOpened": False, "present": False},
+                "git_diff_toggle": {"status": "ran", "toggleFound": False},
+                "appearance_switch": {"opened": False, "appearanceTabActive": False},
+            },
+            "errors": [],
+        }
+        missing_reasons = "\n".join(e2e_desktop.evaluate_e2e_report(missing_v124))
+        for expected in (
+            "global_search_dialog_not_rendered",
+            "split_pane_not_rendered",
+            "session_insights_inspector_not_opened",
+            "session_insights_card_not_rendered",
+            "git_diff_toggle_not_rendered",
+            "appearance_tab_not_opened",
+        ):
+            self.assertIn(expected, missing_reasons)
+
 
 if __name__ == "__main__":
     unittest.main()

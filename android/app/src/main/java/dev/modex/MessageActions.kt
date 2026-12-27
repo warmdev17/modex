@@ -35,6 +35,8 @@ internal fun MessageActions(
     text: String,
     onEdit: (() -> Unit)? = null,
     onForkFromHere: (() -> Unit)? = null,
+    isBookmarked: Boolean = false,
+    onToggleBookmark: (() -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
     var menu by remember { mutableStateOf(false) }
@@ -104,7 +106,21 @@ internal fun MessageActions(
                     onClick = { menu = false; onForkFromHere() },
                 )
             }
-            if (onEdit != null || onForkFromHere != null) {
+            if (onToggleBookmark != null) {
+                val starPalette = LocalModexPalette.current
+                ModexPopoverActionRow(
+                    leading = {
+                        BookmarkStarGlyph(
+                            filled = isBookmarked,
+                            color = if (isBookmarked) starPalette.warning else starPalette.subtext,
+                            glyphSize = 18.dp,
+                        )
+                    },
+                    title = if (isBookmarked) tr("Remove bookmark", "Bỏ đánh dấu") else tr("Bookmark", "Đánh dấu"),
+                    onClick = { menu = false; onToggleBookmark() },
+                )
+            }
+            if (onEdit != null || onForkFromHere != null || onToggleBookmark != null) {
                 ModexPopoverDivider()
             }
             ModexPopoverActionRow(

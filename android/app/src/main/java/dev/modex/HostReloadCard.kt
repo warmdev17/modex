@@ -350,7 +350,7 @@ internal fun HostReloadBanner(
         (if (status.committing) palette.accent else palette.warning).copy(alpha = 0.45f)
     } else null
     Surface(
-        color = modexGlassSurfaceColor(palette.mantle, palette, strong = true),
+        color = modexFloatingGlassOverlayColor(palette.mantle, palette),
         shape = bannerShape,
         border = modexGlassBorder(palette, accent = bannerAccent),
         modifier = modifier

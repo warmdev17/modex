@@ -1,5 +1,11 @@
 package dev.modex
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -9,6 +15,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
@@ -16,6 +23,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
@@ -23,11 +35,14 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.*
 import androidx.compose.ui.text.font.*
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
@@ -253,6 +268,511 @@ internal fun resolveInlineFileCode(code: String, workspace: String): String? {
 
 private fun Node.children(): List<Node> = buildList { var child = firstChild; while (child != null) { add(child); child = child.next } }
 
+private const val MAX_DETAILS_DEPTH = 8
+private const val MAX_HTML_TAG_SCAN_LEN = 2048
+
+internal enum class MarkdownCalloutKind(
+    val marker: String,
+    val labelEn: String,
+    val labelVi: String,
+) {
+    NOTE("NOTE", "Note", "Lưu ý"),
+    TIP("TIP", "Tip", "Mẹo"),
+    IMPORTANT("IMPORTANT", "Important", "Quan trọng"),
+    WARNING("WARNING", "Warning", "Cảnh báo"),
+    CAUTION("CAUTION", "Caution", "Thận trọng"),
+}
+
+internal data class GitHubCallout(
+    val kind: MarkdownCalloutKind,
+    val body: String,
+)
+
+internal data class BlockQuoteCalloutHeader(
+    val kind: MarkdownCalloutKind,
+    val skipFirstParagraph: Boolean,
+    val firstParagraphSkipCount: Int,
+    val firstParagraphLeadingText: String?,
+)
+
+private val GITHUB_CALLOUT_HEADER_REGEX = Regex(
+    """^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:[ \t]+(.*)|[ \t]*)$""",
+    RegexOption.IGNORE_CASE,
+)
+
+private fun calloutKindFromMarker(marker: String): MarkdownCalloutKind? = when (marker.uppercase(java.util.Locale.ROOT)) {
+    "NOTE" -> MarkdownCalloutKind.NOTE
+    "TIP" -> MarkdownCalloutKind.TIP
+    "IMPORTANT" -> MarkdownCalloutKind.IMPORTANT
+    "WARNING" -> MarkdownCalloutKind.WARNING
+    "CAUTION" -> MarkdownCalloutKind.CAUTION
+    else -> null
+}
+
+/** Parses an unwrapped blockquote string starting with a GitHub `[!KIND]` alert marker. */
+internal fun parseGitHubCallout(rawBlockQuoteText: String): GitHubCallout? {
+    if (rawBlockQuoteText.isEmpty()) return null
+    val nlIdx = rawBlockQuoteText.indexOf('\n')
+    val firstLine = (if (nlIdx == -1) rawBlockQuoteText else rawBlockQuoteText.substring(0, nlIdx)).trimEnd('\r')
+    val match = GITHUB_CALLOUT_HEADER_REGEX.matchEntire(firstLine) ?: return null
+    val kind = calloutKindFromMarker(match.groupValues[1]) ?: return null
+    val sameLineBody = match.groupValues[2]
+    val rest = if (nlIdx == -1) "" else rawBlockQuoteText.substring(nlIdx + 1)
+    val body = if (sameLineBody.isNotEmpty()) {
+        if (rest.isEmpty()) sameLineBody else "$sameLineBody\n$rest"
+    } else {
+        rest.trimStart('\r', '\n')
+    }
+    return GitHubCallout(kind = kind, body = body)
+}
+
+internal fun extractBlockQuoteCallout(blockQuote: BlockQuote): BlockQuoteCalloutHeader? {
+    val firstParagraph = blockQuote.firstChild as? org.commonmark.node.Paragraph ?: return null
+    val firstText = firstParagraph.firstChild as? org.commonmark.node.Text ?: return null
+    val literal = firstText.literal
+    val match = GITHUB_CALLOUT_HEADER_REGEX.matchEntire(literal) ?: return null
+    val kind = calloutKindFromMarker(match.groupValues[1]) ?: return null
+    val sameLineBody = match.groupValues[2]
+    val next = firstText.next
+    val hasTrailingSpace = literal.isNotEmpty() && literal.last().let { it == ' ' || it == '\t' }
+    if (next != null && next !is SoftLineBreak && next !is HardLineBreak && sameLineBody.isEmpty() && !hasTrailingSpace) {
+        return null
+    }
+    return when {
+        sameLineBody.isNotEmpty() -> BlockQuoteCalloutHeader(
+            kind = kind,
+            skipFirstParagraph = false,
+            firstParagraphSkipCount = 1,
+            firstParagraphLeadingText = sameLineBody,
+        )
+        next == null -> BlockQuoteCalloutHeader(
+            kind = kind,
+            skipFirstParagraph = true,
+            firstParagraphSkipCount = 0,
+            firstParagraphLeadingText = null,
+        )
+        next is SoftLineBreak || next is HardLineBreak -> {
+            if (next.next == null) {
+                BlockQuoteCalloutHeader(
+                    kind = kind,
+                    skipFirstParagraph = true,
+                    firstParagraphSkipCount = 0,
+                    firstParagraphLeadingText = null,
+                )
+            } else {
+                BlockQuoteCalloutHeader(
+                    kind = kind,
+                    skipFirstParagraph = false,
+                    firstParagraphSkipCount = 2,
+                    firstParagraphLeadingText = null,
+                )
+            }
+        }
+        else -> BlockQuoteCalloutHeader(
+            kind = kind,
+            skipFirstParagraph = false,
+            firstParagraphSkipCount = 1,
+            firstParagraphLeadingText = null,
+        )
+    }
+}
+
+internal sealed class MarkdownSegment {
+    data class Markdown(val text: String) : MarkdownSegment()
+    data class Details(
+        val summary: String,
+        val body: String,
+        val openByDefault: Boolean = false,
+        val isClosed: Boolean = true,
+    ) : MarkdownSegment()
+}
+
+private fun findHtmlTagEnd(text: String, openBracketIdx: Int): Int {
+    val limit = minOf(text.length, openBracketIdx + MAX_HTML_TAG_SCAN_LEN)
+    var quote: Char? = null
+    var i = openBracketIdx + 1
+    while (i < limit) {
+        val ch = text[i]
+        if (quote != null) {
+            if (ch == quote) quote = null
+        } else {
+            when (ch) {
+                '"', '\'' -> quote = ch
+                '>' -> return i
+            }
+        }
+        i++
+    }
+    return -1
+}
+
+private fun isTagBoundaryChar(ch: Char): Boolean = ch == '>' || ch == '/' || ch.isWhitespace()
+
+private fun findDetailsOpenTagEnd(text: String, idx: Int): Int? {
+    val prefixLen = 8 // "<details"
+    if (idx + prefixLen >= text.length) return null
+    if (!text.regionMatches(idx, "<details", 0, prefixLen, ignoreCase = true)) return null
+    if (!isTagBoundaryChar(text[idx + prefixLen])) return null
+    val end = findHtmlTagEnd(text, idx)
+    return if (end == -1) null else end
+}
+
+private fun findDetailsCloseTagEnd(text: String, idx: Int): Int? {
+    val prefixLen = 9 // "</details"
+    if (idx + prefixLen >= text.length) return null
+    if (!text.regionMatches(idx, "</details", 0, prefixLen, ignoreCase = true)) return null
+    var i = idx + prefixLen
+    while (i < text.length && text[i].isWhitespace() && text[i] != '\n') i++
+    return if (i < text.length && text[i] == '>') i else null
+}
+
+private fun isSelfClosingHtmlTag(text: String, openIdx: Int, closeIdx: Int): Boolean {
+    var i = closeIdx - 1
+    while (i > openIdx && text[i].isWhitespace()) i--
+    return i > openIdx && text[i] == '/'
+}
+
+private fun hasBooleanOpenAttribute(attrSlice: String): Boolean {
+    var i = 0
+    val len = attrSlice.length
+    while (i < len) {
+        while (i < len && (attrSlice[i].isWhitespace() || attrSlice[i] == '/')) i++
+        if (i >= len) break
+        val nameStart = i
+        while (i < len && !attrSlice[i].isWhitespace() && attrSlice[i] != '=' && attrSlice[i] != '/') i++
+        val name = attrSlice.substring(nameStart, i)
+        if (name.equals("open", ignoreCase = true)) return true
+        while (i < len && attrSlice[i].isWhitespace()) i++
+        if (i < len && attrSlice[i] == '=') {
+            i++
+            while (i < len && attrSlice[i].isWhitespace()) i++
+            if (i < len && (attrSlice[i] == '"' || attrSlice[i] == '\'')) {
+                val quote = attrSlice[i++]
+                while (i < len && attrSlice[i] != quote) i++
+                if (i < len) i++
+            } else {
+                while (i < len && !attrSlice[i].isWhitespace() && attrSlice[i] != '/') i++
+            }
+        }
+    }
+    return false
+}
+
+private fun updateFenceState(
+    text: String,
+    lineStart: Int,
+    lineEnd: Int,
+    currentChar: Char?,
+    currentLen: Int,
+): Pair<Char?, Int> {
+    var i = lineStart
+    var spaces = 0
+    while (i < lineEnd && text[i] == ' ' && spaces < 4) {
+        i++
+        spaces++
+    }
+    if (spaces >= 4 || i >= lineEnd) return currentChar to currentLen
+    val ch = text[i]
+    if (ch != '`' && ch != '~') return currentChar to currentLen
+    var count = 0
+    while (i < lineEnd && text[i] == ch) {
+        count++
+        i++
+    }
+    if (count < 3) return currentChar to currentLen
+    return if (currentChar == null) {
+        if (ch == '`') {
+            var j = i
+            while (j < lineEnd) {
+                if (text[j] == '`') return null to 0
+                j++
+            }
+        }
+        ch to count
+    } else if (ch == currentChar && count >= currentLen) {
+        var j = i
+        while (j < lineEnd && (text[j] == ' ' || text[j] == '\t' || text[j] == '\r')) j++
+        if (j == lineEnd) null to 0 else currentChar to currentLen
+    } else {
+        currentChar to currentLen
+    }
+}
+
+private fun extractSummaryAndBody(rawBody: String): Pair<String, String> {
+    var start = 0
+    while (start < rawBody.length && rawBody[start].isWhitespace()) start++
+    val prefixLen = 8 // "<summary"
+    if (start + prefixLen >= rawBody.length ||
+        !rawBody.regionMatches(start, "<summary", 0, prefixLen, ignoreCase = true) ||
+        !isTagBoundaryChar(rawBody[start + prefixLen])
+    ) {
+        return "" to rawBody.trim('\r', '\n')
+    }
+    val openEnd = findHtmlTagEnd(rawBody, start)
+    if (openEnd == -1) return "" to rawBody.trim('\r', '\n')
+    if (isSelfClosingHtmlTag(rawBody, start, openEnd)) {
+        return "" to rawBody.substring(openEnd + 1).trim('\r', '\n')
+    }
+    var search = openEnd + 1
+    while (search < rawBody.length) {
+        val closeIdx = rawBody.indexOf("</summary", startIndex = search, ignoreCase = true)
+        if (closeIdx == -1) break
+        var j = closeIdx + 9
+        while (j < rawBody.length && rawBody[j].isWhitespace() && rawBody[j] != '\n') j++
+        if (j < rawBody.length && rawBody[j] == '>') {
+            val summary = rawBody.substring(openEnd + 1, closeIdx).trim()
+            val body = rawBody.substring(j + 1).trim('\r', '\n')
+            return summary to body
+        }
+        search = closeIdx + 9
+    }
+    val nlIdx = rawBody.indexOf('\n', startIndex = openEnd + 1)
+    return if (nlIdx == -1) {
+        rawBody.substring(openEnd + 1).trim() to ""
+    } else {
+        rawBody.substring(openEnd + 1, nlIdx).trim() to rawBody.substring(nlIdx + 1).trim('\r', '\n')
+    }
+}
+
+/** Pre-scans the current block up to the next blank line, fence opener, or line-leading `<details>` tag. */
+private fun scanTickRunsInBlock(
+    markdown: String,
+    startCol: Int,
+    currentLineEnd: Int,
+    outLastRunStart: MutableMap<Int, Int>,
+): Int {
+    outLastRunStart.clear()
+    var lineEnd = currentLineEnd
+    var scanCol = startCol
+    var isFirstLine = true
+    while (true) {
+        if (!isFirstLine) {
+            val lineStart = scanCol
+            val nlIdx = markdown.indexOf('\n', startIndex = lineStart)
+            lineEnd = if (nlIdx == -1) markdown.length else nlIdx
+            var firstNonSpace = lineStart
+            while (firstNonSpace < lineEnd &&
+                (markdown[firstNonSpace] == ' ' || markdown[firstNonSpace] == '\t' || markdown[firstNonSpace] == '\r')
+            ) {
+                firstNonSpace++
+            }
+            if (firstNonSpace == lineEnd) return lineStart
+            if (updateFenceState(markdown, lineStart, lineEnd, null, 0).first != null) return lineStart
+            if (markdown[firstNonSpace] == '<' &&
+                (findDetailsOpenTagEnd(markdown, firstNonSpace) != null ||
+                    findDetailsCloseTagEnd(markdown, firstNonSpace) != null)
+            ) {
+                return lineStart
+            }
+        }
+        var i = scanCol
+        while (i < lineEnd) {
+            if (markdown[i] == '`') {
+                val runStart = i
+                while (i < lineEnd && markdown[i] == '`') i++
+                outLastRunStart[i - runStart] = runStart
+            } else {
+                i++
+            }
+        }
+        if (lineEnd >= markdown.length) return markdown.length
+        scanCol = lineEnd + 1
+        isFirstLine = false
+    }
+}
+
+/** Linear stack scanner splitting top-level HTML `<details>` blocks outside fenced/inline code. */
+internal fun splitDetailsBlocks(markdown: String): List<MarkdownSegment> {
+    if (!markdown.contains("<details", ignoreCase = true)) {
+        return if (markdown.isEmpty()) emptyList() else listOf(MarkdownSegment.Markdown(markdown))
+    }
+    val segments = mutableListOf<MarkdownSegment>()
+    var plainStart = 0
+    var depth = 0
+    var bodyStart = 0
+    var openByDefault = false
+    var fenceChar: Char? = null
+    var fenceLen = 0
+    var inlineTickLen = 0
+    // Block-scoped map of backtick run length -> last start index so unmatched lookaheads stay strictly O(n).
+    val lastTickRunStart = HashMap<Int, Int>()
+    var tickBlockScannedUntil = -1
+    var pos = 0
+
+    fun flushPlain(endExclusive: Int) {
+        if (endExclusive <= plainStart) return
+        val slice = markdown.substring(plainStart, endExclusive)
+        if (slice.isNotBlank()) segments += MarkdownSegment.Markdown(slice)
+    }
+
+    while (pos < markdown.length) {
+        val nlIdx = markdown.indexOf('\n', startIndex = pos)
+        val lineEnd = if (nlIdx == -1) markdown.length else nlIdx
+        val nextFence = updateFenceState(markdown, pos, lineEnd, fenceChar, fenceLen)
+        val skipLineForFence = fenceChar != null || nextFence.first != null
+        fenceChar = nextFence.first
+        fenceLen = nextFence.second
+
+        if (!skipLineForFence) {
+            var onlyWhitespaceBefore = true
+            var col = pos
+            while (col < lineEnd) {
+                val ch = markdown[col]
+                if (ch == '`') {
+                    var tickEnd = col
+                    while (tickEnd < lineEnd && markdown[tickEnd] == '`') tickEnd++
+                    val runLen = tickEnd - col
+                    if (inlineTickLen == 0) {
+                        if (col >= tickBlockScannedUntil) {
+                            tickBlockScannedUntil = scanTickRunsInBlock(
+                                markdown = markdown,
+                                startCol = col,
+                                currentLineEnd = lineEnd,
+                                outLastRunStart = lastTickRunStart,
+                            )
+                        }
+                        val lastMatch = lastTickRunStart[runLen]
+                        if (lastMatch != null && lastMatch > col) {
+                            inlineTickLen = runLen
+                        }
+                    } else if (inlineTickLen == runLen) {
+                        inlineTickLen = 0
+                    }
+                    onlyWhitespaceBefore = false
+                    col = tickEnd
+                    continue
+                }
+                if (inlineTickLen == 0 && ch == '<') {
+                    if (depth == 0) {
+                        if (onlyWhitespaceBefore) {
+                            val tagEnd = findDetailsOpenTagEnd(markdown, col)
+                            if (tagEnd != null && !isSelfClosingHtmlTag(markdown, col, tagEnd)) {
+                                flushPlain(col)
+                                val attrs = markdown.substring(col + 8, tagEnd)
+                                openByDefault = hasBooleanOpenAttribute(attrs)
+                                bodyStart = tagEnd + 1
+                                depth = 1
+                                col = tagEnd + 1
+                                onlyWhitespaceBefore = false
+                                continue
+                            }
+                        }
+                    } else {
+                        val openEnd = findDetailsOpenTagEnd(markdown, col)
+                        if (openEnd != null) {
+                            if (!isSelfClosingHtmlTag(markdown, col, openEnd)) depth++
+                            col = openEnd + 1
+                            onlyWhitespaceBefore = false
+                            continue
+                        }
+                        val closeEnd = findDetailsCloseTagEnd(markdown, col)
+                        if (closeEnd != null) {
+                            depth--
+                            if (depth == 0) {
+                                val rawBody = markdown.substring(bodyStart, col)
+                                val (summary, body) = extractSummaryAndBody(rawBody)
+                                segments += MarkdownSegment.Details(
+                                    summary = summary,
+                                    body = body,
+                                    openByDefault = openByDefault,
+                                    isClosed = true,
+                                )
+                                plainStart = closeEnd + 1
+                                col = closeEnd + 1
+                                onlyWhitespaceBefore = true
+                                continue
+                            }
+                            col = closeEnd + 1
+                            onlyWhitespaceBefore = false
+                            continue
+                        }
+                    }
+                }
+                if (!ch.isWhitespace()) onlyWhitespaceBefore = false
+                col++
+            }
+        }
+        pos = if (nlIdx == -1) markdown.length else nlIdx + 1
+    }
+
+    if (depth > 0) {
+        val rawBody = markdown.substring(bodyStart)
+        val (summary, body) = extractSummaryAndBody(rawBody)
+        segments += MarkdownSegment.Details(
+            summary = summary,
+            body = body,
+            openByDefault = openByDefault,
+            isClosed = false,
+        )
+    } else {
+        flushPlain(markdown.length)
+    }
+    return segments
+}
+
+private fun appendCellPlainText(node: Node, out: StringBuilder) {
+    when (node) {
+        is org.commonmark.node.Text -> out.append(node.literal)
+        is Code -> out.append(node.literal)
+        is HtmlInline -> out.append(node.literal)
+        is SoftLineBreak -> out.append(' ')
+        is HardLineBreak -> out.append('\n')
+        else -> node.children().forEach { appendCellPlainText(it, out) }
+    }
+}
+
+internal fun extractTableRows(table: TableBlock): List<List<String>> = buildList {
+    for (section in table.children()) {
+        for (row in section.children()) {
+            add(
+                row.children().map { cell ->
+                    val sb = StringBuilder()
+                    appendCellPlainText(cell, sb)
+                    sb.toString().trim()
+                },
+            )
+        }
+    }
+}
+
+private fun escapeMarkdownTableCell(value: String): String =
+    value.replace("\r\n", "\n")
+        .replace('\r', '\n')
+        .replace("\\", "\\\\")
+        .replace("|", "\\|")
+        .replace("\n", "<br>")
+
+internal fun serializeTableMarkdown(rows: List<List<String>>): String {
+    if (rows.isEmpty()) return ""
+    val colCount = rows.maxOf { it.size }
+    if (colCount == 0) return ""
+    fun formatRow(cells: List<String>): String =
+        (0 until colCount).joinToString(prefix = "| ", separator = " | ", postfix = " |") { i ->
+            escapeMarkdownTableCell(cells.getOrElse(i) { "" })
+        }
+    val lines = mutableListOf<String>()
+    lines += formatRow(rows[0])
+    lines += (0 until colCount).joinToString(prefix = "| ", separator = " | ", postfix = " |") { "---" }
+    for (r in 1 until rows.size) {
+        lines += formatRow(rows[r])
+    }
+    return lines.joinToString("\n")
+}
+
+private fun escapeCsvField(value: String): String {
+    val needsQuote = value.any { it == ',' || it == '"' || it == '\n' || it == '\r' }
+    return if (needsQuote) "\"${value.replace("\"", "\"\"")}\"" else value
+}
+
+internal fun serializeTableCsv(rows: List<List<String>>): String {
+    if (rows.isEmpty()) return ""
+    val colCount = rows.maxOf { it.size }
+    if (colCount == 0) return ""
+    return rows.joinToString("\r\n") { row ->
+        (0 until colCount).joinToString(",") { i -> escapeCsvField(row.getOrElse(i) { "" }) }
+    }
+}
+
 @Composable
 internal fun MarkdownMessage(
     text: String,
@@ -267,16 +787,59 @@ internal fun MarkdownMessage(
     isStreaming: Boolean = false,
 ) {
     val content: @Composable () -> Unit = {
-        Column(
-            Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(if (inSurfaceBubble || compactLists) 8.dp else 12.dp),
-        ) {
-            if (isStreaming) {
-                val split = remember(text) { splitStreamingMarkdown(text) }
-                split.stableBlocks.forEachIndexed { index, block ->
-                    key(index) {
-                        MemoizedMarkdownBlock(
-                            block = block,
+        MarkdownMessageBody(
+            text = text,
+            workspace = workspace,
+            onOpenFile = onOpenFile,
+            onOpenLocalPreviewUrl = onOpenLocalPreviewUrl,
+            inSurfaceBubble = inSurfaceBubble,
+            onMantleCard = onMantleCard,
+            bodyStyle = bodyStyle,
+            compactLists = compactLists,
+            isStreaming = isStreaming,
+            detailsDepth = 0,
+        )
+    }
+    if (selectable) SelectionContainer { content() } else content()
+}
+
+@Composable
+private fun MarkdownMessageBody(
+    text: String,
+    workspace: String,
+    onOpenFile: ((String) -> Unit)?,
+    onOpenLocalPreviewUrl: ((PreviewLoopbackLink) -> Unit)?,
+    inSurfaceBubble: Boolean,
+    onMantleCard: Boolean,
+    bodyStyle: TextStyle,
+    compactLists: Boolean,
+    isStreaming: Boolean,
+    detailsDepth: Int,
+) {
+    val segments = remember(text) { splitDetailsBlocks(text) }
+    Column(
+        Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(if (inSurfaceBubble || compactLists) 8.dp else 12.dp),
+    ) {
+        if (segments.size == 1 && segments[0] is MarkdownSegment.Markdown) {
+            val mdText = (segments[0] as MarkdownSegment.Markdown).text
+            RenderMarkdownSegment(
+                text = mdText,
+                workspace = workspace,
+                onOpenFile = onOpenFile,
+                onOpenLocalPreviewUrl = onOpenLocalPreviewUrl,
+                inSurfaceBubble = inSurfaceBubble,
+                onMantleCard = onMantleCard,
+                bodyStyle = bodyStyle,
+                compactLists = compactLists,
+                isStreaming = isStreaming,
+            )
+        } else {
+            segments.forEachIndexed { index, segment ->
+                key(index) {
+                    when (segment) {
+                        is MarkdownSegment.Markdown -> RenderMarkdownSegment(
+                            text = segment.text,
                             workspace = workspace,
                             onOpenFile = onOpenFile,
                             onOpenLocalPreviewUrl = onOpenLocalPreviewUrl,
@@ -284,13 +847,10 @@ internal fun MarkdownMessage(
                             onMantleCard = onMantleCard,
                             bodyStyle = bodyStyle,
                             compactLists = compactLists,
+                            isStreaming = isStreaming && index == segments.lastIndex,
                         )
-                    }
-                }
-                if (split.activeTail.isNotEmpty()) {
-                    key("tail") {
-                        MemoizedMarkdownBlock(
-                            block = split.activeTail,
+                        is MarkdownSegment.Details -> DetailsBlockCard(
+                            details = segment,
                             workspace = workspace,
                             onOpenFile = onOpenFile,
                             onOpenLocalPreviewUrl = onOpenLocalPreviewUrl,
@@ -298,13 +858,34 @@ internal fun MarkdownMessage(
                             onMantleCard = onMantleCard,
                             bodyStyle = bodyStyle,
                             compactLists = compactLists,
+                            isStreaming = isStreaming && index == segments.lastIndex,
+                            detailsDepth = detailsDepth,
                         )
                     }
                 }
-            } else {
-                val document = remember(text) { markdownDocument(text) }
-                MarkdownBlocks(
-                    parent = document,
+            }
+        }
+    }
+}
+
+@Composable
+private fun RenderMarkdownSegment(
+    text: String,
+    workspace: String,
+    onOpenFile: ((String) -> Unit)?,
+    onOpenLocalPreviewUrl: ((PreviewLoopbackLink) -> Unit)?,
+    inSurfaceBubble: Boolean,
+    onMantleCard: Boolean,
+    bodyStyle: TextStyle,
+    compactLists: Boolean,
+    isStreaming: Boolean,
+) {
+    if (isStreaming) {
+        val split = remember(text) { splitStreamingMarkdown(text) }
+        split.stableBlocks.forEachIndexed { index, block ->
+            key(index) {
+                MemoizedMarkdownBlock(
+                    block = block,
                     workspace = workspace,
                     onOpenFile = onOpenFile,
                     onOpenLocalPreviewUrl = onOpenLocalPreviewUrl,
@@ -315,8 +896,33 @@ internal fun MarkdownMessage(
                 )
             }
         }
+        if (split.activeTail.isNotEmpty()) {
+            key("tail") {
+                MemoizedMarkdownBlock(
+                    block = split.activeTail,
+                    workspace = workspace,
+                    onOpenFile = onOpenFile,
+                    onOpenLocalPreviewUrl = onOpenLocalPreviewUrl,
+                    inSurfaceBubble = inSurfaceBubble,
+                    onMantleCard = onMantleCard,
+                    bodyStyle = bodyStyle,
+                    compactLists = compactLists,
+                )
+            }
+        }
+    } else {
+        val document = remember(text) { markdownDocument(text) }
+        MarkdownBlocks(
+            parent = document,
+            workspace = workspace,
+            onOpenFile = onOpenFile,
+            onOpenLocalPreviewUrl = onOpenLocalPreviewUrl,
+            inSurfaceBubble = inSurfaceBubble,
+            onMantleCard = onMantleCard,
+            bodyStyle = bodyStyle,
+            compactLists = compactLists,
+        )
     }
-    if (selectable) SelectionContainer { content() } else content()
 }
 
 @Composable
@@ -354,10 +960,183 @@ private fun MarkdownBlocks(
     bodyStyle: TextStyle = MaterialTheme.typography.bodyLarge,
     compactLists: Boolean = false,
 ) {
+    for (node in parent.children()) {
+        SingleMarkdownBlock(
+            node = node,
+            workspace = workspace,
+            onOpenFile = onOpenFile,
+            onOpenLocalPreviewUrl = onOpenLocalPreviewUrl,
+            inSurfaceBubble = inSurfaceBubble,
+            onMantleCard = onMantleCard,
+            bodyStyle = bodyStyle,
+            compactLists = compactLists,
+        )
+    }
+}
+
+@Composable
+private fun CalloutGlyph(kind: MarkdownCalloutKind, color: Color) {
+    Canvas(Modifier.size(16.dp)) {
+        val u = size.width / 24f
+        val stroke = Stroke(width = 1.9f * u, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        fun seg(x1: Float, y1: Float, x2: Float, y2: Float) =
+            drawLine(color, Offset(x1 * u, y1 * u), Offset(x2 * u, y2 * u), 1.9f * u, StrokeCap.Round)
+        when (kind) {
+            MarkdownCalloutKind.NOTE -> {
+                drawCircle(color, 9.5f * u, style = stroke)
+                drawCircle(color, 1.1f * u, Offset(12f * u, 7.6f * u))
+                seg(12f, 11.2f, 12f, 16.6f)
+            }
+            MarkdownCalloutKind.TIP -> {
+                drawCircle(color, 9.5f * u, style = stroke)
+                val check = Path().apply {
+                    moveTo(7.8f * u, 12.4f * u)
+                    lineTo(10.8f * u, 15.4f * u)
+                    lineTo(16.4f * u, 9.2f * u)
+                }
+                drawPath(check, color, style = stroke)
+            }
+            MarkdownCalloutKind.IMPORTANT -> {
+                val diamond = Path().apply {
+                    moveTo(12f * u, 2.5f * u)
+                    lineTo(21.5f * u, 12f * u)
+                    lineTo(12f * u, 21.5f * u)
+                    lineTo(2.5f * u, 12f * u)
+                    close()
+                }
+                drawPath(diamond, color, style = stroke)
+                seg(12f, 7.8f, 12f, 12.8f)
+                drawCircle(color, 1.1f * u, Offset(12f * u, 16.4f * u))
+            }
+            MarkdownCalloutKind.WARNING -> {
+                val tri = Path().apply {
+                    moveTo(12f * u, 3.2f * u)
+                    lineTo(21.2f * u, 19.6f * u)
+                    lineTo(2.8f * u, 19.6f * u)
+                    close()
+                }
+                drawPath(tri, color, style = stroke)
+                seg(12f, 9.2f, 12f, 13.8f)
+                drawCircle(color, 1.1f * u, Offset(12f * u, 16.8f * u))
+            }
+            MarkdownCalloutKind.CAUTION -> {
+                val oct = Path().apply {
+                    moveTo(8f * u, 2.8f * u)
+                    lineTo(16f * u, 2.8f * u)
+                    lineTo(21.2f * u, 8f * u)
+                    lineTo(21.2f * u, 16f * u)
+                    lineTo(16f * u, 21.2f * u)
+                    lineTo(8f * u, 21.2f * u)
+                    lineTo(2.8f * u, 16f * u)
+                    lineTo(2.8f * u, 8f * u)
+                    close()
+                }
+                drawPath(oct, color, style = stroke)
+                seg(9f, 9f, 15f, 15f)
+                seg(15f, 9f, 9f, 15f)
+            }
+        }
+    }
+}
+
+@Composable
+private fun CalloutCard(
+    node: BlockQuote,
+    callout: BlockQuoteCalloutHeader,
+    workspace: String,
+    onOpenFile: ((String) -> Unit)?,
+    onOpenLocalPreviewUrl: ((PreviewLoopbackLink) -> Unit)?,
+    onMantleCard: Boolean,
+    bodyStyle: TextStyle,
+    compactLists: Boolean,
+) {
     val palette = LocalModexPalette.current
-    for (node in parent.children()) when (node) {
+    val tint = when (callout.kind) {
+        MarkdownCalloutKind.NOTE -> palette.accent
+        MarkdownCalloutKind.TIP -> palette.success
+        MarkdownCalloutKind.IMPORTANT -> palette.planAccent
+        MarkdownCalloutKind.WARNING -> palette.warning
+        MarkdownCalloutKind.CAUTION -> palette.danger
+    }
+    val shape = RoundedCornerShape(14.dp)
+    val fill = tint.copy(alpha = if (palette.isDark) 0.10f else 0.08f)
+    val border = BorderStroke(0.75.dp, tint.copy(alpha = if (palette.isDark) 0.36f else 0.44f))
+    val titleRaw = tr(callout.kind.labelEn, callout.kind.labelVi)
+    val searchHighlight = LocalTranscriptSearchHighlight.current
+    val titleText = remember(titleRaw, searchHighlight, palette) {
+        if (searchHighlight.query.isEmpty()) AnnotatedString(titleRaw)
+        else highlightPlainText(titleRaw, searchHighlight.query, searchHighlightSpanStyle(palette, searchHighlight.isActiveMatch))
+    }
+    val children = remember(node) { node.children() }
+    Surface(
+        color = fill,
+        shape = shape,
+        border = border,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                CalloutGlyph(callout.kind, tint)
+                Text(
+                    titleText,
+                    color = tint,
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                )
+            }
+            children.forEachIndexed { index, child ->
+                if (index == 0) {
+                    if (!callout.skipFirstParagraph && child is org.commonmark.node.Paragraph) {
+                        InlineText(
+                            node = child,
+                            style = bodyStyle,
+                            workspace = workspace,
+                            onOpenFile = onOpenFile,
+                            onOpenLocalPreviewUrl = onOpenLocalPreviewUrl,
+                            inSurfaceBubble = false,
+                            onMantleCard = onMantleCard,
+                            skipFirstNodes = callout.firstParagraphSkipCount,
+                            leadingText = callout.firstParagraphLeadingText,
+                        )
+                    }
+                } else {
+                    SingleMarkdownBlock(
+                        node = child,
+                        workspace = workspace,
+                        onOpenFile = onOpenFile,
+                        onOpenLocalPreviewUrl = onOpenLocalPreviewUrl,
+                        inSurfaceBubble = false,
+                        onMantleCard = onMantleCard,
+                        bodyStyle = bodyStyle,
+                        compactLists = compactLists,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SingleMarkdownBlock(
+    node: Node,
+    workspace: String,
+    onOpenFile: ((String) -> Unit)?,
+    onOpenLocalPreviewUrl: ((PreviewLoopbackLink) -> Unit)?,
+    inSurfaceBubble: Boolean,
+    onMantleCard: Boolean,
+    bodyStyle: TextStyle,
+    compactLists: Boolean,
+) {
+    when (node) {
         is org.commonmark.node.Paragraph -> InlineText(
-            node,
+            node = node,
             style = bodyStyle,
             workspace = workspace,
             onOpenFile = onOpenFile,
@@ -366,8 +1145,8 @@ private fun MarkdownBlocks(
             onMantleCard = onMantleCard,
         )
         is Heading -> InlineText(
-            node,
-            when (node.level) {
+            node = node,
+            style = when (node.level) {
                 1 -> MaterialTheme.typography.headlineSmall
                 2 -> MaterialTheme.typography.titleLarge
                 else -> MaterialTheme.typography.titleMedium
@@ -381,53 +1160,44 @@ private fun MarkdownBlocks(
         is FencedCodeBlock -> {
             val fencedLang = node.info.trim().takeWhile { !it.isWhitespace() }
             if (fencedLang.equals("mermaid", ignoreCase = true)) {
-                MermaidDiagramCard(
-                    code = node.literal,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                MermaidDiagramCard(code = node.literal, modifier = Modifier.fillMaxWidth())
             } else {
-                CodeBlock(
-                    code = node.literal,
-                    language = fencedLang,
-                    inSurfaceBubble = inSurfaceBubble,
-                    onMantleCard = onMantleCard,
-                )
+                CodeBlock(code = node.literal, language = fencedLang, inSurfaceBubble = inSurfaceBubble, onMantleCard = onMantleCard)
             }
         }
-        is IndentedCodeBlock -> CodeBlock(
-            code = node.literal,
-            language = "",
-            inSurfaceBubble = inSurfaceBubble,
-            onMantleCard = onMantleCard,
-        )
+        is IndentedCodeBlock -> CodeBlock(code = node.literal, language = "", inSurfaceBubble = inSurfaceBubble, onMantleCard = onMantleCard)
         is BulletList -> MarkdownList(node, null, workspace, onOpenFile, onOpenLocalPreviewUrl, inSurfaceBubble, onMantleCard, bodyStyle, compactLists)
         is OrderedList -> MarkdownList(node, node.markerStartNumber, workspace, onOpenFile, onOpenLocalPreviewUrl, inSurfaceBubble, onMantleCard, bodyStyle, compactLists)
         is BlockQuote -> {
-            val quoteShape = RoundedCornerShape(10.dp)
-            val uiStyle = LocalModexUiStyle.current
-            val quoteFill = if (uiStyle == ModexUiStyle.GLASSY) {
-                modexGlassSurfaceColor(if (onMantleCard) palette.surface else palette.mantle, palette, strong = false)
+            val palette = LocalModexPalette.current
+            val nestedCallout = remember(node) { extractBlockQuoteCallout(node) }
+            if (nestedCallout != null) {
+                CalloutCard(node, nestedCallout, workspace, onOpenFile, onOpenLocalPreviewUrl, onMantleCard, bodyStyle, compactLists)
             } else {
-                if (onMantleCard) palette.surface.copy(alpha = 0.6f) else palette.mantle
-            }
-            Surface(
-                color = quoteFill,
-                shape = quoteShape,
-                border = modexGlassBorder(palette),
-            ) {
-                Column(
-                    Modifier
-                        .modexGlassSheen(quoteShape, palette, strong = false)
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    MarkdownBlocks(node, workspace, onOpenFile, onOpenLocalPreviewUrl, inSurfaceBubble = false, onMantleCard = false, bodyStyle = bodyStyle, compactLists = compactLists)
+                val quoteShape = RoundedCornerShape(10.dp)
+                val uiStyle = LocalModexUiStyle.current
+                val quoteFill = if (uiStyle == ModexUiStyle.GLASSY) {
+                    modexGlassSurfaceColor(if (onMantleCard) palette.surface else palette.mantle, palette, strong = false)
+                } else {
+                    if (onMantleCard) palette.surface.copy(alpha = 0.6f) else palette.mantle
+                }
+                Surface(color = quoteFill, shape = quoteShape, border = modexGlassBorder(palette)) {
+                    Column(
+                        Modifier.modexGlassSheen(quoteShape, palette, strong = false).padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        MarkdownBlocks(node, workspace, onOpenFile, onOpenLocalPreviewUrl, inSurfaceBubble = false, onMantleCard = false, bodyStyle = bodyStyle, compactLists = compactLists)
+                    }
                 }
             }
         }
-        is ThematicBreak -> HorizontalDivider(color = if (inSurfaceBubble || onMantleCard) palette.hairline else palette.surface)
+        is ThematicBreak -> {
+            val palette = LocalModexPalette.current
+            HorizontalDivider(color = if (inSurfaceBubble || onMantleCard) palette.hairline else palette.surface)
+        }
         is TableBlock -> MarkdownTable(node, workspace, onOpenFile, onOpenLocalPreviewUrl, inSurfaceBubble, onMantleCard)
         is HtmlBlock -> {
+            val palette = LocalModexPalette.current
             val searchHighlight = LocalTranscriptSearchHighlight.current
             val htmlText = remember(node.literal, searchHighlight, palette) {
                 if (searchHighlight.query.isEmpty()) AnnotatedString(node.literal)
@@ -436,6 +1206,126 @@ private fun MarkdownBlocks(
             Text(htmlText, style = MaterialTheme.typography.bodyMedium)
         }
         else -> MarkdownBlocks(node, workspace, onOpenFile, onOpenLocalPreviewUrl, inSurfaceBubble, onMantleCard, bodyStyle, compactLists)
+    }
+}
+
+internal fun shouldAutoExpandDetailsForSearch(body: String, query: String): Boolean {
+    val trimmed = query.trim()
+    if (trimmed.isEmpty() || body.isEmpty()) return false
+    return findNormalizedMatchRanges(body, trimmed).isNotEmpty()
+}
+
+@Composable
+private fun DetailsBlockCard(
+    details: MarkdownSegment.Details,
+    workspace: String,
+    onOpenFile: ((String) -> Unit)?,
+    onOpenLocalPreviewUrl: ((PreviewLoopbackLink) -> Unit)?,
+    inSurfaceBubble: Boolean,
+    onMantleCard: Boolean,
+    bodyStyle: TextStyle,
+    compactLists: Boolean,
+    isStreaming: Boolean,
+    detailsDepth: Int,
+) {
+    val palette = LocalModexPalette.current
+    val uiStyle = LocalModexUiStyle.current
+    val searchHighlight = LocalTranscriptSearchHighlight.current
+    val searchQuery = searchHighlight.query.trim()
+    val matchesBody = remember(searchQuery, details.body) {
+        shouldAutoExpandDetailsForSearch(details.body, searchQuery)
+    }
+    var expanded by remember(details.openByDefault) { mutableStateOf(details.openByDefault) }
+    var searchCollapsedForQuery by remember(searchQuery) { mutableStateOf(false) }
+    val isExpanded = expanded || (matchesBody && !searchCollapsedForQuery)
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (isExpanded) 90f else 0f,
+        label = "detailsChevron",
+    )
+    val shape = RoundedCornerShape(14.dp)
+    val fill = if (uiStyle == ModexUiStyle.GLASSY) {
+        modexGlassSurfaceColor(if (onMantleCard) palette.surface else palette.mantle, palette, strong = false)
+    } else {
+        if (onMantleCard) palette.surface.copy(alpha = 0.65f) else palette.mantle
+    }
+    val summaryRaw = details.summary.ifBlank { tr("Details", "Chi tiết") }
+    val summaryText = remember(summaryRaw, searchHighlight, palette) {
+        if (searchHighlight.query.isEmpty()) AnnotatedString(summaryRaw)
+        else highlightPlainText(summaryRaw, searchHighlight.query, searchHighlightSpanStyle(palette, searchHighlight.isActiveMatch))
+    }
+    val stateDesc = if (isExpanded) tr("Expanded", "Đang mở") else tr("Collapsed", "Đang thu gọn")
+    val borderColor = softHairline(palette)
+    Surface(
+        color = fill,
+        shape = shape,
+        border = BorderStroke(0.5.dp, borderColor),
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.modexGlassSheen(shape, palette, strong = false)) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .clickable(role = Role.Button) {
+                        if (isExpanded) {
+                            expanded = false
+                            if (matchesBody) searchCollapsedForQuery = true
+                        } else {
+                            expanded = true
+                            searchCollapsedForQuery = false
+                        }
+                    }
+                    .semantics { stateDescription = stateDesc }
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(Modifier.graphicsLayer { rotationZ = chevronRotation }) {
+                    ChatGlyph(ChatIcon.ChevronRight, color = palette.subtext, glyphSize = 16.dp)
+                }
+                Text(
+                    summaryText,
+                    color = palette.text,
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            AnimatedVisibility(
+                visible = isExpanded,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut(),
+            ) {
+                Column(Modifier.fillMaxWidth()) {
+                    HorizontalDivider(color = borderColor)
+                    Box(Modifier.padding(12.dp)) {
+                        if (detailsDepth >= MAX_DETAILS_DEPTH) {
+                            Text(
+                                details.body,
+                                color = palette.text,
+                                style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+                            )
+                        } else if (details.body.isNotEmpty()) {
+                            MarkdownMessageBody(
+                                text = details.body,
+                                workspace = workspace,
+                                onOpenFile = onOpenFile,
+                                onOpenLocalPreviewUrl = onOpenLocalPreviewUrl,
+                                inSurfaceBubble = inSurfaceBubble,
+                                onMantleCard = !onMantleCard,
+                                bodyStyle = bodyStyle,
+                                compactLists = compactLists,
+                                isStreaming = isStreaming,
+                                detailsDepth = detailsDepth + 1,
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -474,6 +1364,8 @@ internal fun buildInlineMarkdown(
     onOpenLocalPreviewUrl: ((PreviewLoopbackLink) -> Unit)? = null,
     inSurfaceBubble: Boolean = false,
     onMantleCard: Boolean = false,
+    skipFirstNodes: Int = 0,
+    leadingText: String? = null,
 ): AnnotatedString {
     val accent = palette.accent
     val codeBackground = when {
@@ -627,7 +1519,8 @@ internal fun buildInlineMarkdown(
                 else -> n.children().forEach { appendNode(it, inLink) }
             }
         }
-        node.children().forEach { appendNode(it) }
+        if (leadingText != null) append(leadingText)
+        node.children().drop(skipFirstNodes).forEach { appendNode(it) }
     }
 }
 
@@ -768,6 +1661,8 @@ private fun InlineText(
     onOpenLocalPreviewUrl: ((PreviewLoopbackLink) -> Unit)? = null,
     inSurfaceBubble: Boolean = false,
     onMantleCard: Boolean = false,
+    skipFirstNodes: Int = 0,
+    leadingText: String? = null,
 ) {
     val uri = LocalUriHandler.current
     val palette = LocalModexPalette.current
@@ -775,7 +1670,7 @@ private fun InlineText(
     val currentOnOpenLocalPreviewUrl by rememberUpdatedState(onOpenLocalPreviewUrl)
     val hasOpenFile = onOpenFile != null
     val hasLocalPreview = onOpenLocalPreviewUrl != null
-    val content = remember(node, palette, workspace, inSurfaceBubble, onMantleCard, hasOpenFile, hasLocalPreview, uri) {
+    val content = remember(node, palette, workspace, inSurfaceBubble, onMantleCard, hasOpenFile, hasLocalPreview, uri, skipFirstNodes, leadingText) {
         buildInlineMarkdown(
             node = node,
             palette = palette,
@@ -785,6 +1680,8 @@ private fun InlineText(
             onOpenLocalPreviewUrl = if (hasLocalPreview) ({ link -> currentOnOpenLocalPreviewUrl?.invoke(link) }) else null,
             inSurfaceBubble = inSurfaceBubble,
             onMantleCard = onMantleCard,
+            skipFirstNodes = skipFirstNodes,
+            leadingText = leadingText,
         )
     }
     val prepared = remember(content) { stripLinkAnnotationsForDirectHitTest(content) }
@@ -984,37 +1881,109 @@ private fun MarkdownTable(
     inSurfaceBubble: Boolean = false,
     onMantleCard: Boolean = false,
 ) {
+    val context = LocalContext.current
     val palette = LocalModexPalette.current
     val rows = table.children().flatMap { it.children() }
     val columns = rows.firstOrNull()?.children()?.size ?: return
+    val plainRows = remember(table) { extractTableRows(table) }
+    var copiedFormat by remember(table) { mutableStateOf<String?>(null) }
+    LaunchedEffect(copiedFormat) {
+        if (copiedFormat != null) {
+            delay(1800L)
+            copiedFormat = null
+        }
+    }
     val headerBg = if (inSurfaceBubble) palette.base else palette.surface
     val cellBg = if (onMantleCard) palette.crust else palette.mantle
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val tableWidth = if (columns <= 2) maxWidth else maxOf(maxWidth, 112.dp * columns)
-        val tableScroll = rememberScrollState()
-        val scroll = if (tableWidth > maxWidth) Modifier.yieldSidebarSwipe(tableScroll).horizontalScroll(tableScroll) else Modifier
-        Column(scroll.width(tableWidth)) {
-            for (row in rows) {
-                Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
-                    row.children().forEach { cell ->
-                        val header = (cell as? TableCell)?.isHeader == true
-                        Surface(
-                            color = if (header) headerBg else cellBg,
-                            border = BorderStroke(0.5.dp, softHairline(palette)),
-                            modifier = Modifier.weight(1f).fillMaxHeight(),
-                        ) {
-                            Box(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
-                                InlineText(
-                                    cell,
-                                    MaterialTheme.typography.bodyMedium.copy(
-                                        fontWeight = if (header) FontWeight.SemiBold else FontWeight.Normal,
-                                    ),
-                                    workspace = workspace,
-                                    onOpenFile = onOpenFile,
-                                    onOpenLocalPreviewUrl = onOpenLocalPreviewUrl,
-                                    inSurfaceBubble = false,
-                                    onMantleCard = onMantleCard,
-                                )
+    val borderColor = softHairline(palette)
+    val tableShape = RoundedCornerShape(12.dp)
+    Surface(
+        color = cellBg,
+        shape = tableShape,
+        border = BorderStroke(0.5.dp, borderColor),
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.fillMaxWidth()) {
+            Row(
+                Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    tr("Table", "Bảng") + " · ${rows.size}×$columns",
+                    color = palette.subtext,
+                    style = MaterialTheme.typography.labelMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).padding(end = 4.dp),
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    TextButton(
+                        onClick = {
+                            val md = serializeTableMarkdown(plainRows)
+                            if (copyToClipboard(context, "Table Markdown", md)) copiedFormat = "md"
+                            else notifyCopyFailed(context)
+                        },
+                        modifier = Modifier.defaultMinSize(minWidth = 84.dp),
+                    ) {
+                        Text(
+                            if (copiedFormat == "md") tr("Copied", "Đã chép") else tr("Copy MD", "Chép MD"),
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                    TextButton(
+                        onClick = {
+                            val csv = serializeTableCsv(plainRows)
+                            if (copyToClipboard(context, "Table CSV", csv)) copiedFormat = "csv"
+                            else notifyCopyFailed(context)
+                        },
+                        modifier = Modifier.defaultMinSize(minWidth = 88.dp),
+                    ) {
+                        Text(
+                            if (copiedFormat == "csv") tr("Copied", "Đã chép") else tr("Copy CSV", "Chép CSV"),
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+            }
+            HorizontalDivider(color = borderColor)
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val tableWidth = if (columns <= 2) maxWidth else maxOf(maxWidth, 112.dp * columns)
+                val tableScroll = rememberScrollState()
+                val scroll = if (tableWidth > maxWidth) Modifier.yieldSidebarSwipe(tableScroll).horizontalScroll(tableScroll) else Modifier
+                Column(scroll.width(tableWidth)) {
+                    for (row in rows) {
+                        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+                            row.children().forEach { cell ->
+                                val header = (cell as? TableCell)?.isHeader == true
+                                Surface(
+                                    color = if (header) headerBg else cellBg,
+                                    border = BorderStroke(0.5.dp, borderColor),
+                                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                                ) {
+                                    Box(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                                        InlineText(
+                                            cell,
+                                            MaterialTheme.typography.bodyMedium.copy(
+                                                fontWeight = if (header) FontWeight.SemiBold else FontWeight.Normal,
+                                            ),
+                                            workspace = workspace,
+                                            onOpenFile = onOpenFile,
+                                            onOpenLocalPreviewUrl = onOpenLocalPreviewUrl,
+                                            inSurfaceBubble = false,
+                                            onMantleCard = onMantleCard,
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

@@ -557,6 +557,60 @@ func TestServeCommandsWithBackgroundSlotsIsolatesPerAgentSlots(t *testing.T) {
 	}
 }
 
+func TestServeCommandsWithBackgroundSlotsCoalescesWithinWaitTimeout(t *testing.T) {
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	agyStarted := make(chan struct{})
+	releaseAgy := make(chan struct{})
+	agySecondAvailable := make(chan bool, 1)
+	done := make(chan error, 1)
+
+	go func() {
+		defer outW.Close()
+		done <- ServeCommandsWithBackgroundSlots(context.Background(), inR, outW,
+			func(_ context.Context, _ Command, _ func(string, json.RawMessage)) (any, error) {
+				return map[string]any{"ok": true}, nil
+			},
+			func(cmd Command) (string, func(context.Context, bool) (any, error)) {
+				var p struct {
+					Agent string `json:"agent"`
+				}
+				_ = json.Unmarshal(cmd.Params, &p)
+				if p.Agent != "antigravity" {
+					return "", nil
+				}
+				return "antigravity", func(_ context.Context, available bool) (any, error) {
+					if cmd.ID == 1 {
+						close(agyStarted)
+						<-releaseAgy
+					} else {
+						agySecondAvailable <- available
+					}
+					return map[string]any{"available": available}, nil
+				}
+			},
+		)
+	}()
+
+	go func() {
+		_, _ = io.Copy(io.Discard, outR)
+	}()
+
+	_, _ = io.WriteString(inW, `{"id":1,"method":"threads/list","params":{"agent":"antigravity"}}`+"\n")
+	<-agyStarted
+	_, _ = io.WriteString(inW, `{"id":2,"method":"threads/list","params":{"agent":"antigravity"}}`+"\n")
+	time.Sleep(50 * time.Millisecond)
+	close(releaseAgy)
+
+	if got := <-agySecondAvailable; !got {
+		t.Fatalf("concurrent antigravity request should coalesce with available=true when first finishes within wait timeout")
+	}
+	_ = inW.Close()
+	if err := <-done; err != nil {
+		t.Fatalf("ServeCommandsWithBackgroundSlots error: %v", err)
+	}
+}
+
 func TestServeCommandsDoesNotBlockSessionSwitchBehindSlowHistoryRead(t *testing.T) {
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()

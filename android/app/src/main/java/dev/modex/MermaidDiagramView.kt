@@ -1577,7 +1577,7 @@ private fun MermaidFullscreenDialog(
                         }
 
                         // Bottom floating zoom toolbar
-                        val barFill = modexGlassSurfaceColor(palette.mantle, palette, uiStyle, strong = true, enhancedEffects = enhanced)
+                        val barFill = modexFloatingGlassOverlayColor(palette.mantle, palette, uiStyle, enhancedEffects = enhanced)
                         val barBorder = modexGlassBorder(palette, uiStyle, enhancedEffects = enhanced)
                         Row(
                             modifier = Modifier

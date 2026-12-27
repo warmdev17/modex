@@ -912,6 +912,12 @@ func ServeCommandsWithBackground(ctx context.Context, in io.Reader, out io.Write
 	return ServeCommandsWithBackgroundSlots(ctx, in, out, handler, slotted)
 }
 
+const maxDiscoverySlotWaiters = 4
+
+// discoverySlotWaitTimeout bounds how long a concurrent discovery refresh waits
+// for an in-flight scan of the same runtime slot before degrading to cached rows.
+var discoverySlotWaitTimeout = 1500 * time.Millisecond
+
 // ServeCommandsWithBackgroundSlots behaves like ServeCommandsWithBackground,
 // giving each returned slot key its own capacity-1 concurrency slot so
 // independent agent runtimes (e.g. Antigravity and OpenCode) never contend.
@@ -950,22 +956,32 @@ func ServeCommandsWithBackgroundSlots(ctx context.Context, in io.Reader, out io.
 	commands := make(chan Command, 64)
 	done := make(chan struct{})
 	var background sync.WaitGroup
-	backgroundSlots := map[string]chan struct{}{}
-	slotFor := func(key string) chan struct{} {
-		if slot, ok := backgroundSlots[key]; ok {
-			return slot
+	type backgroundSlotState struct {
+		slot    chan struct{}
+		waiters chan struct{}
+	}
+	backgroundSlots := map[string]*backgroundSlotState{}
+	slotFor := func(key string) *backgroundSlotState {
+		if st, ok := backgroundSlots[key]; ok {
+			return st
 		}
 		if len(backgroundSlots) >= 8 {
 			if fallback, ok := backgroundSlots[""]; ok {
 				return fallback
 			}
-			slot := make(chan struct{}, 1)
-			backgroundSlots[""] = slot
-			return slot
+			st := &backgroundSlotState{
+				slot:    make(chan struct{}, 1),
+				waiters: make(chan struct{}, maxDiscoverySlotWaiters),
+			}
+			backgroundSlots[""] = st
+			return st
 		}
-		slot := make(chan struct{}, 1)
-		backgroundSlots[key] = slot
-		return slot
+		st := &backgroundSlotState{
+			slot:    make(chan struct{}, 1),
+			waiters: make(chan struct{}, maxDiscoverySlotWaiters),
+		}
+		backgroundSlots[key] = st
+		return st
 	}
 	var checks sync.WaitGroup
 	checkSlots := make(chan struct{}, 3)
@@ -1101,19 +1117,44 @@ func ServeCommandsWithBackgroundSlots(ctx context.Context, in io.Reader, out io.
 			}
 			if prepare != nil {
 				if slotKey, run := prepare(cmd); run != nil {
-					slot := slotFor(slotKey)
+					st := slotFor(slotKey)
 					select {
-					case slot <- struct{}{}:
+					case st.slot <- struct{}{}:
 						background.Add(1)
 						go func(s chan struct{}, c Command, fn func(context.Context, bool) (any, error)) {
 							defer background.Done()
 							defer func() { <-s }()
 							result, err := fn(ctx, true)
 							respond(c, result, err)
-						}(slot, cmd, run)
+						}(st.slot, cmd, run)
 					default:
-						result, err := run(ctx, false)
-						respond(cmd, result, err)
+						select {
+						case st.waiters <- struct{}{}:
+							waitTimeout := discoverySlotWaitTimeout
+							background.Add(1)
+							go func(state *backgroundSlotState, c Command, fn func(context.Context, bool) (any, error), timeout time.Duration) {
+								defer background.Done()
+								timer := time.NewTimer(timeout)
+								defer timer.Stop()
+								select {
+								case state.slot <- struct{}{}:
+									<-state.waiters
+									defer func() { <-state.slot }()
+									result, err := fn(ctx, true)
+									respond(c, result, err)
+								case <-timer.C:
+									<-state.waiters
+									result, err := fn(ctx, false)
+									respond(c, result, err)
+								case <-ctx.Done():
+									<-state.waiters
+									respond(c, nil, ctx.Err())
+								}
+							}(st, cmd, run, waitTimeout)
+						default:
+							result, err := run(ctx, false)
+							respond(cmd, result, err)
+						}
 					}
 					continue
 				}

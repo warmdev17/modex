@@ -652,6 +652,21 @@ func scanParentTranscript(brainDirs []string, parentNative string) ([]discovered
 			}
 		case "GENERIC":
 			for _, childID := range extractCreatedSubagentIDs(step.Content) {
+				if idx, exists := seen[childID]; exists {
+					if found[idx].Role == "Antigravity subagent" && found[idx].Prompt == "" && len(queue) > 0 {
+						if childPrompt := firstChildPrompt(brainDir, childID); childPrompt != "" {
+							for i, cand := range queue {
+								if cand.prompt != "" && cand.prompt == childPrompt {
+									found[idx].Role = cand.role
+									found[idx].Prompt = cand.prompt
+									queue = append(queue[:i], queue[i+1:]...)
+									break
+								}
+							}
+						}
+					}
+					continue
+				}
 				role := "Antigravity subagent"
 				prompt := ""
 				if len(queue) > 0 {
@@ -669,12 +684,6 @@ func scanParentTranscript(brainDirs []string, parentNative string) ([]discovered
 					role = queue[matchIdx].role
 					prompt = queue[matchIdx].prompt
 					queue = append(queue[:matchIdx], queue[matchIdx+1:]...)
-				}
-				if idx, exists := seen[childID]; exists {
-					if role != "" && found[idx].Role == "Antigravity subagent" {
-						found[idx].Role = role
-					}
-					continue
 				}
 				seen[childID] = len(found)
 				found = append(found, discoveredSubagent{
@@ -699,6 +708,7 @@ func scanParentTranscript(brainDirs []string, parentNative string) ([]discovered
 }
 
 func cleanSingleLabel(s string) string {
+	s = strings.ToValidUTF8(s, "")
 	s = strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(s, "\r", " "), "\n", " "))
 	if len(s) > 96 {
 		s = strings.TrimSpace(boundedUTF8(s, 96))

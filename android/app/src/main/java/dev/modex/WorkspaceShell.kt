@@ -207,6 +207,32 @@ internal fun ChatWorkspace(
             keyboard?.show()
         }
     }
+    fun draftCommitToComposer(stagedPaths: List<String>) {
+        val snippet = buildDraftCommitPrompt(stagedPaths)
+        val currentText = (composer.promptDrafts?.get(activeDraftThread) ?: localDrafts[activeDraftThread])?.text.orEmpty()
+        val nextText = if (currentText.isBlank()) snippet else "${currentText.trimEnd()}\n\n$snippet"
+        updatePrompt(nextText)
+        ui.restoreComposerKeyboard = false
+        scope.launch {
+            withFrameNanos { }
+            withFrameNanos { }
+            runCatching { focus.requestFocus() }
+            keyboard?.show()
+        }
+    }
+    val rawContext = LocalContext.current
+    val bookmarkStore = remember(appContext, rawContext) {
+        appContext?.messageBookmarks ?: MessageBookmarkStore(rawContext.applicationContext)
+    }
+    val bookmarkHostKey = activeHostVm?.storageName?.takeIf(String::isNotBlank) ?: connection.host.trim()
+    val bookmarkVersion = bookmarkStore.version
+    val threadBookmarks = remember(bookmarkStore, bookmarkVersion, bookmarkHostKey, selected) {
+        if (selected.isNotBlank()) bookmarkStore.listForThread(bookmarkHostKey, selected) else emptyList()
+    }
+    val bookmarkedIds = remember(threadBookmarks) {
+        threadBookmarks.mapTo(HashSet(threadBookmarks.size)) { it.messageId }
+    }
+    var pendingMessageJump by remember(connection.host) { mutableStateOf<Triple<String, String, String>?>(null) }
 
     WorkspaceInlineDialogsOverlay(
         ui = ui,
@@ -630,6 +656,22 @@ internal fun ChatWorkspace(
                 emptyChatModels = emptyChatModels,
                 emptyChatChoice = emptyChatChoice,
                 activeHostVm = activeHostVm,
+                bookmarkedIds = bookmarkedIds,
+                onToggleBookmark = { entry ->
+                    val messageId = entry.id.ifBlank { entry.nativeMessageId }
+                    if (selected.isNotBlank() && messageId.isNotBlank()) {
+                        val previewSource = entry.text.ifBlank { entry.command.ifBlank { entry.activity } }
+                        bookmarkStore.toggle(
+                            hostKey = bookmarkHostKey,
+                            threadId = selected,
+                            messageId = messageId,
+                            role = entry.role,
+                            preview = previewSource,
+                        )
+                    }
+                },
+                pendingMessageJump = pendingMessageJump,
+                onClearPendingMessageJump = { pendingMessageJump = null },
             )
             val activeExpandedProjects = sessions.expandedProjects ?: ui.localExpandedProjects
             WorkspaceSidebarDrawerOverlay(
@@ -649,6 +691,15 @@ internal fun ChatWorkspace(
                 onDismissFocus = { dismissComposerFocus() },
                 onOpenNewChat = { ws, pid -> openNewChat(ws, pid) },
                 onSessionAction = { act, id -> sessionAction(act, id) },
+                activeHostVm = activeHostVm,
+                onOpenSearchHit = { hit ->
+                    if (hit.messageId.isNotBlank()) {
+                        pendingMessageJump = Triple(hit.threadId, hit.messageId, hit.snippet)
+                    }
+                    if (hit.threadId != selected) {
+                        sessions.onSelect(hit.threadId)
+                    }
+                },
             )
             WorkspaceSessionDrawerOverlay(
                 ui = ui,
@@ -679,6 +730,8 @@ internal fun ChatWorkspace(
                 onDismissFocus = { dismissComposerFocus() },
                 onOpenModel = { openModel() },
                 defaultEffort = { id -> defaultEffort(id) },
+                savedMessagesCount = threadBookmarks.size,
+                onOpenSavedMessages = if (selected.isNotBlank()) ({ ui.showSavedMessages = true }) else null,
             )
         }
     }
@@ -702,7 +755,28 @@ internal fun ChatWorkspace(
         selectedDecisions = selectedDecisions,
         git = git,
         onQuoteToComposer = if (ui.currentPane == WorkspacePane.CHAT) ({ quoteToComposer(it) }) else null,
+        onDraftCommitWithAgent = if (ui.currentPane == WorkspacePane.CHAT) ({ draftCommitToComposer(it) }) else null,
     )
+    if (ui.showSavedMessages && selected.isNotBlank()) {
+        SavedMessagesSheet(
+            bookmarks = threadBookmarks,
+            threadTitle = sessions.titles[selected].orEmpty(),
+            onJump = { bookmark ->
+                ui.showSavedMessages = false
+                dismissComposerFocus()
+                ui.currentPane = WorkspacePane.CHAT
+                ui.sessionsOpen = false
+                pendingMessageJump = Triple(bookmark.threadId, bookmark.messageId, bookmark.preview)
+                if (bookmark.threadId != selected) {
+                    sessions.onSelect(bookmark.threadId)
+                }
+            },
+            onRemove = { bookmark ->
+                bookmarkStore.remove(bookmarkHostKey, bookmark.threadId, bookmark.messageId)
+            },
+            onDismiss = { ui.showSavedMessages = false },
+        )
+    }
     WorkspaceCheckpointsAndNewChatOverlay(
         ui = ui,
         connection = connection,
@@ -939,6 +1013,10 @@ private fun WorkspaceMainScaffold(
     emptyChatModels: List<ModelOption>,
     emptyChatChoice: ModelChoice,
     activeHostVm: ModexViewModel? = null,
+    bookmarkedIds: Set<String> = emptySet(),
+    onToggleBookmark: ((ChatEntry) -> Unit)? = null,
+    pendingMessageJump: Triple<String, String, String>? = null,
+    onClearPendingMessageJump: () -> Unit = {},
 ) {
     LaunchedEffect(checkpoints.restoredBanner) {
         val banner = checkpoints.restoredBanner
@@ -1055,6 +1133,15 @@ private fun WorkspaceMainScaffold(
         var searchQuery by remember(selected) { mutableStateOf("") }
         var activeSearchMatchIndex by remember(selected) { mutableIntStateOf(0) }
         var searchScrollGeneration by remember(selected) { mutableIntStateOf(0) }
+        var messageScrollTargetId by remember(selected) { mutableStateOf("") }
+        var messageScrollGeneration by remember(selected) { mutableIntStateOf(0) }
+        LaunchedEffect(pendingMessageJump, selected, chat.historyLoading) {
+            val jump = pendingMessageJump ?: return@LaunchedEffect
+            if (jump.first == selected && !chat.historyLoading && selected.isNotBlank()) {
+                messageScrollTargetId = jump.second
+                messageScrollGeneration++
+            }
+        }
 
         val reasoningTimeline = remember(chat.messages) { thinkingTimeline(chat.messages) }
         val turnActivities = remember(chat.messages, appLang) { extractTurnActivities(chat.messages, appLang) }
@@ -1283,6 +1370,22 @@ private fun WorkspaceMainScaffold(
             searchQuery = if (searchOpen) searchQuery else "",
             searchMatchKeys = searchMatchKeys,
             searchScrollGeneration = searchScrollGeneration,
+            bookmarkedIds = bookmarkedIds,
+            onToggleBookmark = onToggleBookmark,
+            highlightedMessageId = messageScrollTargetId,
+            messageScrollGeneration = messageScrollGeneration,
+            onMessageScrollHandled = { found ->
+                val pending = pendingMessageJump
+                if (!found && pending != null && pending.first == selected && pending.third.isNotBlank()) {
+                    searchOpen = true
+                    searchQuery = pending.third.replace('…', ' ').trim().take(48).trim()
+                    activeSearchMatchIndex = 0
+                    searchScrollGeneration++
+                }
+                if (pending == null || pending.first == selected) {
+                    onClearPendingMessageJump()
+                }
+            },
             topClearance = topOverlayClearance,
             composerBottomClearance = composerBottomClearance,
         )
@@ -1630,6 +1733,7 @@ private fun WorkspaceMainScaffold(
             if (bundle != null && bundle.steps.isNotEmpty()) {
                 TurnActivitySheet(
                     bundle = bundle,
+                    workEntry = resolveTurnSheetWorkEntry(bundle, reasoningTimeline, work, chat.activeTurnId),
                     initialStepKey = target.focusStepKey,
                     autoExpandSteps = appPrefs?.autoExpandTurnActivity == true,
                     onOpenFile = { path ->
@@ -1674,10 +1778,6 @@ private fun WorkspaceChatHeaderAndBanners(
     val selected = sessions.selected
     val connected = connection.connected
     val sessionCapabilities = runtime.sessionCapabilities
-    val openSessionsDesc = tr("Open sessions", "Mở danh sách phiên")
-    val openSessionStatusDesc = tr("Open session status", "Mở trạng thái phiên")
-    val searchTranscriptDesc = tr("Search transcript", "Tìm trong hội thoại")
-    val connectionMenuDesc = tr("Connection menu", "Menu kết nối")
     val headerTitle = if (activeDraftThread.isBlank()) "modex" else sessions.titles[activeDraftThread] ?: tr("Conversation", "Cuộc trò chuyện")
     val subtitle = buildList {
         if (activeProjectName.isNotBlank()) add(activeProjectName)
@@ -1692,304 +1792,38 @@ private fun WorkspaceChatHeaderAndBanners(
     val hasStatusSummary = showHeaderUsage && sessionCapabilities.sessionStatus && selected.isNotBlank() &&
         (runtime.sessionStatus?.contextTokens != null || runtime.sessionStatus?.primaryLimit != null)
 
-    if (compactLandscape) {
-        ModexGlassTopBar(
-            modifier = Modifier.blockSidebarSwipe(),
-            applyStatusBarPadding = true,
-            applyHorizontalCutoutPadding = true,
-            showDivider = false,
-        ) {
-            Row(
-                Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                ModexHeaderCircleButton(
-                    icon = ChatIcon.Back,
-                    description = openSessionsDesc,
-                    onClick = onOpenSessions,
-                    buttonSize = 48.dp,
-                    circleSize = 34.dp,
-                    glyphSize = 18.dp,
-                )
-                Row(
-                    Modifier.weight(1f)
-                        .heightIn(min = 48.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable(enabled = selected.isNotBlank()) { onOpenSessionSheet(true) }
-                        .padding(horizontal = 4.dp)
-                        .semantics { if (sessionCapabilities.sessionStatus && selected.isNotBlank()) contentDescription = openSessionStatusDesc },
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    if (activeDraftThread.isNotBlank()) AgentLogo(activeHeaderAgent, size = 15.dp)
-                    Text(
-                        headerTitle,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = palette.text,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIn(max = 260.dp),
-                    )
-                    if (subtitle.isNotBlank()) {
-                        Text(
-                            "· $subtitle",
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = subtitleColor,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                    }
-                }
-                if (hasStatusSummary) {
-                    val summaryInteraction = remember { MutableInteractionSource() }
-                    val summaryPressed by summaryInteraction.collectModexPressedAsState()
-                    val summaryBaseBg = modexGlassInnerControlColor(palette.surface, palette)
-                    val summaryBg = if (summaryPressed) pressedContainerColor(summaryBaseBg, palette) else summaryBaseBg
-                    Box(
-                        Modifier
-                            .heightIn(min = 48.dp)
-                            .clickable(
-                                interactionSource = summaryInteraction,
-                                indication = null,
-                                role = Role.Button,
-                                onClick = { onOpenSessionSheet(true) },
-                            )
-                            .padding(horizontal = 2.dp)
-                            .semantics { contentDescription = openSessionStatusDesc },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(summaryBg, CircleShape)
-                                .modexGlassSheen(CircleShape, palette, strong = false)
-                                .border(modexGlassBorder(palette), CircleShape)
-                                .padding(horizontal = 8.dp, vertical = 4.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                headerStatusSummary(runtime.sessionStatus),
-                                maxLines = 1,
-                                softWrap = false,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = palette.accent,
-                            )
-                        }
-                    }
-                }
-                if (showSearchToggle) {
-                    ModexHeaderCircleButton(
-                        icon = ChatIcon.Search,
-                        description = searchTranscriptDesc,
-                        onClick = onToggleSearch,
-                        buttonSize = 48.dp,
-                        circleSize = 34.dp,
-                        glyphSize = 18.dp,
-                    )
-                }
-                ModexHeaderCircleButton(
-                    icon = ChatIcon.More,
-                    description = connectionMenuDesc,
-                    onClick = { onOpenSessionSheet(false) },
-                    buttonSize = 48.dp,
-                    circleSize = 34.dp,
-                    glyphSize = 18.dp,
-                    showActivityDot = runningAgents > 0,
-                )
-            }
-        }
-    } else {
-        ModexGlassTopBar(
-            modifier = Modifier.blockSidebarSwipe(),
-            applyStatusBarPadding = true,
-            applyHorizontalCutoutPadding = true,
-            showDivider = false,
-        ) {
-            Row(
-                Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 10.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                ModexHeaderCircleButton(icon = ChatIcon.Back, description = openSessionsDesc, onClick = onOpenSessions)
-                Column(
-                    Modifier.weight(1f)
-                        .padding(horizontal = 8.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable(enabled = selected.isNotBlank()) { onOpenSessionSheet(true) }
-                        .semantics { if (sessionCapabilities.sessionStatus && selected.isNotBlank()) contentDescription = openSessionStatusDesc },
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        if (activeDraftThread.isNotBlank()) AgentLogo(activeHeaderAgent, size = 16.dp)
-                        Text(
-                            headerTitle,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = palette.text,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    Text(
-                        subtitle,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = subtitleColor,
-                    )
-                    if (hasStatusSummary) {
-                        Text(
-                            headerStatusSummary(runtime.sessionStatus),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = palette.accent,
-                        )
-                    }
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (showSearchToggle) {
-                        ModexHeaderCircleButton(
-                            icon = ChatIcon.Search,
-                            description = searchTranscriptDesc,
-                            onClick = onToggleSearch,
-                            buttonSize = 48.dp,
-                            circleSize = 36.dp,
-                            glyphSize = 18.dp,
-                        )
-                    }
-                    ModexHeaderCircleButton(
-                        icon = ChatIcon.More,
-                        description = connectionMenuDesc,
-                        onClick = { onOpenSessionSheet(false) },
-                        buttonSize = 48.dp,
-                        circleSize = if (showSearchToggle) 36.dp else 40.dp,
-                        glyphSize = if (showSearchToggle) 18.dp else 20.dp,
-                        showActivityDot = runningAgents > 0,
-                    )
-                }
-            }
-        }
-    }
-    Box(Modifier.fillMaxWidth()) {
-        if (LocalModexUiStyle.current == ModexUiStyle.BASIC) {
-            ModexGlassTopBarDivider()
-        }
-        if (chat.historyLoading || connection.connecting || connection.reconnecting) {
-            LinearProgressIndicator(
-                Modifier.fillMaxWidth().height(2.dp).align(Alignment.TopCenter),
-                color = palette.accent,
-                trackColor = palette.surface.copy(alpha = 0.35f),
-            )
-        }
-    }
-    Column(Modifier.fillMaxWidth().modexSymmetricCutoutHorizontalPadding()) {
-    if (connection.error.isNotBlank()) {
-        val errorBannerShape = RoundedCornerShape(14.dp)
-        Surface(
-            color = modexGlassSurfaceColor(MaterialTheme.colorScheme.errorContainer, palette, strong = true),
-            contentColor = palette.text,
-            shape = errorBannerShape,
-            border = modexGlassBorder(palette, accent = palette.danger.copy(alpha = 0.45f)),
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-        ) {
-            Column(
-                Modifier
-                    .modexGlassSheen(errorBannerShape, palette, strong = true)
-                    .padding(12.dp),
-            ) {
-                SelectionContainer { Text(connection.error, style = MaterialTheme.typography.bodySmall) }
-                val onRec = connection.onReconnect
-                if (!connected && !connection.connecting && !connection.reconnecting && onRec != null) {
-                    TextButton(onClick = onRec) { Text(tr("Reconnect", "Kết nối lại")) }
-                }
-                if (sessionCapabilities.takeover && connection.takeoverSession.isNotBlank()) {
-                    TextButton(onClick = { ui.showTakeover = true }, enabled = connected && !chat.historyLoading) {
-                        Text(tr("Take over on phone", "Tiếp quản trên điện thoại"))
-                    }
-                }
-            }
-        }
-    }
-    var slowReconnect by remember { mutableStateOf(false) }
-    LaunchedEffect(connected, connection.connecting, connection.reconnecting, connection.connectAttemptSeq) {
-        if (connected || (!connection.connecting && !connection.reconnecting)) {
-            slowReconnect = false
-        } else {
-            slowReconnect = false
-            delay(4_000L)
-            slowReconnect = true
-        }
-    }
-    val onRetryNow = connection.onReconnect
-    if (shouldShowReconnectNowBanner(
-            connected = connected,
-            connecting = connection.connecting,
-            reconnecting = connection.reconnecting,
-            errorBlank = connection.error.isBlank(),
-            slowElapsed = slowReconnect,
-        ) && onRetryNow != null
+    ModexGlassTopBar(
+        modifier = Modifier.blockSidebarSwipe(),
+        applyStatusBarPadding = true,
+        applyHorizontalCutoutPadding = true,
+        showDivider = false,
     ) {
-        val reconnectShape = RoundedCornerShape(14.dp)
-        Surface(
-            color = modexGlassSurfaceColor(palette.mantle, palette, strong = true),
-            contentColor = palette.text,
-            shape = reconnectShape,
-            border = modexGlassBorder(palette),
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-        ) {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .modexGlassSheen(reconnectShape, palette, strong = true)
-                    .padding(start = 12.dp, end = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    if (connection.reconnecting && !connection.connecting) {
-                        tr("Waiting to reconnect…", "Đang chờ kết nối lại…")
-                    } else {
-                        tr("Taking longer than usual to connect…", "Kết nối lâu hơn bình thường…")
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = palette.subtext,
-                    modifier = Modifier.weight(1f).padding(vertical = 10.dp),
-                )
-                TextButton(onClick = onRetryNow, modifier = Modifier.heightIn(min = 48.dp)) {
-                    Text(tr("Retry now", "Thử lại ngay"), color = palette.accent)
-                }
-            }
-        }
+        WorkspaceHeaderBarRow(
+            compactLandscape = compactLandscape,
+            headerTitle = headerTitle,
+            subtitle = subtitle,
+            subtitleColor = subtitleColor,
+            activeDraftThread = activeDraftThread,
+            activeHeaderAgent = activeHeaderAgent,
+            selected = selected,
+            sessionStatusEnabled = sessionCapabilities.sessionStatus,
+            hasStatusSummary = hasStatusSummary,
+            statusSummaryText = headerStatusSummary(runtime.sessionStatus),
+            runningAgents = runningAgents,
+            showSearchToggle = showSearchToggle,
+            onOpenSessions = onOpenSessions,
+            onOpenSessionSheet = onOpenSessionSheet,
+            onToggleSearch = onToggleSearch,
+        )
     }
-    val isAntigravitySession = usesSessionOptions || runtime.sessionAgent == ANTIGRAVITY_AGENT
-    val showUsageWarning = sessionCapabilities.sessionStatus && runtime.usageWarning.isNotBlank() && selected.isNotBlank() &&
-        if (isAntigravitySession) runtime.usageWarning.startsWith("Antigravity") else !runtime.usageWarning.startsWith("Antigravity")
-    if (showUsageWarning) {
-        val usageShape = RoundedCornerShape(14.dp)
-        Surface(
-            onClick = { onOpenSessionSheet(true) },
-            color = modexGlassSurfaceColor(palette.mantle, palette, strong = true),
-            contentColor = palette.text,
-            shape = usageShape,
-            border = modexGlassBorder(palette, accent = palette.danger.copy(alpha = 0.45f)),
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-        ) {
-            Text(
-                runtime.usageWarning,
-                Modifier
-                    .modexGlassSheen(usageShape, palette, strong = true)
-                    .padding(12.dp),
-                color = palette.danger,
-                style = MaterialTheme.typography.bodyMedium,
-            )
-        }
-    }
-    if (hostReloadBindings.state.status?.draining == true || hostReloadBindings.state.status?.committing == true) {
-        HostReloadBanner(state = hostReloadBindings.state, onManage = connection.onConnection, onCancelReload = hostReloadBindings.onCancel)
-    }
-    }
+    WorkspaceChatBanners(
+        ui = ui,
+        connection = connection,
+        sessions = sessions,
+        chat = chat,
+        runtime = runtime,
+        hostReloadBindings = hostReloadBindings,
+        usesSessionOptions = usesSessionOptions,
+        onOpenSessionSheet = onOpenSessionSheet,
+    )
 }

@@ -481,7 +481,7 @@ export function applyThemeVariables(
   const claudeBrand = palette.isDark ? '#D97757' : '#B54925';
   const isOled = palette.id === 'oled-black' || palette.base.toUpperCase() === '#000000';
   const harmony = deriveAccentHarmony(palette.accent, palette.isDark);
-  const chromeAlpha = palette.isDark ? 0.68 : 0.72;
+  const chromeAlpha = palette.isDark ? 0.46 : 0.56;
   const intensityScale = intensity === 'off' ? 0 : intensity === 'subtle' ? 0.36 : 1;
   const vividTargets: AuroraAlphaSet = isOled
     ? { a: 0.44, b: 0.36, c: 0.28, d: 0.14, plan: 0.42 }
@@ -494,19 +494,19 @@ export function applyThemeVariables(
   };
   const cardFill: LayerFillSpec = {
     hex: palette.isDark ? lerpHex(palette.surface, palette.mantle, 0.5) : palette.base,
-    alpha: palette.isDark ? 0.62 : 0.78,
+    alpha: palette.isDark ? 0.44 : 0.62,
   };
   const cardWellFill: LayerFillSpec = {
     hex: palette.isDark ? palette.crust : palette.mantle,
-    alpha: palette.isDark ? 0.56 : 0.66,
+    alpha: palette.isDark ? 0.38 : 0.52,
   };
   const controlFill: LayerFillSpec = {
     hex: palette.isDark ? palette.surface : palette.base,
-    alpha: palette.isDark ? 0.62 : 0.82,
+    alpha: palette.isDark ? 0.44 : 0.66,
   };
   const controlHoverFill: LayerFillSpec = {
     hex: palette.isDark ? lerpHex(palette.surface, palette.text, 0.04) : lerpHex(palette.base, '#FFFFFF', 0.35),
-    alpha: palette.isDark ? 0.82 : 0.90,
+    alpha: palette.isDark ? 0.64 : 0.78,
   };
   const innerRestFill: LayerFillSpec = {
     hex: palette.isDark ? lerpHex(palette.surface, '#FFFFFF', 0.08) : '#FFFFFF',
@@ -522,15 +522,15 @@ export function applyThemeVariables(
   };
   const activePillFill: LayerFillSpec = {
     hex: palette.isDark ? lerpHex(palette.surface, palette.text, 0.04) : '#FFFFFF',
-    alpha: palette.isDark ? 0.86 : 0.88,
+    alpha: palette.isDark ? 0.68 : 0.76,
   };
   const surfaceFill: LayerFillSpec = {
     hex: palette.isDark ? palette.surface : palette.base,
-    alpha: palette.isDark ? 0.82 : 0.88,
+    alpha: palette.isDark ? 0.56 : 0.68,
   };
   const modalFill: LayerFillSpec = {
     hex: palette.base,
-    alpha: palette.isDark ? 0.86 : 0.90,
+    alpha: palette.isDark ? 0.95 : 0.96,
   };
   const notifFill: LayerFillSpec = {
     hex: palette.isDark ? palette.mantle : palette.base,
@@ -570,7 +570,7 @@ export function applyThemeVariables(
   const glassModalBg = rgba(modalFill.hex, modalFill.alpha);
   const glassModalChromeBg = rgba(palette.mantle, palette.isDark ? 0.38 : 0.42);
   const glassNotifBg = rgba(notifFill.hex, notifFill.alpha);
-  const glassBackdropScrim = palette.isDark ? 'rgba(0, 0, 0, 0.44)' : 'rgba(15, 23, 42, 0.24)';
+  const glassBackdropScrim = palette.isDark ? 'rgba(0, 0, 0, 0.58)' : 'rgba(15, 23, 42, 0.34)';
   const glassBorder = palette.isDark ? rgba(palette.text, 0.14) : rgba(palette.text, 0.11);
   const glassBorderTop = palette.isDark ? 'rgba(255, 255, 255, 0.20)' : 'rgba(255, 255, 255, 0.92)';
   const glassBorderAccent = rgba(palette.accent, palette.isDark ? 0.48 : 0.42);

@@ -280,10 +280,10 @@ internal fun modexGlassSurfaceColor(
 ): Color {
     if (uiStyle == ModexUiStyle.BASIC || base == Color.Unspecified || base == Color.Transparent) return base
     val alpha = when {
-        !enhancedEffects && palette.isDark -> if (strong) 0.94f else 0.91f
-        !enhancedEffects -> if (strong) 0.95f else 0.93f
-        palette.isDark -> if (strong) 0.89f else 0.80f
-        else -> if (strong) 0.91f else 0.85f
+        !enhancedEffects && palette.isDark -> if (strong) 0.82f else 0.72f
+        !enhancedEffects -> if (strong) 0.86f else 0.78f
+        palette.isDark -> if (strong) 0.72f else 0.56f
+        else -> if (strong) 0.78f else 0.66f
     }
     val sheen = if (enhancedEffects) {
         if (palette.isDark) {
@@ -342,13 +342,55 @@ internal fun modexFloatingGlassOverlayColor(
     enhancedEffects = LocalModexEnhancedEffects.current,
 )
 
+internal data class ChromeEdgeFadeStops(
+    val topZeroFrac: Float,
+    val topFullFrac: Float,
+    val botFullFrac: Float,
+    val botZeroFrac: Float,
+)
+
+internal fun computeChromeEdgeFadeStops(
+    heightPx: Float,
+    topClearPx: Float,
+    bottomClearPx: Float,
+    topFadeSpanPx: Float,
+    bottomFadeLeadPx: Float,
+    bottomFadeInsetPx: Float = 0f,
+): ChromeEdgeFadeStops {
+    val clampedTop = topClearPx.coerceIn(0f, heightPx * 0.45f)
+    val topZero = if (clampedTop > 0f) (clampedTop / heightPx).coerceIn(0f, 0.45f) else 0f
+    val topFull = if (clampedTop > 0f) {
+        ((clampedTop + topFadeSpanPx.coerceAtLeast(0f)) / heightPx).coerceIn(topZero, 0.50f)
+    } else {
+        0f
+    }
+    val maxBottom = (heightPx - topFull * heightPx).coerceAtLeast(0f)
+    val clampedBottom = bottomClearPx.coerceIn(0f, maxBottom)
+    val botZero = if (clampedBottom > 0f) {
+        ((heightPx - clampedBottom + bottomFadeInsetPx) / heightPx).coerceIn(topFull, 1f)
+    } else {
+        1f
+    }
+    val botFull = if (clampedBottom > 0f) {
+        ((heightPx - clampedBottom - bottomFadeLeadPx.coerceAtLeast(0f)) / heightPx).coerceIn(topFull, botZero)
+    } else {
+        1f
+    }
+    return ChromeEdgeFadeStops(
+        topZeroFrac = topZero,
+        topFullFrac = topFull,
+        botFullFrac = botFull,
+        botZeroFrac = botZero,
+    )
+}
+
 @Composable
 internal fun Modifier.modexChromeEdgeFade(
     topClearance: Dp = 0.dp,
     bottomClearance: Dp = 0.dp,
-    topFadeSpan: Dp = 14.dp,
-    bottomFadeLead: Dp = 4.dp,
-    bottomFadeInset: Dp = 14.dp,
+    topFadeSpan: Dp = 10.dp,
+    bottomFadeLead: Dp = 10.dp,
+    bottomFadeInset: Dp = 0.dp,
 ): Modifier {
     if (LocalModexUiStyle.current != ModexUiStyle.GLASSY) return this
     if (topClearance <= 0.dp && bottomClearance <= 0.dp) return this
@@ -358,25 +400,27 @@ internal fun Modifier.modexChromeEdgeFade(
             drawContent()
             val h = size.height
             if (h <= 1f) return@drawWithContent
-            val topClearPx = topClearance.toPx().coerceIn(0f, h * 0.45f)
-            val bottomClearPx = bottomClearance.toPx().coerceIn(0f, h * 0.45f)
+            val topClearPx = topClearance.toPx()
+            val bottomClearPx = bottomClearance.toPx()
+            val s = computeChromeEdgeFadeStops(
+                heightPx = h,
+                topClearPx = topClearPx,
+                bottomClearPx = bottomClearPx,
+                topFadeSpanPx = topFadeSpan.toPx(),
+                bottomFadeLeadPx = bottomFadeLead.toPx(),
+                bottomFadeInsetPx = bottomFadeInset.toPx(),
+            )
             val stops = ArrayList<Pair<Float, Color>>(6)
-            val topFull: Float
             if (topClearPx > 0f) {
-                val topZero = ((topClearPx - 2.dp.toPx()).coerceAtLeast(0f) / h).coerceIn(0f, 0.45f)
-                topFull = ((topClearPx + topFadeSpan.toPx()) / h).coerceIn(topZero, 0.50f)
                 stops.add(0f to Color.Transparent)
-                stops.add(topZero to Color.Transparent)
-                stops.add(topFull to Color.Black)
+                stops.add(s.topZeroFrac to Color.Transparent)
+                stops.add(s.topFullFrac to Color.Black)
             } else {
-                topFull = 0f
                 stops.add(0f to Color.Black)
             }
             if (bottomClearPx > 0f) {
-                val botFull = ((h - bottomClearPx - bottomFadeLead.toPx()) / h).coerceIn(topFull, 1f)
-                val botZero = ((h - bottomClearPx + bottomFadeInset.toPx()).coerceAtMost(h) / h).coerceIn(botFull, 1f)
-                stops.add(botFull to Color.Black)
-                stops.add(botZero to Color.Transparent)
+                stops.add(s.botFullFrac to Color.Black)
+                stops.add(s.botZeroFrac to Color.Transparent)
                 stops.add(1f to Color.Transparent)
             } else {
                 stops.add(1f to Color.Black)
@@ -452,10 +496,10 @@ internal fun modexGlassEdgeBarPeakColor(
 ): Color {
     if (uiStyle == ModexUiStyle.BASIC) return palette.base
     val alpha = when {
-        !enhancedEffects && palette.isDark -> 0.78f
-        !enhancedEffects -> 0.86f
-        palette.isDark -> 0.62f
-        else -> 0.78f
+        !enhancedEffects && palette.isDark -> 0.56f
+        !enhancedEffects -> 0.70f
+        palette.isDark -> 0.36f
+        else -> 0.54f
     }
     return palette.base.copy(alpha = alpha)
 }
@@ -471,17 +515,17 @@ internal fun modexGlassEdgeBarBrush(
     }
     val (peakAlpha, midAlpha, edgeAlpha) = if (fromTop) {
         when {
-            !enhancedEffects && palette.isDark -> Triple(0.76f, 0.52f, 0.14f)
-            !enhancedEffects -> Triple(0.86f, 0.66f, 0.22f)
-            palette.isDark -> Triple(0.62f, 0.34f, 0.0f)
-            else -> Triple(0.78f, 0.50f, 0.06f)
+            !enhancedEffects && palette.isDark -> Triple(0.54f, 0.30f, 0.06f)
+            !enhancedEffects -> Triple(0.68f, 0.44f, 0.10f)
+            palette.isDark -> Triple(0.36f, 0.16f, 0.0f)
+            else -> Triple(0.54f, 0.28f, 0.0f)
         }
     } else {
         when {
-            !enhancedEffects && palette.isDark -> Triple(0.80f, 0.56f, 0.14f)
-            !enhancedEffects -> Triple(0.88f, 0.70f, 0.22f)
-            palette.isDark -> Triple(0.70f, 0.40f, 0.0f)
-            else -> Triple(0.82f, 0.54f, 0.06f)
+            !enhancedEffects && palette.isDark -> Triple(0.60f, 0.34f, 0.06f)
+            !enhancedEffects -> Triple(0.72f, 0.48f, 0.10f)
+            palette.isDark -> Triple(0.42f, 0.20f, 0.0f)
+            else -> Triple(0.60f, 0.32f, 0.0f)
         }
     }
     return if (fromTop) {
@@ -542,12 +586,12 @@ internal fun modexGlassComposerColor(
         lifted
     }
     val alpha = when {
-        !enhancedEffects && palette.isDark -> 0.84f
-        !enhancedEffects -> 0.88f
-        palette.isDark -> 0.68f
-        else -> 0.80f
+        !enhancedEffects && palette.isDark -> 0.64f
+        !enhancedEffects -> 0.74f
+        palette.isDark -> 0.46f
+        else -> 0.60f
     }
-    val sheen = if (palette.isDark) 0.04f else 0.18f
+    val sheen = if (palette.isDark) (if (enhancedEffects) 0.05f else 0.03f) else (if (enhancedEffects) 0.18f else 0.10f)
     return lerp(base, Color.White, sheen).copy(alpha = alpha)
 }
 
@@ -1306,7 +1350,7 @@ internal fun ModexGlassTopBar(
                     .let { if (applyHorizontalCutoutPadding) it.modexSymmetricCutoutHorizontalPadding() else it },
                 content = content,
             )
-            if (showDivider) {
+            if (showDivider && !glassy) {
                 ModexGlassTopBarDivider(palette, uiStyle, enhanced)
             }
         }

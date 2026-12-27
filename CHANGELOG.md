@@ -6,6 +6,27 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [v0.1.0-dev.124] - 2026-12-27
+
+### Added
+- **Global cross-session search (Desktop & Android):** Added `Ctrl+Shift+F` global search (`GlobalSearchModal` with distinct `Clear` text pill vs `Close` `×` button) on Desktop and top-bar Search in Android Sessions, powered by Vietnamese NFC/NFD and tone-order normalization.
+- **IDE Markdown upgrades (Desktop & Android):** Added GitHub Callouts, collapsible `<details>` blocks, and table `Copy MD` / RFC 4180 CRLF `Copy CSV` actions across both Desktop and Android.
+- **Git panel `Unified | Split` diff & Agent commit draft:** Added `Unified | Split` diff toggle on Desktop and draft-only `"Draft commit with Agent"` on both Desktop and Android.
+- **Message Bookmarks & Session Insights (Desktop & Android):** Added per-host message bookmarking (`★`, cap 200/host with thread-delete pruning) and Session Insights analytics charts (zero-dependency SVG on Desktop, Compose `Canvas` on Android).
+- **Go fuzz, `-race` & checkpoint stress coverage:** Added Go fuzz/race and checkpoint stress tests to harden host and runtime reliability.
+
+### Changed
+- **Glassy UI & opacity polish (Android & Desktop):** Paired sheer Glassy chrome bars, sidebars, titles, prompt capsule, and cards over the Aurora backdrop with opaque modals (`0.95–0.97`) and opaque floating overlays (popovers, dialogs, `/` & `@` pickers, follow-up queue strips, transcript search, banners, and Preview Studio/Mermaid/QR overlays); removed Glassy top-bar hairline dividers; applied a strict outside-chrome edge-fade mask with unclamped IME bottom clearance; and unified the Full-Pill Sessions search bar.
+- **Session Insights owns Context usage:** Deduplicated Context usage out of the Quota card so Session Insights is the single owner.
+- **Release Android `versionCode` offset bump:** Updated `.github/workflows/release.yml` `MODEX_VERSION_CODE` offset `+1031 → +1034` (`versionCode 1068` at run `34`, above `v0.1.0-dev.123` `1064` and local `preview.3` `1067`).
+
+### Performance
+- **Desktop bundle split below `350 kB`:** Lazy-loaded `SplitChatPane`, `InspectorPane`, `GlobalSearchModal`, and other secondary views, reducing the main entry chunk `index-*.js` to `~349.8 kB` (`0` Vite warnings).
+
+### Fixed
+- **Android streaming scroll-anchor drift & unified steering timer:** Fixed `LazyColumn(reverseLayout = true)` streaming scroll-anchor drift in `ChatPane.kt`, and unified the `TurnActivitySheet` timer across mid-turn steering prompts (`TurnActivitySheet.kt`, `WorkspaceShell.kt`).
+- **Antigravity UTF-8 subagent labels, seen-queue & discovery coalescing:** Fixed UTF-8 short subagent label slicing and duplicate seen-queue pops in `internal/antigravity`, and added bounded single-flight coalescing for concurrent host agent discovery refreshes (eliminating false `"antigravity_unavailable"` warnings).
+
 ## [v0.1.0-dev.123] - 2026-12-27
 
 ### Added

@@ -385,7 +385,7 @@ private fun QrScannerDialog(
                     if (nonModexHint.isNotBlank()) {
                         val hintShape = RoundedCornerShape(10.dp)
                         Surface(
-                            color = modexGlassSurfaceColor(palette.mantle, palette, strong = true),
+                            color = modexFloatingGlassOverlayColor(palette.mantle, palette),
                             shape = hintShape,
                             border = modexGlassBorder(palette, accent = palette.danger.copy(alpha = 0.6f)),
                             modifier = Modifier.align(Alignment.TopCenter).padding(16.dp),

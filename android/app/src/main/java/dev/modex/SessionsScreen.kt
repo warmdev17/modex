@@ -100,6 +100,7 @@ internal fun SessionsScreen(
     onHome: (() -> Unit)?,
     onConnection: () -> Unit,
     onAppSettings: (() -> Unit)? = null,
+    onOpenGlobalSearch: (() -> Unit)? = null,
     onClose: () -> Unit,
     backEnabled: Boolean = true,
     connecting: Boolean = false,
@@ -779,6 +780,17 @@ internal fun SessionsScreen(
                                 glyphSize = 18.dp,
                             )
                         }
+                        if (onOpenGlobalSearch != null) {
+                            ModexHeaderCircleButton(
+                                icon = ChatIcon.Search,
+                                description = tr("Search all conversations", "Tìm trong mọi cuộc trò chuyện"),
+                                tint = palette.subtext,
+                                onClick = onOpenGlobalSearch,
+                                buttonSize = 48.dp,
+                                circleSize = 36.dp,
+                                glyphSize = 18.dp,
+                            )
+                        }
                         if (onAppSettings != null) {
                             ModexHeaderCircleButton(
                                 icon = ChatIcon.Settings,
@@ -899,35 +911,7 @@ internal fun SessionsScreen(
                             .windowInsetsPadding(WindowInsets.safeDrawing.union(WindowInsets.ime).only(WindowInsetsSides.Bottom))
                             .modexSymmetricCutoutHorizontalPadding(),
                     ) {
-                        if (searchOpen) {
-                            OutlinedTextField(
-                                value = search,
-                                onValueChange = onSearch,
-                                placeholder = {
-                                    Text(
-                                        if (backendCapabilities.projects) tr("Search sessions or projects", "Tìm phiên hoặc dự án")
-                                        else tr("Search sessions", "Tìm phiên trò chuyện"),
-                                    )
-                                },
-                                singleLine = true,
-                                leadingIcon = { ChatGlyph(ChatIcon.Search, color = palette.subtext) },
-                                trailingIcon = {
-                                    IconButton(onClick = { if (search.isNotEmpty()) onSearch("") else searchOpen = false }) {
-                                        ChatGlyph(ChatIcon.Close, tr("Clear search", "Xóa tìm kiếm"), color = palette.subtext)
-                                    }
-                                },
-                                shape = RoundedCornerShape(10.dp),
-                                colors = modexOutlinedTextFieldColors(),
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp).blockSidebarSwipe().focusRequester(searchFocus),
-                            )
-                            HorizontalDivider(
-                                modifier = Modifier.padding(horizontal = if (glassy) 12.dp else 0.dp),
-                                thickness = 0.5.dp,
-                                color = innerDividerColor,
-                            )
-                        }
-
-                        if (onHome != null || canDisconnectHost) {
+                        if (!searchOpen && (onHome != null || canDisconnectHost)) {
                             Row(
                                 Modifier
                                     .fillMaxWidth()
@@ -1023,7 +1007,47 @@ internal fun SessionsScreen(
                             )
                         }
 
-                        Row(
+                        if (searchOpen) {
+                            val searchPillBg = if (glassy) modexFloatingGlassOverlayColor(palette.mantle, palette) else palette.mantle
+                            val baseFieldColors = modexOutlinedTextFieldColors()
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                OutlinedTextField(
+                                    value = search,
+                                    onValueChange = onSearch,
+                                    placeholder = {
+                                        Text(
+                                            if (backendCapabilities.projects) tr("Search sessions or projects", "Tìm phiên hoặc dự án")
+                                            else tr("Search sessions", "Tìm phiên trò chuyện"),
+                                        )
+                                    },
+                                    singleLine = true,
+                                    leadingIcon = { ChatGlyph(ChatIcon.Search, color = palette.subtext) },
+                                    trailingIcon = {
+                                        IconButton(
+                                            onClick = { if (search.isNotEmpty()) onSearch("") else searchOpen = false },
+                                            modifier = Modifier.size(48.dp),
+                                        ) {
+                                            ChatGlyph(ChatIcon.Close, tr("Clear search", "Xóa tìm kiếm"), color = palette.subtext)
+                                        }
+                                    },
+                                    shape = CircleShape,
+                                    colors = baseFieldColors.copy(
+                                        focusedContainerColor = searchPillBg,
+                                        unfocusedContainerColor = searchPillBg,
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .blockSidebarSwipe()
+                                        .focusRequester(searchFocus),
+                                )
+                            }
+                        } else Row(
                             Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 12.dp, vertical = 8.dp),

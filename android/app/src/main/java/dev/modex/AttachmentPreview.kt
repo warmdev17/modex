@@ -232,7 +232,7 @@ internal fun AttachmentTile(file: Attachment, load: suspend (Attachment) -> File
                 }
             }
         }
-        if (onRemove != null) IconButton(onClick = onRemove, colors = IconButtonDefaults.iconButtonColors(containerColor = modexGlassSurfaceColor(palette.mantle, palette, strong = true), contentColor = palette.text), modifier = Modifier.align(Alignment.TopEnd).size(48.dp).padding(6.dp)) { ChatGlyph(ChatIcon.Close, tr("Remove ${file.name}", "Gỡ ${file.name}")) }
+        if (onRemove != null) IconButton(onClick = onRemove, colors = IconButtonDefaults.iconButtonColors(containerColor = modexFloatingGlassOverlayColor(palette.mantle, palette), contentColor = palette.text), modifier = Modifier.align(Alignment.TopEnd).size(48.dp).padding(6.dp)) { ChatGlyph(ChatIcon.Close, tr("Remove ${file.name}", "Gỡ ${file.name}")) }
     }
 }
 
@@ -786,7 +786,7 @@ internal fun AttachmentViewer(
                                 "L${activeQuoteRange.first}–L${activeQuoteRange.second}"
                             }
                             Surface(
-                                color = modexGlassSurfaceColor(palette.mantle, palette, strong = true),
+                                color = modexFloatingGlassOverlayColor(palette.mantle, palette),
                                 shape = CircleShape,
                                 border = modexGlassBorder(palette, accent = palette.accent.copy(alpha = 0.55f)),
                                 tonalElevation = 0.dp,
@@ -846,7 +846,7 @@ internal fun AttachmentViewer(
                         if (actionError.isNotBlank()) {
                             val errShape = RoundedCornerShape(12.dp)
                             Surface(
-                                color = modexGlassSurfaceColor(palette.mantle, palette, strong = true),
+                                color = modexFloatingGlassOverlayColor(palette.mantle, palette),
                                 shape = errShape,
                                 border = modexGlassBorder(palette, accent = palette.danger.copy(alpha = 0.5f)),
                                 tonalElevation = 0.dp,
@@ -872,7 +872,7 @@ internal fun AttachmentViewer(
                             if (activeToast != null) {
                                 val toastShape = RoundedCornerShape(12.dp)
                                 Surface(
-                                    color = modexGlassSurfaceColor(if (palette.isDark) palette.surface else palette.mantle, palette, strong = true),
+                                    color = modexFloatingGlassOverlayColor(if (palette.isDark) palette.surface else palette.mantle, palette),
                                     shape = toastShape,
                                     border = modexGlassBorder(palette, accent = palette.accent.copy(alpha = 0.45f)),
                                     tonalElevation = 0.dp,

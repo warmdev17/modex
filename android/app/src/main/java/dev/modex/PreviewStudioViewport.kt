@@ -1175,7 +1175,7 @@ internal fun PreviewElementInspectOverlay(
         if (currentEl == null) {
             val hintShape = RoundedCornerShape(10.dp)
             Surface(
-                color = modexGlassSurfaceColor(palette.base, palette, strong = true),
+                color = modexFloatingGlassOverlayColor(palette.base, palette),
                 shape = hintShape,
                 border = modexGlassBorder(palette, accent = palette.accent.copy(alpha = 0.6f)),
                 modifier = Modifier
@@ -1210,7 +1210,7 @@ internal fun PreviewElementInspectOverlay(
             val annotateInspectedDesc = tr("Annotate inspected element", "Khoanh sửa phần tử đã soi")
             val barShape = RoundedCornerShape(12.dp)
             Surface(
-                color = modexGlassSurfaceColor(palette.base, palette, strong = true),
+                color = modexFloatingGlassOverlayColor(palette.base, palette),
                 shape = barShape,
                 border = modexGlassBorder(palette, accent = palette.accent),
                 modifier = Modifier

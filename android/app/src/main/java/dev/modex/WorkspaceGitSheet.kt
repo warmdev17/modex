@@ -36,6 +36,21 @@ internal enum class WorkspaceGitTab {
     STASHES,
 }
 
+internal fun buildDraftCommitPrompt(stagedPaths: List<String>): String {
+    val paths = stagedPaths.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+    val listed = paths.take(25)
+    val extra = paths.size - listed.size
+    val fileList = buildString {
+        listed.forEach { appendLine("- $it") }
+        if (extra > 0) appendLine("- …and $extra more staged files")
+    }.trimEnd()
+    return if (fileList.isNotEmpty()) {
+        "Draft a concise Conventional Commit message (subject <= 72 chars plus optional short body) for these staged files:\n$fileList\n\nInspect `git diff --cached` and reply with the commit message only — do not run `git commit`."
+    } else {
+        "Draft a concise Conventional Commit message for the currently staged changes (`git diff --cached`). Reply with the commit message only — do not run `git commit`."
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun WorkspaceGitSheet(
@@ -43,6 +58,7 @@ internal fun WorkspaceGitSheet(
     sessionBusy: Boolean,
     hasPendingDecision: Boolean,
     git: WorkspaceGitBindings,
+    onDraftCommitWithAgent: ((List<String>) -> Unit)? = null,
     onDismiss: () -> Unit,
     initialTab: WorkspaceGitTab = WorkspaceGitTab.CHANGES,
 ) {
@@ -503,6 +519,7 @@ internal fun WorkspaceGitSheet(
                                     onStageFile = { entry -> git.onStageFiles(listOf(entry.path), false, entry.staged) },
                                     onStageAll = { unstage -> git.onStageFiles(emptyList(), true, unstage) },
                                     onCommit = { git.onCommitStaged(commitMessage, commitSignoff) },
+                                    onDraftCommitWithAgent = onDraftCommitWithAgent,
                                     onRequestPush = { showPushConfirm = true },
                                     palette = palette,
                                     hairline = hairline,
@@ -688,6 +705,7 @@ private fun GitChangesTabContent(
     onStageFile: (GitFileEntry) -> Unit,
     onStageAll: (Boolean) -> Unit,
     onCommit: () -> Unit,
+    onDraftCommitWithAgent: ((List<String>) -> Unit)? = null,
     onRequestPush: () -> Unit,
     palette: ModexPalette,
     hairline: Color,
@@ -787,32 +805,51 @@ private fun GitChangesTabContent(
             enabled = canWrite,
         )
         HorizontalDivider(thickness = 0.5.dp, color = hairline)
-        Row(
+        Column(
             Modifier.fillMaxWidth().padding(12.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            val canCommitNow = canWrite && status.canCommit && commitMessage.trim().isNotEmpty()
-            val hasUpstream = status.upstream.isNotBlank()
-            val canPushNow = canWrite && !status.detached && !status.unborn && !status.hasConflicts
-            Button(
-                onClick = onCommit,
-                enabled = canCommitNow,
-                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(tr("Commit", "Commit"), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                val canCommitNow = canWrite && status.canCommit && commitMessage.trim().isNotEmpty()
+                val hasUpstream = status.upstream.isNotBlank()
+                val canPushNow = canWrite && !status.detached && !status.unborn && !status.hasConflicts
+                Button(
+                    onClick = onCommit,
+                    enabled = canCommitNow,
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                ) {
+                    Text(tr("Commit", "Commit"), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                FilledTonalButton(
+                    onClick = onRequestPush,
+                    enabled = canPushNow,
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                ) {
+                    Text(
+                        if (hasUpstream) tr("Push", "Push") else tr("Publish", "Publish"),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
-            FilledTonalButton(
-                onClick = onRequestPush,
-                enabled = canPushNow,
-                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-            ) {
-                Text(
-                    if (hasUpstream) tr("Push", "Push") else tr("Publish", "Publish"),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+            if (onDraftCommitWithAgent != null) {
+                OutlinedButton(
+                    onClick = { onDraftCommitWithAgent(status.stagedFiles.map { it.path }) },
+                    enabled = status.stagedFiles.isNotEmpty(),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                ) {
+                    Text(
+                        tr("Draft commit with Agent", "Soạn commit với Agent"),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
     }

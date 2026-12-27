@@ -6,7 +6,7 @@ import { GitPanel } from './GitPanel';
 import { CheckpointsPanel } from './CheckpointsPanel';
 import { OrchestratorPanel } from './OrchestratorPanel';
 import type { Dict } from '../i18n/strings';
-import type { AgentInfo, InspectorTab, SessionGoal, SessionPermissionState, SessionUsage, SubagentItem } from '../lib/types';
+import type { AgentInfo, ChatMessage, InspectorTab, SessionGoal, SessionPermissionState, SessionUsage, SubagentItem } from '../lib/types';
 import type { ModexWSClient } from '../lib/wsClient';
 
 interface InspectorPaneProps {
@@ -27,6 +27,7 @@ interface InspectorPaneProps {
   permissionState: SessionPermissionState | null;
   agents: AgentInfo[];
   subagents?: SubagentItem[];
+  messages?: ChatMessage[];
   usage: SessionUsage | null;
   loadingUsage?: boolean;
   goal: SessionGoal | null;
@@ -38,6 +39,7 @@ interface InspectorPaneProps {
   onInsertMention?: (relPath: string) => void;
   onOpenInEditor?: (relPath: string) => void;
   onQuoteToComposer?: (quote: string) => void;
+  onAskAgentCommit?: (prompt: string) => void;
   onGoalChanged: (next: SessionGoal | null) => void;
   onToast: (msg: string, isError?: boolean) => void;
 }
@@ -60,6 +62,7 @@ export function InspectorPane({
   permissionState,
   agents,
   subagents = [],
+  messages,
   usage,
   loadingUsage = false,
   goal,
@@ -71,6 +74,7 @@ export function InspectorPane({
   onInsertMention,
   onOpenInEditor,
   onQuoteToComposer,
+  onAskAgentCommit,
   onGoalChanged,
   onToast,
 }: InspectorPaneProps) {
@@ -128,6 +132,7 @@ export function InspectorPane({
             permissionState={permissionState}
             agents={agents}
             subagents={subagents}
+            messages={messages}
             usage={usage}
             loadingUsage={loadingUsage}
             goal={goal}
@@ -154,6 +159,7 @@ export function InspectorPane({
             onOpenFile={onOpenFile}
             onOpenInEditor={onOpenInEditor}
             onQuoteToComposer={onQuoteToComposer}
+            onAskAgentCommit={onAskAgentCommit}
             onToast={onToast}
           />
         )}

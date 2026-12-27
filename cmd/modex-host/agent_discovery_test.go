@@ -199,3 +199,77 @@ func TestListOnlyAntigravityKeepsSavedRowsAndWarns(t *testing.T) {
 		t.Fatalf("list-only runtime received a metadata request: %v", err)
 	}
 }
+
+func TestConcurrentAntigravityDiscoveryCoalescesWithoutFalseWarning(t *testing.T) {
+	t.Setenv("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1")
+	cwd, binary, marker := agentDiscoveryFixture(t)
+	release := filepath.Join(filepath.Dir(marker), "release")
+	t.Setenv("MODEX_DISCOVERY_LIST_RELEASE", release)
+	reader, writer := io.Pipe()
+	out, output := io.Pipe()
+	done := make(chan error, 1)
+	go func() {
+		err := serveAgentChatsWithHostOptions(context.Background(), reader, output, cwd, binary, "", "claude", nil, false, nil, nil, nil)
+		_ = reader.Close()
+		done <- err
+	}()
+	frames := make(chan map[string]json.RawMessage, 16)
+	go func() {
+		scanner := bufio.NewScanner(out)
+		for scanner.Scan() {
+			var frame map[string]json.RawMessage
+			if json.Unmarshal(scanner.Bytes(), &frame) == nil && frame["id"] != nil {
+				frames <- frame
+			}
+		}
+		close(frames)
+	}()
+	defer func() {
+		_ = os.WriteFile(release, nil, 0600)
+		_ = writer.Close()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+		_ = output.Close()
+		_ = out.Close()
+	}()
+	send := func(id int, method, params string) {
+		t.Helper()
+		if err := json.NewEncoder(writer).Encode(bridge.Command{ID: id, Method: method, Params: json.RawMessage(params)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	send(supervisor.AttachmentCommandID, "client/attached", `{"cli_ssh":true,"ssh_connection":"fixture-ssh"}`)
+	<-frames
+	send(1, "threads/list", `{"agent":"antigravity"}`)
+	deadline := time.Now().Add(4 * time.Second)
+	for {
+		if found, err := os.ReadFile(marker); err == nil && len(found) != 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("native discovery never reached session/list")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	send(2, "threads/list", `{"agent":"antigravity"}`)
+	time.Sleep(60 * time.Millisecond)
+	if err := os.WriteFile(release, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]string{}
+	timeout := time.After(4 * time.Second)
+	for len(seen) < 2 {
+		select {
+		case frame := <-frames:
+			seen[string(frame["id"])] = string(frame["result"])
+		case <-timeout:
+			t.Fatalf("timed out waiting for coalesced discovery responses: seen=%v", seen)
+		}
+	}
+	for _, id := range []string{"1", "2"} {
+		if strings.Contains(seen[id], "discovery_warning") || !strings.Contains(seen[id], `"name":"Native chat"`) {
+			t.Fatalf("response %s did not coalesce cleanly onto fresh discovery: %s", id, seen[id])
+		}
+	}
+}

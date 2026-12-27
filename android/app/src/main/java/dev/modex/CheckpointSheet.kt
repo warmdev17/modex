@@ -535,7 +535,7 @@ internal fun CheckpointRestoredBanner(
     val counts = formatCheckpointCounts(banner.filesAdded, banner.filesModified, banner.filesDeleted, lang = LocalAppLanguage.current)
     val bannerShape = RoundedCornerShape(10.dp)
     Surface(
-        color = modexGlassSurfaceColor(palette.mantle, palette, strong = true),
+        color = modexFloatingGlassOverlayColor(palette.mantle, palette),
         shape = bannerShape,
         border = modexGlassBorder(palette, accent = palette.accent.copy(alpha = 0.5f)),
         modifier = Modifier

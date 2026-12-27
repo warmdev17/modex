@@ -1,11 +1,12 @@
-import { Suspense, lazy } from 'react';
+import { Suspense, lazy, useMemo } from 'react';
 import { ConfirmDialog } from './ConfirmDialog';
 import { InAppNotificationBanner } from './InAppNotificationBanner';
 import { Skeleton } from './Skeleton';
 import type { SettingsTab } from './SettingsModal';
 import { ToastBanner } from './ToastBanner';
+import type { GlobalSearchHit } from '../lib/globalSearch';
 import { expandSnippet } from '../lib/snippets';
-import type { DesktopUpdateCheck } from '../lib/types';
+import type { ChatMessage, DesktopUpdateCheck } from '../lib/types';
 import type { useModexStore } from '../state/useModexStore';
 
 const OnboardingModal = lazy(() =>
@@ -17,6 +18,9 @@ const SettingsModal = lazy(() =>
 );
 const CommandPalette = lazy(() =>
   import('./CommandPalette').then((m) => ({ default: m.CommandPalette })),
+);
+const GlobalSearchModal = lazy(() =>
+  import('./GlobalSearchModal').then((m) => ({ default: m.GlobalSearchModal })),
 );
 const ProjectModal = lazy(() =>
   import('./ProjectModal').then((m) => ({ default: m.ProjectModal })),
@@ -34,6 +38,9 @@ interface AppOverlaysProps {
   store: ModexStore;
   paletteOpen: boolean;
   setPaletteOpen: (open: boolean) => void;
+  globalSearchOpen?: boolean;
+  setGlobalSearchOpen?: (open: boolean) => void;
+  onSelectGlobalSearchHit?: (hit: GlobalSearchHit, query?: string) => void;
   promptJumpOpen: boolean;
   setPromptJumpOpen: (open: boolean) => void;
   projectModalOpen: boolean;
@@ -71,6 +78,9 @@ export function AppOverlays({
   store,
   paletteOpen,
   setPaletteOpen,
+  globalSearchOpen = false,
+  setGlobalSearchOpen,
+  onSelectGlobalSearchHit,
   promptJumpOpen,
   setPromptJumpOpen,
   projectModalOpen,
@@ -105,6 +115,46 @@ export function AppOverlays({
 }: AppOverlaysProps) {
   const showOnboarding = store.prefs.onboardingCompleted === false || Boolean(replayOnboarding);
 
+  const globalSearchLabels = useMemo(
+    () => ({
+      title: store.t.globalSearchTitle,
+      placeholder: store.t.globalSearchPlaceholder,
+      close: store.t.close,
+      clear: store.t.globalSearchClear,
+      emptyPrompt: store.t.globalSearchEmptyPrompt,
+      noMatches: store.t.globalSearchNoMatches,
+      noMatchesHintRemote: store.t.globalSearchNoMatchesHintRemote,
+      scanRemote: store.t.globalSearchScanRemote,
+      stopScan: store.t.globalSearchStopScan,
+      scanningProgress: store.t.globalSearchScanningProgress,
+      scanErrors: store.t.globalSearchScanErrors,
+      sourceTitle: store.t.globalSearchSourceTitle,
+      sourceProject: store.t.globalSearchSourceProject,
+      sourceMessage: store.t.globalSearchSourceMessage,
+      badgeRemote: store.t.globalSearchBadgeRemote,
+      resultsCount: store.t.globalSearchResultsCount,
+    }),
+    [store.t],
+  );
+
+  const projectNameById = useMemo(() => {
+    const map: Record<string, string | undefined> = {};
+    if (!globalSearchOpen) return map;
+    for (const p of store.projects ?? []) {
+      map[p.id] = p.name;
+    }
+    return map;
+  }, [globalSearchOpen, store.projects]);
+
+  const messagesByThread = useMemo<Record<string, ChatMessage[] | undefined>>(() => {
+    if (!globalSearchOpen) return {};
+    const snapshot = store.getMessagesSnapshot();
+    if (store.activeThreadId && store.messages.length > 0) {
+      snapshot[store.activeThreadId] = store.messages;
+    }
+    return snapshot;
+  }, [globalSearchOpen, store.activeThreadId, store.getMessagesSnapshot, store.messages]);
+
   return (
     <>
       {paletteOpen && (
@@ -132,6 +182,7 @@ export function AppOverlays({
               store.pushToast(`${store.t.snippetInsertedToast}: /${s.name}`);
             }}
             onMarkAllRead={store.markAllRead}
+            onOpenGlobalSearch={setGlobalSearchOpen ? () => setGlobalSearchOpen(true) : undefined}
             onTogglePreview={previewSupported ? onTogglePreview : undefined}
             onOpenFiles={() => store.setPrefs((p) => ({ ...p, inspectorOpen: true, inspectorTab: 'files' }))}
             onToggleTerminal={onToggleTerminal}
@@ -143,6 +194,21 @@ export function AppOverlays({
               }))
             }
             onOpenSettings={(tab) => openSettingsModal(tab ?? 'appearance')}
+          />
+        </Suspense>
+      )}
+
+      {globalSearchOpen && setGlobalSearchOpen && onSelectGlobalSearchHit && (
+        <Suspense fallback={null}>
+          <GlobalSearchModal
+            open={globalSearchOpen}
+            threads={store.allSessions}
+            messagesByThread={messagesByThread}
+            projectNameById={projectNameById}
+            client={store.client}
+            onSelect={onSelectGlobalSearchHit}
+            onClose={() => setGlobalSearchOpen(false)}
+            labels={globalSearchLabels}
           />
         </Suspense>
       )}

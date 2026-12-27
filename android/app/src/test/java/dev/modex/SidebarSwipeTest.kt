@@ -141,17 +141,21 @@ class SidebarSwipeTest {
             secondaryLimit = RateLimitWindow(usedPercent = 10.0, windowDurationMins = 7 * 24 * 60L, resetsAt = null),
         )
         assertEquals(
-            "75% left · 5h 80%",
+            "5h 80% · 7d 90%",
             compactSessionStatusSummary(codexStatus, "Unavailable", antigravity = false, nowLang = ResolvedLanguage.EN),
         )
         assertEquals(
-            "Còn 75% · 5h 80%",
+            "5h 80% · 7d 90%",
             compactSessionStatusSummary(codexStatus, "Không khả dụng", antigravity = false, nowLang = ResolvedLanguage.VI),
         )
         val agyContextOnly = SessionStatus(contextTokens = 15709, contextWindow = 1048576)
         assertEquals(
-            "99% left",
+            "Unavailable",
             compactSessionStatusSummary(agyContextOnly, "Unavailable", antigravity = true, nowLang = ResolvedLanguage.EN),
+        )
+        assertEquals(
+            "Pro",
+            compactSessionStatusSummary(SessionStatus(planType = "Pro"), "Unavailable", antigravity = false, nowLang = ResolvedLanguage.EN),
         )
         assertEquals(
             "Unavailable",
