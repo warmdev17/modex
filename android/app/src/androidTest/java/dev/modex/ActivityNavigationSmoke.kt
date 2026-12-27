@@ -76,16 +76,15 @@ internal fun Instrumentation.activityNavigationSmoke() {
             check(bounds.height() / targetContext.resources.displayMetrics.density <= 57f) { "Oversized toolbar: $bounds" }
         }
         compact("Navigation toolbar"); screenshot("activity-home.png")
-        touch(await("Add host")); await("Name")
+        touch(await("Add host")); await("Display name (optional)")
         fun editable(n: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
             if (n == null) return null
             if (n.isEditable) return n
             for (i in 0 until n.childCount) editable(n.getChild(i))?.let { return it }
             return null
         }
-        check(editable(uiAutomation.rootInActiveWindow)!!.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT,
-            Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "Fixture host") }))
-        touch(await("Continue")); compact("Host settings toolbar"); screenshot("activity-host-settings.png")
+        check(editable(uiAutomation.rootInActiveWindow) != null) { "Missing editable field in Add host" }
+        compact("Host settings toolbar"); screenshot("activity-host-settings.png")
         sendKeyDownUpSync(KeyEvent.KEYCODE_BACK); await("Add host")
         runOnMainSync { app.connections.profiles.toList().forEach { app.connections.remove(it.id) } }
         touch(await("Activity")); await("Nothing needs attention")

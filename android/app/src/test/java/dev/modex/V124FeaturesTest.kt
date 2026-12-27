@@ -410,4 +410,31 @@ class V124FeaturesTest {
         assertTrue(insights.turnDurationsMs.isEmpty())
         assertNull(insights.avgTurnDurationMs)
     }
+
+    @Test
+    fun computeSessionInsightsIgnoresZeroDurationTurns() {
+        val entries = listOf(
+            ChatEntry(id = "u1", role = "You", text = "Instant turn", status = "completed", turnId = "t1", durationMs = 0L),
+            ChatEntry(id = "c1", role = "command", command = "true", status = "completed", turnId = "t1", durationMs = 0L),
+            ChatEntry(id = "u2", role = "You", text = "Prompt zero with step", status = "completed", turnId = "t2", durationMs = 0L),
+            ChatEntry(id = "c2", role = "command", command = "sleep 3", status = "completed", turnId = "t2", durationMs = 3_000L),
+            ChatEntry(id = "c3", role = "command", command = "noop", status = "completed", turnId = "t2", durationMs = 0L),
+            ChatEntry(id = "u3", role = "You", text = "Normal turn", status = "completed", turnId = "t3", durationMs = 9_000L),
+        )
+        val insights = computeSessionInsights(entries, sessionStatus = null)
+        assertEquals(3, insights.turnCount)
+        assertEquals(listOf(3_000L, 9_000L), insights.turnDurationsMs)
+        assertEquals(6_000L, insights.avgTurnDurationMs)
+
+        val allZero = computeSessionInsights(
+            listOf(
+                ChatEntry(id = "u1", role = "You", text = "Zero prompt", status = "completed", turnId = "t1", durationMs = 0L),
+                ChatEntry(id = "c1", role = "command", command = "noop", status = "completed", turnId = "t1", durationMs = 0L),
+            ),
+            sessionStatus = null,
+        )
+        assertEquals(1, allZero.turnCount)
+        assertTrue(allZero.turnDurationsMs.isEmpty())
+        assertNull(allZero.avgTurnDurationMs)
+    }
 }

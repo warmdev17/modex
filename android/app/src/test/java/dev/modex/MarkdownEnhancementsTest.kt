@@ -211,6 +211,86 @@ class MarkdownEnhancementsTest {
     }
 
     @Test
+    fun splitDetailsBlocksIgnoresUnmatchedBacktickBeforeDetails() {
+        val withBlankLine = """
+            Here is a stray ` backtick in prose.
+
+            <details>
+            <summary>Logs</summary>
+
+            All good.
+            </details>
+        """.trimIndent()
+        val blankSegs = splitDetailsBlocks(withBlankLine)
+        assertEquals(2, blankSegs.size)
+        val blankDetails = blankSegs[1] as MarkdownSegment.Details
+        assertEquals("Logs", blankDetails.summary)
+        assertEquals("All good.", blankDetails.body.trim())
+        assertTrue(blankDetails.isClosed)
+
+        val noBlankLineWithInnerStray = """
+            Stray ` right before
+            <details>
+            <summary>Inner</summary>
+            Another stray ` inside
+            </details>
+        """.trimIndent()
+        val noBlankSegs = splitDetailsBlocks(noBlankLineWithInnerStray)
+        assertEquals(2, noBlankSegs.size)
+        val noBlankDetails = noBlankSegs[1] as MarkdownSegment.Details
+        assertEquals("Inner", noBlankDetails.summary)
+        assertTrue(noBlankDetails.isClosed)
+        assertTrue(noBlankDetails.body.contains("Another stray ` inside"))
+
+        val withFenceBacktick = """
+            Unmatched ` before fence
+            ```text
+            `
+            ```
+            <details>
+            <summary>After fence</summary>
+            Done
+            </details>
+        """.trimIndent()
+        val fenceSegs = splitDetailsBlocks(withFenceBacktick)
+        assertEquals(2, fenceSegs.size)
+        assertEquals("After fence", (fenceSegs[1] as MarkdownSegment.Details).summary)
+
+        val unmatchedDouble = "Unmatched `` span\n\n<details>\n<summary>Two</summary>\nOk\n</details>"
+        val doubleSegs = splitDetailsBlocks(unmatchedDouble)
+        assertEquals(2, doubleSegs.size)
+        assertEquals("Two", (doubleSegs[1] as MarkdownSegment.Details).summary)
+
+        val realInlineCode = "Literal `<details><summary>Fake</summary>x</details>` and `</details>`"
+        val inlineSegs = splitDetailsBlocks(realInlineCode)
+        assertEquals(1, inlineSegs.size)
+        assertTrue(inlineSegs[0] is MarkdownSegment.Markdown)
+    }
+
+    @Test
+    fun splitDetailsBlocksRunsLinearlyOnManyUnmatchedBackticks() {
+        val distinctRuns = (1..80).joinToString(" ") { "`".repeat(it) }
+        val md = "$distinctRuns\n\n<details>\n<summary>Ok</summary>\nBody\n</details>"
+        val startNs = System.nanoTime()
+        val segments = splitDetailsBlocks(md)
+        val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+        assertEquals(2, segments.size)
+        assertEquals("Ok", (segments[1] as MarkdownSegment.Details).summary)
+        assertTrue("Expected linear parse (< 250ms), took ${elapsedMs}ms", elapsedMs < 250L)
+    }
+
+    @Test
+    fun shouldAutoExpandDetailsForSearchMatchesNormalizedBody() {
+        assertFalse(shouldAutoExpandDetailsForSearch("", "query"))
+        assertFalse(shouldAutoExpandDetailsForSearch("Some body", ""))
+        assertFalse(shouldAutoExpandDetailsForSearch("Some body", "   "))
+        assertFalse(shouldAutoExpandDetailsForSearch("Some body", "missing"))
+        assertTrue(shouldAutoExpandDetailsForSearch("Build failed on step 3", "FAILED"))
+        assertTrue(shouldAutoExpandDetailsForSearch("Chuẩn ho\u0300a và HÒA bình", "hoà"))
+        assertTrue(shouldAutoExpandDetailsForSearch("Kiểm tra khoẻ không", "khỏe"))
+    }
+
+    @Test
     fun serializeTableMarkdownHandlesPipesNewlinesUnevenRowsAndEmpty() {
         assertEquals("", serializeTableMarkdown(emptyList()))
         assertEquals("", serializeTableMarkdown(listOf(emptyList())))
@@ -220,14 +300,14 @@ class MarkdownEnhancementsTest {
 
         val rows = listOf(
             listOf("Name", "Notes", "Flag"),
-            listOf("a|b", "line 1\r\nline 2", ""),
-            listOf("only one"),
+            listOf("a|b", "line 1\r\nline 2", "c\\d"),
+            listOf("e\\|f"),
         )
         assertEquals(
             "| Name | Notes | Flag |\n" +
                 "| --- | --- | --- |\n" +
-                "| a\\|b | line 1<br>line 2 |  |\n" +
-                "| only one |  |  |",
+                "| a\\|b | line 1<br>line 2 | c\\\\d |\n" +
+                "| e\\\\\\|f |  |  |",
             serializeTableMarkdown(rows),
         )
     }
@@ -244,9 +324,9 @@ class MarkdownEnhancementsTest {
             listOf("short"),
         )
         assertEquals(
-            "Name,Note,Empty,Multi\n" +
-                "plain,\"a,b\",,\"say \"\"hi\"\"\"\n" +
-                "\"lf\nbreak\",\"cr\rbreak\",\"crlf\r\nbreak\",x\n" +
+            "Name,Note,Empty,Multi\r\n" +
+                "plain,\"a,b\",,\"say \"\"hi\"\"\"\r\n" +
+                "\"lf\nbreak\",\"cr\rbreak\",\"crlf\r\nbreak\",x\r\n" +
                 "short,,,",
             serializeTableCsv(rows),
         )

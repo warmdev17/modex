@@ -837,9 +837,10 @@ private fun GitChangesTabContent(
                     )
                 }
             }
-            if (status.stagedFiles.isNotEmpty() && onDraftCommitWithAgent != null) {
+            if (onDraftCommitWithAgent != null) {
                 OutlinedButton(
                     onClick = { onDraftCommitWithAgent(status.stagedFiles.map { it.path }) },
+                    enabled = status.stagedFiles.isNotEmpty(),
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                 ) {

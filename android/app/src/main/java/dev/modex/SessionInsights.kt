@@ -93,11 +93,11 @@ internal fun computeSessionInsights(
     val messageCount = messages.count { it.role in insightConversationRoles }
 
     val turnDurations = bundles.mapNotNull { bundle ->
-        val promptDur = bundle.promptEntry?.durationMs?.takeIf { it >= 0L }
+        val promptDur = bundle.promptEntry?.durationMs?.takeIf { it > 0L }
         if (promptDur != null) {
             promptDur
         } else {
-            val stepDurs = bundle.steps.mapNotNull { it.durationMs?.takeIf { d -> d >= 0L } }
+            val stepDurs = bundle.steps.mapNotNull { it.durationMs?.takeIf { d -> d > 0L } }
             if (stepDurs.isNotEmpty()) stepDurs.sum() else null
         }
     }
@@ -238,7 +238,7 @@ internal fun SessionInsightsCard(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text(
-                        tr("Context window", "Cửa sổ ngữ cảnh"),
+                        tr("Context used", "Ngữ cảnh đã dùng"),
                         style = MaterialTheme.typography.labelMedium,
                         color = palette.subtext,
                     )

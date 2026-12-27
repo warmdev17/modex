@@ -534,6 +534,53 @@ private fun extractSummaryAndBody(rawBody: String): Pair<String, String> {
     }
 }
 
+/** Pre-scans the current block up to the next blank line, fence opener, or line-leading `<details>` tag. */
+private fun scanTickRunsInBlock(
+    markdown: String,
+    startCol: Int,
+    currentLineEnd: Int,
+    outLastRunStart: MutableMap<Int, Int>,
+): Int {
+    outLastRunStart.clear()
+    var lineEnd = currentLineEnd
+    var scanCol = startCol
+    var isFirstLine = true
+    while (true) {
+        if (!isFirstLine) {
+            val lineStart = scanCol
+            val nlIdx = markdown.indexOf('\n', startIndex = lineStart)
+            lineEnd = if (nlIdx == -1) markdown.length else nlIdx
+            var firstNonSpace = lineStart
+            while (firstNonSpace < lineEnd &&
+                (markdown[firstNonSpace] == ' ' || markdown[firstNonSpace] == '\t' || markdown[firstNonSpace] == '\r')
+            ) {
+                firstNonSpace++
+            }
+            if (firstNonSpace == lineEnd) return lineStart
+            if (updateFenceState(markdown, lineStart, lineEnd, null, 0).first != null) return lineStart
+            if (markdown[firstNonSpace] == '<' &&
+                (findDetailsOpenTagEnd(markdown, firstNonSpace) != null ||
+                    findDetailsCloseTagEnd(markdown, firstNonSpace) != null)
+            ) {
+                return lineStart
+            }
+        }
+        var i = scanCol
+        while (i < lineEnd) {
+            if (markdown[i] == '`') {
+                val runStart = i
+                while (i < lineEnd && markdown[i] == '`') i++
+                outLastRunStart[i - runStart] = runStart
+            } else {
+                i++
+            }
+        }
+        if (lineEnd >= markdown.length) return markdown.length
+        scanCol = lineEnd + 1
+        isFirstLine = false
+    }
+}
+
 /** Linear stack scanner splitting top-level HTML `<details>` blocks outside fenced/inline code. */
 internal fun splitDetailsBlocks(markdown: String): List<MarkdownSegment> {
     if (!markdown.contains("<details", ignoreCase = true)) {
@@ -547,6 +594,9 @@ internal fun splitDetailsBlocks(markdown: String): List<MarkdownSegment> {
     var fenceChar: Char? = null
     var fenceLen = 0
     var inlineTickLen = 0
+    // Block-scoped map of backtick run length -> last start index so unmatched lookaheads stay strictly O(n).
+    val lastTickRunStart = HashMap<Int, Int>()
+    var tickBlockScannedUntil = -1
     var pos = 0
 
     fun flushPlain(endExclusive: Int) {
@@ -572,10 +622,21 @@ internal fun splitDetailsBlocks(markdown: String): List<MarkdownSegment> {
                     var tickEnd = col
                     while (tickEnd < lineEnd && markdown[tickEnd] == '`') tickEnd++
                     val runLen = tickEnd - col
-                    inlineTickLen = when {
-                        inlineTickLen == 0 -> runLen
-                        inlineTickLen == runLen -> 0
-                        else -> inlineTickLen
+                    if (inlineTickLen == 0) {
+                        if (col >= tickBlockScannedUntil) {
+                            tickBlockScannedUntil = scanTickRunsInBlock(
+                                markdown = markdown,
+                                startCol = col,
+                                currentLineEnd = lineEnd,
+                                outLastRunStart = lastTickRunStart,
+                            )
+                        }
+                        val lastMatch = lastTickRunStart[runLen]
+                        if (lastMatch != null && lastMatch > col) {
+                            inlineTickLen = runLen
+                        }
+                    } else if (inlineTickLen == runLen) {
+                        inlineTickLen = 0
                     }
                     onlyWhitespaceBefore = false
                     col = tickEnd
@@ -677,6 +738,7 @@ internal fun extractTableRows(table: TableBlock): List<List<String>> = buildList
 private fun escapeMarkdownTableCell(value: String): String =
     value.replace("\r\n", "\n")
         .replace('\r', '\n')
+        .replace("\\", "\\\\")
         .replace("|", "\\|")
         .replace("\n", "<br>")
 
@@ -706,7 +768,7 @@ internal fun serializeTableCsv(rows: List<List<String>>): String {
     if (rows.isEmpty()) return ""
     val colCount = rows.maxOf { it.size }
     if (colCount == 0) return ""
-    return rows.joinToString("\n") { row ->
+    return rows.joinToString("\r\n") { row ->
         (0 until colCount).joinToString(",") { i -> escapeCsvField(row.getOrElse(i) { "" }) }
     }
 }
@@ -1147,6 +1209,12 @@ private fun SingleMarkdownBlock(
     }
 }
 
+internal fun shouldAutoExpandDetailsForSearch(body: String, query: String): Boolean {
+    val trimmed = query.trim()
+    if (trimmed.isEmpty() || body.isEmpty()) return false
+    return findNormalizedMatchRanges(body, trimmed).isNotEmpty()
+}
+
 @Composable
 private fun DetailsBlockCard(
     details: MarkdownSegment.Details,
@@ -1162,9 +1230,16 @@ private fun DetailsBlockCard(
 ) {
     val palette = LocalModexPalette.current
     val uiStyle = LocalModexUiStyle.current
+    val searchHighlight = LocalTranscriptSearchHighlight.current
+    val searchQuery = searchHighlight.query.trim()
+    val matchesBody = remember(searchQuery, details.body) {
+        shouldAutoExpandDetailsForSearch(details.body, searchQuery)
+    }
     var expanded by remember(details.openByDefault) { mutableStateOf(details.openByDefault) }
+    var searchCollapsedForQuery by remember(searchQuery) { mutableStateOf(false) }
+    val isExpanded = expanded || (matchesBody && !searchCollapsedForQuery)
     val chevronRotation by animateFloatAsState(
-        targetValue = if (expanded) 90f else 0f,
+        targetValue = if (isExpanded) 90f else 0f,
         label = "detailsChevron",
     )
     val shape = RoundedCornerShape(14.dp)
@@ -1174,12 +1249,11 @@ private fun DetailsBlockCard(
         if (onMantleCard) palette.surface.copy(alpha = 0.65f) else palette.mantle
     }
     val summaryRaw = details.summary.ifBlank { tr("Details", "Chi tiết") }
-    val searchHighlight = LocalTranscriptSearchHighlight.current
     val summaryText = remember(summaryRaw, searchHighlight, palette) {
         if (searchHighlight.query.isEmpty()) AnnotatedString(summaryRaw)
         else highlightPlainText(summaryRaw, searchHighlight.query, searchHighlightSpanStyle(palette, searchHighlight.isActiveMatch))
     }
-    val stateDesc = if (expanded) tr("Expanded", "Đang mở") else tr("Collapsed", "Đang thu gọn")
+    val stateDesc = if (isExpanded) tr("Expanded", "Đang mở") else tr("Collapsed", "Đang thu gọn")
     val borderColor = softHairline(palette)
     Surface(
         color = fill,
@@ -1194,7 +1268,15 @@ private fun DetailsBlockCard(
                 Modifier
                     .fillMaxWidth()
                     .heightIn(min = 48.dp)
-                    .clickable(role = Role.Button) { expanded = !expanded }
+                    .clickable(role = Role.Button) {
+                        if (isExpanded) {
+                            expanded = false
+                            if (matchesBody) searchCollapsedForQuery = true
+                        } else {
+                            expanded = true
+                            searchCollapsedForQuery = false
+                        }
+                    }
                     .semantics { stateDescription = stateDesc }
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1213,7 +1295,7 @@ private fun DetailsBlockCard(
                 )
             }
             AnimatedVisibility(
-                visible = expanded,
+                visible = isExpanded,
                 enter = expandVertically() + fadeIn(),
                 exit = shrinkVertically() + fadeOut(),
             ) {
