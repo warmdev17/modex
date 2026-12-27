@@ -31,7 +31,6 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -42,6 +41,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlin.math.abs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
@@ -212,6 +212,23 @@ internal fun ChatWorkspace(
         val currentText = (composer.promptDrafts?.get(activeDraftThread) ?: localDrafts[activeDraftThread])?.text.orEmpty()
         val nextText = if (currentText.isBlank()) snippet else "${currentText.trimEnd()}\n\n$snippet"
         updatePrompt(nextText)
+        ui.restoreComposerKeyboard = false
+        scope.launch {
+            withFrameNanos { }
+            withFrameNanos { }
+            runCatching { focus.requestFocus() }
+            keyboard?.show()
+        }
+    }
+    fun draftReviewToComposer(reviewPrompt: String) {
+        val trimmed = reviewPrompt.trim()
+        if (trimmed.isEmpty()) return
+        val currentText = (composer.promptDrafts?.get(activeDraftThread) ?: localDrafts[activeDraftThread])?.text.orEmpty()
+        val nextText = if (currentText.isBlank()) trimmed else "${currentText.trimEnd()}\n\n$trimmed"
+        updatePrompt(nextText)
+        ui.showGit = false
+        git.onClearActiveDiff()
+        git.onClearFeedback()
         ui.restoreComposerKeyboard = false
         scope.launch {
             withFrameNanos { }
@@ -745,18 +762,22 @@ internal fun ChatWorkspace(
         orchestratorWorkspace = orchestratorWorkspace,
         activeWorkspace = activeWorkspace,
     )
-    WorkspaceGitOverlay(
-        ui = ui,
-        connection = connection,
-        sessions = sessions,
-        chat = chat,
-        runtime = runtime,
-        orchestratorWorkspace = orchestratorWorkspace,
-        selectedDecisions = selectedDecisions,
-        git = git,
-        onQuoteToComposer = if (ui.currentPane == WorkspacePane.CHAT) ({ quoteToComposer(it) }) else null,
-        onDraftCommitWithAgent = if (ui.currentPane == WorkspacePane.CHAT) ({ draftCommitToComposer(it) }) else null,
-    )
+    CompositionLocalProvider(
+        LocalGitDraftReviewHandler provides if (ui.currentPane == WorkspacePane.CHAT) ({ draftReviewToComposer(it) }) else null,
+    ) {
+        WorkspaceGitOverlay(
+            ui = ui,
+            connection = connection,
+            sessions = sessions,
+            chat = chat,
+            runtime = runtime,
+            orchestratorWorkspace = orchestratorWorkspace,
+            selectedDecisions = selectedDecisions,
+            git = git,
+            onQuoteToComposer = if (ui.currentPane == WorkspacePane.CHAT) ({ quoteToComposer(it) }) else null,
+            onDraftCommitWithAgent = if (ui.currentPane == WorkspacePane.CHAT) ({ draftCommitToComposer(it) }) else null,
+        )
+    }
     if (ui.showSavedMessages && selected.isNotBlank()) {
         SavedMessagesSheet(
             bookmarks = threadBookmarks,
@@ -1719,11 +1740,19 @@ private fun WorkspaceMainScaffold(
             PromptSnippetsSheet(
                 snippets = snippetStore.snippets,
                 onInsert = { item ->
-                    onUpdatePrompt(insertSnippetIntoDraft(prompt, item.body), null)
+                    val expanded = expandPromptSnippet(
+                        body = item.body,
+                        branch = git.status?.branch.orEmpty(),
+                        workspace = activeWorkspace,
+                        agent = if (isEmptyChat) emptyChatCapabilities.label else agentLabel,
+                    )
+                    onUpdatePrompt(insertSnippetIntoDraft(prompt, expanded), null)
                     snippetsSheetOpen = false
                 },
                 onSave = { name, title, body, tags -> snippetStore.upsert(name, title, body, tags) },
                 onDelete = { name -> snippetStore.delete(name) },
+                onTogglePin = { name -> snippetStore.togglePin(name) },
+                onMove = { name, delta -> snippetStore.move(name, delta) },
                 onDismiss = { snippetsSheetOpen = false },
             )
         }

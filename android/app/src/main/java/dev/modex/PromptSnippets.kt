@@ -16,7 +16,58 @@ internal data class PromptSnippet(
     val body: String,
     val tags: List<String> = emptyList(),
     val updatedAtMs: Long = 0L,
+    val pinned: Boolean = false,
 )
+
+private val snippetVariableRegex = Regex("""\{\{\s*(branch|workspace|agent)\s*\}\}""")
+
+internal fun expandPromptSnippet(
+    body: String,
+    branch: String = "",
+    workspace: String = "",
+    agent: String = "",
+): String {
+    if (!body.contains("{{")) return body
+    val values = mapOf(
+        "branch" to branch.trim(),
+        "workspace" to workspace.trim(),
+        "agent" to agent.trim(),
+    )
+    return snippetVariableRegex.replace(body) { match ->
+        val replacement = values[match.groupValues[1]].orEmpty()
+        replacement.ifEmpty { match.value }
+    }
+}
+
+internal fun sortPromptSnippets(snippets: List<PromptSnippet>): List<PromptSnippet> {
+    if (snippets.size <= 1) return snippets
+    val pinned = snippets.filter { it.pinned }
+    val unpinned = snippets.filterNot { it.pinned }
+    return pinned + unpinned
+}
+
+internal fun togglePromptSnippetPin(snippets: List<PromptSnippet>, name: String): List<PromptSnippet> {
+    val key = normalizeSnippetName(name)
+    if (key.isEmpty() || snippets.none { it.name == key }) return snippets
+    val updated = snippets.map { if (it.name == key) it.copy(pinned = !it.pinned) else it }
+    return sortPromptSnippets(updated)
+}
+
+internal fun movePromptSnippet(snippets: List<PromptSnippet>, name: String, delta: Int): List<PromptSnippet> {
+    val key = normalizeSnippetName(name)
+    if (key.isEmpty() || delta == 0) return snippets
+    val target = snippets.firstOrNull { it.name == key } ?: return snippets
+    val pinned = snippets.filter { it.pinned }.toMutableList()
+    val unpinned = snippets.filterNot { it.pinned }.toMutableList()
+    val group = if (target.pinned) pinned else unpinned
+    val idx = group.indexOfFirst { it.name == key }
+    if (idx < 0) return snippets
+    val nextIdx = (idx + delta).coerceIn(0, group.lastIndex)
+    if (nextIdx == idx) return snippets
+    val item = group.removeAt(idx)
+    group.add(nextIdx, item)
+    return pinned + unpinned
+}
 
 internal fun normalizeSnippetName(raw: String): String {
     val cleaned = raw.trim()
@@ -62,7 +113,8 @@ internal fun serializePromptSnippets(snippets: List<PromptSnippet>): String {
                 .put("title", s.title)
                 .put("body", s.body)
                 .put("tags", JSONArray(s.tags))
-                .put("updated_at_ms", s.updatedAtMs),
+                .put("updated_at_ms", s.updatedAtMs)
+                .put("pinned", s.pinned),
         )
     }
     return arr.toString()
@@ -95,6 +147,7 @@ internal fun parsePromptSnippets(raw: String?): List<PromptSnippet> {
                 body = body,
                 tags = tags,
                 updatedAtMs = obj.optLong("updated_at_ms", 0L),
+                pinned = obj.optBoolean("pinned", false),
             )
             if (out.size >= MAX_PROMPT_SNIPPETS) break
         }
@@ -112,7 +165,7 @@ internal class PromptSnippetStore(context: Context) {
     private val prefs = context.getSharedPreferences("modex-prompt-snippets", Context.MODE_PRIVATE)
     var snippets by mutableStateOf(load()); private set
 
-    private fun load(): List<PromptSnippet> = parsePromptSnippets(prefs.getString("items", null))
+    private fun load(): List<PromptSnippet> = sortPromptSnippets(parsePromptSnippets(prefs.getString("items", null)))
 
     private fun persist(next: List<PromptSnippet>) {
         snippets = next
@@ -134,16 +187,34 @@ internal class PromptSnippetStore(context: Context) {
         require(body.isNotEmpty()) {
             trNow("Snippet prompt body cannot be empty", "Nội dung mẫu prompt không được để trống", ModexI18n.current())
         }
+        val existingPinned = snippets.firstOrNull { it.name == name }?.pinned ?: false
         val item = PromptSnippet(
             name = name,
             title = rawTitle.trim().take(80),
             body = body,
             tags = normalizeSnippetTags(rawTags),
             updatedAtMs = nowMs,
+            pinned = existingPinned,
         )
-        val next = (listOf(item) + snippets.filterNot { it.name == name }).take(MAX_PROMPT_SNIPPETS)
+        val next = sortPromptSnippets(
+            (listOf(item) + snippets.filterNot { it.name == name }).take(MAX_PROMPT_SNIPPETS),
+        )
         persist(next)
         item
+    }
+
+    fun togglePin(name: String): Boolean {
+        val next = togglePromptSnippetPin(snippets, name)
+        if (next == snippets) return false
+        persist(next)
+        return true
+    }
+
+    fun move(name: String, delta: Int): Boolean {
+        val next = movePromptSnippet(snippets, name, delta)
+        if (next == snippets) return false
+        persist(next)
+        return true
     }
 
     fun delete(name: String): Boolean {

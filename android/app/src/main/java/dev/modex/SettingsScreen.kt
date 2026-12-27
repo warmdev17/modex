@@ -958,6 +958,8 @@ internal fun SettingsContent(
                 },
                 onSave = { name, title, body, tags -> app.promptSnippets.upsert(name, title, body, tags) },
                 onDelete = { name -> app.promptSnippets.delete(name) },
+                onTogglePin = { name -> app.promptSnippets.togglePin(name) },
+                onMove = { name, delta -> app.promptSnippets.move(name, delta) },
                 onDismiss = { snippetsSheetOpen = false },
             )
         }
