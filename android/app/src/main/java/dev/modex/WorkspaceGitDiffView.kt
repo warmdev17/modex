@@ -1,5 +1,6 @@
 package dev.modex
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -1151,10 +1152,12 @@ internal fun GitFileDiffSheet(
                     onClick = { confirmDiscard = true },
                     enabled = canWrite,
                     modifier = Modifier.heightIn(min = 48.dp),
-                    border = modexGlassBorder(
-                        palette,
-                        accent = if (canWrite) palette.danger.copy(alpha = 0.6f) else null,
-                    ),
+                    border = if (LocalModexUiStyle.current == ModexUiStyle.BASIC) {
+                        BorderStroke(
+                            0.5.dp,
+                            if (canWrite) palette.danger.copy(alpha = 0.6f) else softHairline(palette).copy(alpha = 0.45f),
+                        )
+                    } else null,
                 ) {
                     Text(
                         tr("Discard", "Hủy sửa"),

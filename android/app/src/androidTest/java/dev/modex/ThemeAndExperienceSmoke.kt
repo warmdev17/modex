@@ -747,6 +747,36 @@ internal fun Instrumentation.themeAndExperienceSmoke(args: Bundle = Bundle()) {
             barCheckFile.delete()
         }
 
+        if (captureShots) {
+            stage = "attachment-apk-dark"
+            val apkCheckFile = File(targetContext.cacheDir, "modex-preview-check.apk").apply {
+                writeBytes(ByteArray(2048) { 0x50 })
+            }
+            try {
+                val (mochaPal, mochaSyn) = resolveThemeAndSyntax("catppuccin-mocha", "theme")
+                runOnMainSync {
+                    app.appPrefs.updateUiStyle(UI_STYLE_GLASSY)
+                    app.appPrefs.updateEnhancedEffects(true)
+                    activity.setContent {
+                        CompositionLocalProvider(LocalAppLanguage provides ResolvedLanguage.EN) {
+                            ModexTheme(palette = mochaPal, syntax = mochaSyn, uiStyle = ModexUiStyle.GLASSY, enhancedEffects = true) {
+                                AttachmentViewer(
+                                    file = Attachment(apkCheckFile.absolutePath, apkCheckFile.name, "file", apkCheckFile.length()),
+                                    load = { apkCheckFile },
+                                    onDismiss = {},
+                                )
+                            }
+                        }
+                    }
+                }
+                waitNode("AttachmentViewer Install APK button") { it.text?.toString() == "Install APK" }
+                SystemClock.sleep(250)
+                saveShot("attachment-apk-dark")
+            } finally {
+                apkCheckFile.delete()
+            }
+        }
+
         restorePrefs()
         result.putString("result", "PASS: onboarding Skip flow, showHeaderUsage default OFF, 19-theme/9-accent Light+OLED picker, short chat reverseLayout top-align, ActivityGroup, TurnActivitySheet, and safety gates")
         finish(-1, result)

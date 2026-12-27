@@ -467,7 +467,7 @@ internal fun AttachmentViewer(
                         Surface(
                             color = modexGlassSurfaceColor(palette.surface, palette, strong = true),
                             shape = CircleShape,
-                            border = modexGlassBorder(palette),
+                            border = if (glassy) null else modexGlassBorder(palette),
                             modifier = Modifier.padding(end = 6.dp),
                         ) {
                             Text(
@@ -932,8 +932,22 @@ internal fun AttachmentViewer(
                         }
                     }
                 }
-                HorizontalDivider(thickness = 0.5.dp, color = softHairline(palette))
-                Surface(color = modexGlassSurfaceColor(palette.mantle, palette, strong = true)) {
+                val footerUiStyle = LocalModexUiStyle.current
+                val footerEnhanced = LocalModexEnhancedEffects.current
+                if (!glassy) {
+                    HorizontalDivider(thickness = 0.5.dp, color = softHairline(palette))
+                }
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .then(
+                            if (glassy) {
+                                Modifier.background(modexGlassEdgeBarBrush(palette, footerUiStyle, footerEnhanced, fromTop = false))
+                            } else {
+                                Modifier.background(palette.mantle)
+                            },
+                        ),
+                ) {
                     val buttonPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
                     val saveAction = {
                         val source = local
@@ -949,7 +963,6 @@ internal fun AttachmentViewer(
                     }
                     Row(
                         Modifier.fillMaxWidth()
-                            .modexGlassSheen(RoundedCornerShape(0.dp), palette, strong = true)
                             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
                             .padding(horizontal = 12.dp, vertical = 10.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),

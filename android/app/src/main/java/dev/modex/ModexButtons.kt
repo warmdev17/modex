@@ -120,18 +120,19 @@ private fun ModexGlassPillButton(
     border: BorderStroke?,
     contentPadding: PaddingValues,
     interactionSource: MutableInteractionSource,
-    strongSheen: Boolean,
+    isAccent: Boolean,
     content: @Composable RowScope.() -> Unit,
 ) {
     val palette = LocalModexPalette.current
     val uiStyle = LocalModexUiStyle.current
     val enhanced = LocalModexEnhancedEffects.current
+    val useSculptedAccent = uiStyle == ModexUiStyle.GLASSY && enhanced && isAccent && enabled
     androidx.compose.material3.Surface(
         onClick = onClick,
         modifier = modifier.semantics { role = Role.Button },
         enabled = enabled,
         shape = shape,
-        color = containerColor,
+        color = if (useSculptedAccent) Color.Transparent else containerColor,
         contentColor = contentColor,
         tonalElevation = 0.dp,
         shadowElevation = 0.dp,
@@ -144,12 +145,24 @@ private fun ModexGlassPillButton(
                     minWidth = ButtonDefaults.MinWidth,
                     minHeight = ButtonDefaults.MinHeight,
                 )
-                .modexGlassSheen(
-                    shape = shape,
-                    palette = palette,
-                    uiStyle = uiStyle,
-                    enhancedEffects = enhanced,
-                    strong = strongSheen,
+                .then(
+                    if (uiStyle == ModexUiStyle.GLASSY && enabled) {
+                        Modifier.modexLiquidGlassButtonLook(
+                            shape = shape,
+                            fill = containerColor,
+                            contentColor = contentColor,
+                            isAccent = isAccent,
+                            enabled = enabled,
+                        )
+                    } else {
+                        Modifier.modexGlassSheen(
+                            shape = shape,
+                            palette = palette,
+                            uiStyle = uiStyle,
+                            enhancedEffects = enhanced,
+                            strong = isAccent,
+                        )
+                    },
                 ),
             contentAlignment = Alignment.Center,
         ) {
@@ -196,7 +209,6 @@ internal fun Button(
         }
         val effectiveBg = if (pressed && enabled && hasFill) pressedContainerColor(glassBg, palette) else glassBg
         val effectiveContent = if (enabled) colors.contentColor else colors.disabledContentColor
-        val effectiveBorder = border
         ModexGlassPillButton(
             onClick = onClick,
             modifier = modifier,
@@ -204,10 +216,10 @@ internal fun Button(
             shape = shape,
             containerColor = effectiveBg,
             contentColor = effectiveContent,
-            border = effectiveBorder,
+            border = null,
             contentPadding = contentPadding,
             interactionSource = interaction,
-            strongSheen = enabled && isAccentSolid,
+            isAccent = enabled && isAccentSolid,
             content = content,
         )
         return
@@ -258,7 +270,6 @@ internal fun FilledTonalButton(
         }
         val effectiveBg = if (pressed && enabled && hasFill) pressedContainerColor(glassBg, palette) else glassBg
         val effectiveContent = if (enabled) colors.contentColor else colors.disabledContentColor
-        val effectiveBorder = border
         ModexGlassPillButton(
             onClick = onClick,
             modifier = modifier,
@@ -266,10 +277,10 @@ internal fun FilledTonalButton(
             shape = shape,
             containerColor = effectiveBg,
             contentColor = effectiveContent,
-            border = effectiveBorder,
+            border = null,
             contentPadding = contentPadding,
             interactionSource = interaction,
-            strongSheen = false,
+            isAccent = enabled && isAccentSolid,
             content = content,
         )
         return
@@ -305,8 +316,7 @@ internal fun OutlinedButton(
     ),
     elevation: ButtonElevation? = null,
     border: BorderStroke? = if (LocalModexUiStyle.current == ModexUiStyle.GLASSY) {
-        if (enabled) modexGlassBorder(LocalModexPalette.current)
-        else BorderStroke(0.75.dp, softHairline(LocalModexPalette.current).copy(alpha = 0.45f))
+        null
     } else {
         BorderStroke(
             0.5.dp,
@@ -325,14 +335,17 @@ internal fun OutlinedButton(
     if (uiStyle == ModexUiStyle.GLASSY) {
         val rawBg = if (enabled) colors.containerColor else colors.disabledContainerColor
         val hasFill = rawBg != Color.Unspecified && rawBg.alpha > 0f
-        val glassBg = if (hasFill && rawBg.alpha >= 0.85f) {
-            modexGlassSurfaceColor(rawBg, palette, uiStyle, strong = false, enhancedEffects = enhanced)
-        } else {
-            rawBg
+        val defaultSecondary = cardControlSurfaceColor(palette)
+        val glassBg = when {
+            !enabled && rawBg.alpha < 0.85f -> modexLiquidGlassSecondaryFill(palette, enhanced).copy(alpha = 0.28f)
+            !hasFill || isSolidNeutralSurface(rawBg, palette) && rawBg == defaultSecondary ->
+                modexLiquidGlassSecondaryFill(palette, enhanced)
+            rawBg.alpha >= 0.85f ->
+                modexGlassSurfaceColor(rawBg, palette, uiStyle, strong = false, enhancedEffects = enhanced)
+            else -> rawBg
         }
         val effectiveBg = if (pressed && enabled) {
-            val pressSource = if (hasFill) glassBg else modexGlassSurfaceColor(cardControlSurfaceColor(palette), palette, uiStyle, strong = false, enhancedEffects = enhanced)
-            pressedContainerColor(pressSource, palette)
+            pressedContainerColor(glassBg, palette)
         } else {
             glassBg
         }
@@ -344,10 +357,10 @@ internal fun OutlinedButton(
             shape = shape,
             containerColor = effectiveBg,
             contentColor = effectiveContent,
-            border = border,
+            border = null,
             contentPadding = contentPadding,
             interactionSource = interaction,
-            strongSheen = false,
+            isAccent = false,
             content = content,
         )
         return
@@ -432,6 +445,7 @@ internal fun IconButton(
         }
         val effectiveBg = if (pressed && enabled) pressedContainerColor(glassBg, palette) else glassBg
         val effectiveContent = if (enabled) colors.contentColor else colors.disabledContentColor
+        val useSculptedAccent = enhanced && enabled && isAccentSolid
         androidx.compose.material3.Surface(
             onClick = onClick,
             modifier = modifier
@@ -440,20 +454,24 @@ internal fun IconButton(
                 .size(40.dp),
             enabled = enabled,
             shape = CircleShape,
-            color = effectiveBg,
+            color = if (useSculptedAccent) Color.Transparent else effectiveBg,
             contentColor = effectiveContent,
             tonalElevation = 0.dp,
             shadowElevation = 0.dp,
             interactionSource = interaction,
         ) {
             Box(
-                modifier = Modifier.modexGlassSheen(
-                    shape = CircleShape,
-                    palette = palette,
-                    uiStyle = uiStyle,
-                    enhancedEffects = enhanced,
-                    strong = isAccentSolid,
-                ),
+                modifier = if (enabled) {
+                    Modifier.modexLiquidGlassButtonLook(
+                        shape = CircleShape,
+                        fill = effectiveBg,
+                        contentColor = effectiveContent,
+                        isAccent = isAccentSolid,
+                        enabled = enabled,
+                    )
+                } else {
+                    Modifier
+                },
                 contentAlignment = Alignment.Center,
             ) {
                 CompositionLocalProvider(LocalContentColor provides effectiveContent, content = content)
@@ -500,6 +518,7 @@ internal fun FilledIconButton(
         }
         val effectiveBg = if (pressed && enabled) pressedContainerColor(glassBg, palette) else glassBg
         val effectiveContent = if (enabled) colors.contentColor else colors.disabledContentColor
+        val useSculptedAccent = enhanced && enabled && isAccentSolid
         androidx.compose.material3.Surface(
             onClick = onClick,
             modifier = modifier
@@ -508,20 +527,24 @@ internal fun FilledIconButton(
                 .size(40.dp),
             enabled = enabled,
             shape = shape,
-            color = effectiveBg,
+            color = if (useSculptedAccent) Color.Transparent else effectiveBg,
             contentColor = effectiveContent,
             tonalElevation = 0.dp,
             shadowElevation = 0.dp,
             interactionSource = interaction,
         ) {
             Box(
-                modifier = Modifier.modexGlassSheen(
-                    shape = shape,
-                    palette = palette,
-                    uiStyle = uiStyle,
-                    enhancedEffects = enhanced,
-                    strong = enabled && isAccentSolid,
-                ),
+                modifier = if (enabled) {
+                    Modifier.modexLiquidGlassButtonLook(
+                        shape = shape,
+                        fill = effectiveBg,
+                        contentColor = effectiveContent,
+                        isAccent = isAccentSolid,
+                        enabled = enabled,
+                    )
+                } else {
+                    Modifier
+                },
                 contentAlignment = Alignment.Center,
             ) {
                 CompositionLocalProvider(LocalContentColor provides effectiveContent, content = content)
@@ -555,16 +578,17 @@ internal fun FilterChip(
     shape: Shape = ModexButtonShape,
     colors: SelectableChipColors = if (LocalModexUiStyle.current == ModexUiStyle.GLASSY) {
         val palette = LocalModexPalette.current
+        val enhanced = LocalModexEnhancedEffects.current
+        val chipBg = modexLiquidGlassSecondaryFill(palette, enhanced)
         FilterChipDefaults.filterChipColors(
-            containerColor = modexGlassSurfaceColor(cardControlSurfaceColor(palette), palette, strong = false),
+            containerColor = chipBg,
             labelColor = palette.text,
             iconColor = palette.subtext,
-            selectedContainerColor = palette.accent.copy(alpha = if (palette.isDark) 0.18f else 0.14f),
+            selectedContainerColor = palette.accent.copy(alpha = if (palette.isDark) 0.22f else 0.16f),
             selectedLabelColor = palette.accent,
             selectedLeadingIconColor = palette.accent,
             selectedTrailingIconColor = palette.subtext,
-            disabledContainerColor = modexGlassSurfaceColor(cardControlSurfaceColor(palette), palette, strong = false)
-                .copy(alpha = 0.50f),
+            disabledContainerColor = chipBg.copy(alpha = 0.50f),
             disabledLabelColor = palette.subtext.copy(alpha = 0.55f),
             disabledLeadingIconColor = palette.subtext.copy(alpha = 0.45f),
             disabledTrailingIconColor = palette.subtext.copy(alpha = 0.45f),
@@ -578,16 +602,7 @@ internal fun FilterChip(
         FilterChipDefaults.filterChipElevation()
     },
     border: BorderStroke? = if (LocalModexUiStyle.current == ModexUiStyle.GLASSY) {
-        if (selected) {
-            modexGlassBorder(
-                LocalModexPalette.current,
-                accent = LocalModexPalette.current.accent.copy(alpha = if (enabled) 0.60f else 0.30f),
-            )
-        } else if (enabled) {
-            modexGlassBorder(LocalModexPalette.current)
-        } else {
-            BorderStroke(0.75.dp, softHairline(LocalModexPalette.current).copy(alpha = 0.45f))
-        }
+        null
     } else {
         BorderStroke(
             0.5.dp,
@@ -647,17 +662,18 @@ internal fun InputChip(
     shape: Shape = ModexButtonShape,
     colors: SelectableChipColors = if (LocalModexUiStyle.current == ModexUiStyle.GLASSY) {
         val palette = LocalModexPalette.current
+        val enhanced = LocalModexEnhancedEffects.current
+        val chipBg = modexLiquidGlassSecondaryFill(palette, enhanced)
         InputChipDefaults.inputChipColors(
-            containerColor = modexGlassSurfaceColor(cardControlSurfaceColor(palette), palette, strong = false),
+            containerColor = chipBg,
             labelColor = palette.text,
             leadingIconColor = palette.subtext,
             trailingIconColor = palette.subtext,
-            selectedContainerColor = palette.accent.copy(alpha = if (palette.isDark) 0.18f else 0.14f),
+            selectedContainerColor = palette.accent.copy(alpha = if (palette.isDark) 0.22f else 0.16f),
             selectedLabelColor = palette.accent,
             selectedLeadingIconColor = palette.accent,
             selectedTrailingIconColor = palette.subtext,
-            disabledContainerColor = modexGlassSurfaceColor(cardControlSurfaceColor(palette), palette, strong = false)
-                .copy(alpha = 0.50f),
+            disabledContainerColor = chipBg.copy(alpha = 0.50f),
             disabledLabelColor = palette.subtext.copy(alpha = 0.55f),
             disabledLeadingIconColor = palette.subtext.copy(alpha = 0.45f),
             disabledTrailingIconColor = palette.subtext.copy(alpha = 0.45f),
@@ -671,16 +687,7 @@ internal fun InputChip(
         InputChipDefaults.inputChipElevation()
     },
     border: BorderStroke? = if (LocalModexUiStyle.current == ModexUiStyle.GLASSY) {
-        if (selected) {
-            modexGlassBorder(
-                LocalModexPalette.current,
-                accent = LocalModexPalette.current.accent.copy(alpha = if (enabled) 0.60f else 0.30f),
-            )
-        } else if (enabled) {
-            modexGlassBorder(LocalModexPalette.current)
-        } else {
-            BorderStroke(0.75.dp, softHairline(LocalModexPalette.current).copy(alpha = 0.45f))
-        }
+        null
     } else {
         BorderStroke(
             0.5.dp,

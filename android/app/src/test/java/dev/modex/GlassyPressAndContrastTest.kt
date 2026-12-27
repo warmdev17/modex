@@ -1393,4 +1393,102 @@ class GlassyPressAndContrastTest {
         assertTrue(sheetsText.contains("blurBehindRadius ="))
         assertTrue(java.io.File(srcDir, "TurnActivitySheet.kt").readText().contains(".modexScrollEdgeFeather("))
     }
+
+    @Test
+    fun liveTurnActionLabelPreservesConcreteTitlesWithoutFakeEllipsis() {
+        assertEquals("Read WorkspaceShell.kt", formatLiveTurnActionLabel("Read WorkspaceShell.kt", "Working"))
+        assertEquals(
+            "Visual inspection of the UI screenshots",
+            formatLiveTurnActionLabel("Visual inspection of the UI screenshots", "Working"),
+        )
+        assertEquals("Working…", formatLiveTurnActionLabel("", "Working"))
+        assertEquals("Working…", formatLiveTurnActionLabel("   ", "Working"))
+        assertEquals("Working…", formatLiveTurnActionLabel("Working", "Working"))
+        assertEquals("Đang làm việc…", formatLiveTurnActionLabel("Đang làm việc", "Đang làm việc"))
+        assertEquals("Stopping…", formatLiveTurnActionLabel("Stopping", "Working"))
+        assertEquals("Waiting for approval…", formatLiveTurnActionLabel("Waiting for approval", "Working"))
+        assertEquals("Đang chờ duyệt…", formatLiveTurnActionLabel("Đang chờ duyệt", "Đang làm việc"))
+        assertEquals("Working…", formatLiveTurnActionLabel("Working…", "Working"))
+
+        val srcCandidates = listOf(
+            java.io.File("src/main/java/dev/modex"),
+            java.io.File("app/src/main/java/dev/modex"),
+            java.io.File("android/app/src/main/java/dev/modex"),
+        )
+        val srcDir = srcCandidates.firstOrNull { it.isDirectory }
+            ?: error("Could not locate android main sources from cwd=${java.io.File(".").absolutePath}")
+        val cmdText = java.io.File(srcDir, "CommandCard.kt").readText()
+        val liveFn = cmdText
+            .substringAfter("internal fun LiveTurnActivityRow(")
+            .substringBefore("\n@Composable\ninternal fun ")
+            .substringBefore("\ninternal fun ")
+        assertFalse(
+            "LiveTurnActivityRow must use Modifier.weight(1f) so timer/chevron stay anchored on the right",
+            liveFn.contains("Modifier.weight(1f, fill = false)"),
+        )
+        assertTrue(liveFn.contains("Modifier.weight(1f)"))
+    }
+
+    @Test
+    fun liquidGlassPrimaryAndSecondaryButtonsPassContrastAcross19x9Themes() {
+        val customHexes = listOf("#FF4D8D", "#00E5FF", "#A855F7", "#1E3A8A")
+        val accentIds = ACCENT_PRESETS.map { it.id } + customHexes
+        val failures = mutableListOf<String>()
+
+        for (spec in MODEX_THEMES) {
+            for (accentId in accentIds) {
+                val (p, s) = resolveThemeAndSyntax(spec.id, accentId)
+                val peak = ambientBackdropPeakColor(p.base, p, s, enhancedEffects = true, intensity = ModexBackdropIntensity.VIVID)
+
+                for ((name, fill, ink) in listOf(
+                    Triple("accent", p.accent, p.onAccent),
+                    Triple("danger", p.danger, contrastInkFor(p.danger)),
+                )) {
+                    val grad = modexLiquidGlassAccentGradient(fill, ink, p)
+                    for ((stopName, stopColor) in listOf("top" to grad.top, "mid" to grad.mid, "bottom" to grad.bottom)) {
+                        val comp = stopColor.compositeOver(peak)
+                        val cr = contrastRatio(ink, comp)
+                        if (cr < 4.5f) {
+                            failures += "${spec.id}/$accentId $name($stopName) cr=%.2f".format(cr)
+                        }
+                    }
+                }
+
+                for (enhanced in listOf(true, false)) {
+                    val secFill = modexLiquidGlassSecondaryFill(p, enhancedEffects = enhanced)
+                    for ((underName, under) in listOf("peak" to peak, "mantle" to p.mantle)) {
+                        val comp = secFill.compositeOver(under)
+                        val textCr = contrastRatio(p.text, comp)
+                        if (textCr < 4.5f) {
+                            failures += "${spec.id}/$accentId secondary(enh=$enhanced) over $underName text=%.2f".format(textCr)
+                        }
+                    }
+                    if (!p.isDark) {
+                        val overBase = secFill.compositeOver(p.base)
+                        if (overBase.luminance() >= p.base.luminance() - 0.01f) {
+                            failures += "${spec.id}/$accentId Light secondary(enh=$enhanced) lacks darker separation from base"
+                        }
+                    }
+                }
+            }
+        }
+        assertTrue("Liquid Glass button contrast failures:\n" + failures.joinToString("\n"), failures.isEmpty())
+
+        val srcCandidates = listOf(
+            java.io.File("src/main/java/dev/modex"),
+            java.io.File("app/src/main/java/dev/modex"),
+            java.io.File("android/app/src/main/java/dev/modex"),
+        )
+        val srcDir = srcCandidates.firstOrNull { it.isDirectory }
+            ?: error("Could not locate android main sources from cwd=${java.io.File(".").absolutePath}")
+        val buttonsText = java.io.File(srcDir, "ModexButtons.kt").readText()
+        assertTrue(buttonsText.contains("modexLiquidGlassButtonLook("))
+        for (fnName in listOf("internal fun OutlinedButton(", "internal fun FilterChip(", "internal fun InputChip(")) {
+            val sig = buttonsText.substringAfter(fnName).substringBefore("interactionSource:")
+            assertTrue(
+                "$fnName must default border = null when GLASSY",
+                sig.contains("LocalModexUiStyle.current == ModexUiStyle.GLASSY) {\n        null"),
+            )
+        }
+    }
 }

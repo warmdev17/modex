@@ -69,6 +69,26 @@ internal fun LiveThinkingDots(color: Color, modifier: Modifier = Modifier) {
     }
 }
 
+internal fun formatLiveTurnActionLabel(
+    action: String,
+    defaultFallback: String,
+): String {
+    val trimmed = action.trim()
+    if (trimmed.isBlank()) {
+        return if (defaultFallback.endsWith("…") || defaultFallback.endsWith(".")) defaultFallback else "$defaultFallback…"
+    }
+    val isGenericStatus = trimmed == "Working" ||
+        trimmed == "Đang làm việc" ||
+        trimmed == "Stopping" ||
+        trimmed == "Đang dừng" ||
+        trimmed.startsWith("Waiting for ") ||
+        trimmed.startsWith("Đang chờ ")
+    if (isGenericStatus && !trimmed.endsWith("…") && !trimmed.endsWith(".")) {
+        return "$trimmed…"
+    }
+    return trimmed
+}
+
 @Composable
 internal fun LiveTurnActivityRow(
     action: String,
@@ -77,7 +97,7 @@ internal fun LiveTurnActivityRow(
 ) {
     val palette = LocalModexPalette.current
     val actionRaw = action.trim().ifBlank { tr("Working", "Đang làm việc") }
-    val displayAction = if (actionRaw.endsWith("…") || actionRaw.endsWith(".")) actionRaw else "$actionRaw…"
+    val displayAction = formatLiveTurnActionLabel(action, tr("Working", "Đang làm việc"))
     var now by remember(work.id, work.startedAtMs) { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(work.id, work.status, work.startedAtMs) {
         while (work.status == "inProgress" && work.startedAtMs != null) {
@@ -124,12 +144,12 @@ internal fun LiveTurnActivityRow(
                     color = palette.subtext,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
+                    modifier = Modifier.weight(1f),
                 )
                 if (durationText != null) {
                     Text(
                         durationText,
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                         color = palette.subtext.copy(alpha = 0.78f),
                         maxLines = 1,
                         softWrap = false,
@@ -162,12 +182,12 @@ internal fun LiveTurnActivityRow(
                     color = palette.subtext,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
+                    modifier = Modifier.weight(1f),
                 )
                 if (durationText != null) {
                     Text(
                         durationText,
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                         color = palette.subtext.copy(alpha = 0.78f),
                         maxLines = 1,
                         softWrap = false,

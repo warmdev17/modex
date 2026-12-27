@@ -28,12 +28,15 @@ import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.RenderEffect as ComposeRenderEffect
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asComposeRenderEffect
+import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -69,6 +72,127 @@ internal fun modexSheetLiquidGlassColor(palette: ModexPalette): Color =
     } else {
         lerp(palette.base, Color.White, 0.26f).copy(alpha = 0.78f)
     }
+
+internal data class LiquidGlassAccentGradient(
+    val top: Color,
+    val mid: Color,
+    val bottom: Color,
+)
+
+internal fun modexLiquidGlassAccentGradient(
+    fill: Color,
+    contentColor: Color,
+    palette: ModexPalette,
+): LiquidGlassAccentGradient {
+    val opaque = fill.copy(alpha = 1f)
+    val darkInk = contentColor.luminance() < 0.35f
+    return if (darkInk) {
+        // Keep gradient strictly on the contrast-safe bright side of opaque fill for dark ink,
+        // letting the curved Fresnel rim + upper gloss deliver sculpted Liquid Glass depth.
+        LiquidGlassAccentGradient(
+            top = lerp(opaque, Color.White, 0.16f).copy(alpha = 0.96f),
+            mid = lerp(opaque, Color.White, 0.04f).copy(alpha = 0.96f),
+            bottom = opaque.copy(alpha = if (palette.isDark) 0.98f else 0.96f),
+        )
+    } else {
+        // Keep gradient strictly on the contrast-safe deep side of opaque fill for light/white ink.
+        LiquidGlassAccentGradient(
+            top = opaque.copy(alpha = if (palette.isDark) 0.96f else 0.98f),
+            mid = lerp(opaque, Color.Black, 0.05f).copy(alpha = 0.98f),
+            bottom = lerp(opaque, Color.Black, 0.16f).copy(alpha = 0.98f),
+        )
+    }
+}
+
+internal fun modexLiquidGlassSecondaryFill(
+    palette: ModexPalette,
+    enhancedEffects: Boolean = true,
+): Color = when {
+    !enhancedEffects && palette.isDark -> lerp(palette.surface, Color.White, 0.10f).copy(alpha = 0.48f)
+    !enhancedEffects -> lerp(palette.surface, palette.text, 0.04f).copy(alpha = 0.66f)
+    palette.isDark -> lerp(palette.surface, Color.White, 0.14f).copy(alpha = 0.38f)
+    else -> lerp(palette.surface, palette.text, 0.05f).copy(alpha = 0.56f)
+}
+
+@Composable
+internal fun Modifier.modexLiquidGlassButtonLook(
+    shape: Shape,
+    fill: Color,
+    contentColor: Color,
+    isAccent: Boolean,
+    enabled: Boolean = true,
+): Modifier {
+    if (LocalModexUiStyle.current != ModexUiStyle.GLASSY ||
+        !enabled ||
+        fill == Color.Unspecified ||
+        fill == Color.Transparent ||
+        fill.alpha <= 0f
+    ) {
+        return this
+    }
+    val palette = LocalModexPalette.current
+    val enhanced = LocalModexEnhancedEffects.current
+    val accentGrad = if (isAccent && enhanced) {
+        modexLiquidGlassAccentGradient(fill, contentColor, palette)
+    } else {
+        null
+    }
+    val glossPeakAlpha = when {
+        isAccent -> 0.22f
+        palette.isDark -> 0.08f
+        else -> 0.36f
+    }
+    val rimTopLeftAlpha = when {
+        isAccent -> 0.56f
+        palette.isDark -> 0.30f
+        else -> 0.82f
+    }
+    val rimBotRightAlpha = when {
+        isAccent -> 0.18f
+        palette.isDark -> 0.10f
+        else -> 0.28f
+    }
+    return this.drawWithContent {
+        val outline = shape.createOutline(size, layoutDirection, this)
+        if (accentGrad != null) {
+            drawOutline(
+                outline = outline,
+                brush = Brush.verticalGradient(
+                    0.0f to accentGrad.top,
+                    0.46f to accentGrad.mid,
+                    1.0f to accentGrad.bottom,
+                    startY = 0f,
+                    endY = size.height.coerceAtLeast(1f),
+                ),
+            )
+        }
+        drawContent()
+        if (enhanced) {
+            val h = size.height.coerceAtLeast(1f)
+            drawOutline(
+                outline = outline,
+                brush = Brush.verticalGradient(
+                    0.0f to Color.White.copy(alpha = glossPeakAlpha),
+                    0.48f to Color.Transparent,
+                    startY = 0f,
+                    endY = h,
+                ),
+            )
+            drawOutline(
+                outline = outline,
+                brush = Brush.linearGradient(
+                    0.0f to Color.White.copy(alpha = rimTopLeftAlpha),
+                    0.45f to Color.Transparent,
+                    0.62f to Color.Transparent,
+                    1.0f to Color.White.copy(alpha = rimBotRightAlpha),
+                    start = Offset.Zero,
+                    end = Offset(size.width.coerceAtLeast(1f), h),
+                ),
+                style = Stroke(width = 1.1.dp.toPx()),
+            )
+        }
+    }
+}
 
 @Composable
 internal fun rememberCrossWindowBlurEnabled(): Boolean {

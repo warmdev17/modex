@@ -1,5 +1,6 @@
 package dev.modex
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -853,7 +854,9 @@ internal fun OrchestratorPane(
                 OutlinedButton(
                     enabled = connected && !actionBusy,
                     onClick = { pendingCancelMode = "stop" },
-                    border = modexGlassBorder(palette, accent = palette.danger.copy(alpha = 0.6f)),
+                    border = if (LocalModexUiStyle.current == ModexUiStyle.BASIC) {
+                        BorderStroke(0.5.dp, palette.danger.copy(alpha = 0.6f))
+                    } else null,
                     contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
                     modifier = Modifier.heightIn(min = 48.dp),
                 ) {
@@ -881,7 +884,9 @@ internal fun OrchestratorPane(
                         OutlinedButton(
                             enabled = connected && !actionBusy,
                             onClick = onRetryRun,
-                            border = modexGlassBorder(palette, accent = palette.accent.copy(alpha = 0.6f)),
+                            border = if (LocalModexUiStyle.current == ModexUiStyle.BASIC) {
+                                BorderStroke(0.5.dp, palette.accent.copy(alpha = 0.6f))
+                            } else null,
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                             modifier = btnModifier.heightIn(min = 48.dp),
                         ) {
@@ -900,7 +905,6 @@ internal fun OrchestratorPane(
                         OutlinedButton(
                             enabled = connected && !actionBusy,
                             onClick = onCleanupWorktree,
-                            border = modexGlassBorder(palette),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                             modifier = btnModifier.heightIn(min = 48.dp),
                         ) {
@@ -917,7 +921,9 @@ internal fun OrchestratorPane(
                         OutlinedButton(
                             enabled = connected && !actionBusy,
                             onClick = { pendingCancelMode = "delete_run" },
-                            border = modexGlassBorder(palette, accent = palette.danger.copy(alpha = 0.6f)),
+                            border = if (LocalModexUiStyle.current == ModexUiStyle.BASIC) {
+                                BorderStroke(0.5.dp, palette.danger.copy(alpha = 0.6f))
+                            } else null,
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                             modifier = btnModifier.heightIn(min = 48.dp),
                         ) {
@@ -1417,7 +1423,6 @@ private fun OrchestratorApprovalGateCard(
                     OutlinedButton(
                         enabled = !busy,
                         onClick = onRevise,
-                        border = modexGlassBorder(palette),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                         modifier = btnModifier.heightIn(min = 48.dp),
                     ) {
@@ -1737,7 +1742,9 @@ private fun OrchestratorTimelineStepRow(
                                 step.status == OrchestratorStepStatus.WAITING_DECISION
                             OutlinedButton(
                                 onClick = onOpenConversation,
-                                border = modexGlassBorder(palette, accent = palette.accent.copy(alpha = 0.45f)),
+                                border = if (LocalModexUiStyle.current == ModexUiStyle.BASIC) {
+                                    BorderStroke(0.5.dp, palette.accent.copy(alpha = 0.45f))
+                                } else null,
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                             ) {

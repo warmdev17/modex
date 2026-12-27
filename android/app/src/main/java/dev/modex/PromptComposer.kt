@@ -1446,6 +1446,9 @@ private fun ComposerPrimaryCircleButton(
     val isFilledAction = ((queueMode || hasContent) && sendEnabled) || (!hasContent && busy)
     val restContainer = if (isFilledAction) resolvedContainer else modexGlassInnerControlColor(resolvedContainer, palette)
     val activeContainer = if (pressed && resolvedEnabled) pressedContainerColor(restContainer, palette) else restContainer
+    val uiStyle = LocalModexUiStyle.current
+    val enhanced = LocalModexEnhancedEffects.current
+    val useSculptedAccent = uiStyle == ModexUiStyle.GLASSY && enhanced && isFilledAction && resolvedEnabled
     @Suppress("UNCHECKED_CAST")
     Box(
         Modifier.size(48.dp)
@@ -1464,8 +1467,20 @@ private fun ComposerPrimaryCircleButton(
                 modifier = Modifier
                     .size(40.dp)
                     .clip(CircleShape)
-                    .background(activeContainer, CircleShape)
-                    .modexGlassSheen(CircleShape, palette, strong = isFilledAction),
+                    .background(if (useSculptedAccent) Color.Transparent else activeContainer, CircleShape)
+                    .then(
+                        if (uiStyle == ModexUiStyle.GLASSY && isFilledAction && resolvedEnabled) {
+                            Modifier.modexLiquidGlassButtonLook(
+                                shape = CircleShape,
+                                fill = activeContainer,
+                                contentColor = contentColor as Color,
+                                isAccent = true,
+                                enabled = resolvedEnabled,
+                            )
+                        } else {
+                            Modifier.modexGlassSheen(CircleShape, palette, strong = isFilledAction)
+                        },
+                    ),
                 contentAlignment = Alignment.Center,
             ) {
                 when {

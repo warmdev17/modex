@@ -652,7 +652,7 @@ internal fun HostSettings(
                         OutlinedButton(
                             onClick = onDisconnect,
                             colors = dangerOutlineColors,
-                            border = dangerOutlineBorder,
+                            border = if (LocalModexUiStyle.current == ModexUiStyle.BASIC) dangerOutlineBorder else null,
                             contentPadding = pillPadding,
                             modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                         ) {
@@ -673,7 +673,7 @@ internal fun HostSettings(
                         OutlinedButton(
                             onClick = onDisconnect,
                             colors = dangerOutlineColors,
-                            border = dangerOutlineBorder,
+                            border = if (LocalModexUiStyle.current == ModexUiStyle.BASIC) dangerOutlineBorder else null,
                             contentPadding = pillPadding,
                             modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                         ) {
@@ -693,7 +693,7 @@ internal fun HostSettings(
                         OutlinedButton(
                             onClick = onDisconnect,
                             colors = dangerOutlineColors,
-                            border = dangerOutlineBorder,
+                            border = if (LocalModexUiStyle.current == ModexUiStyle.BASIC) dangerOutlineBorder else null,
                             contentPadding = pillPadding,
                             modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                         ) {
