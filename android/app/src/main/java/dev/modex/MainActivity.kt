@@ -52,7 +52,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        handleLaunchIntent(intent)
+        handleLaunchIntent(intent, consumeShare = savedInstanceState == null)
         val app = application as ModexApplication
         val initialSystemDark = isSystemDarkConfiguration(resources.configuration)
         val initialPalette = resolveThemeAndSyntax(
@@ -124,7 +124,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleLaunchIntent(intent)
+        handleLaunchIntent(intent, consumeShare = true)
     }
 
     override fun onStart() {
@@ -147,10 +147,15 @@ class MainActivity : ComponentActivity() {
         super.onPause()
     }
 
-    private fun handleLaunchIntent(intent: android.content.Intent?) {
+    private fun handleLaunchIntent(intent: android.content.Intent?, consumeShare: Boolean = true) {
         val app = application as ModexApplication
         notificationTargetFromIntent(intent)?.let { target ->
             app.pendingNotificationTarget = target
+        }
+        if (consumeShare) {
+            parseShareIntent(intent)?.let { payload ->
+                ModexShareQueue.pendingSharePayload = payload
+            }
         }
         val data = intent?.data ?: return
         if (data.scheme == "modex" && data.host == "auth") {
@@ -209,6 +214,41 @@ internal fun HostWorkspace(
     LaunchedEffect(vm.connected, vm.connecting) {
         if (vm.connected && openAfterConnect) connectionSettings = false
         if (!vm.connecting) openAfterConnect = false
+    }
+    val pendingShare = ModexShareQueue.pendingSharePayload
+    val activeShareThread = vm.selected.ifBlank { vm.offlineViewingThread.ifBlank { vm.reconnectThread } }
+    LaunchedEffect(pendingShare, activeShareThread, vm.connected) {
+        val payload = pendingShare ?: return@LaunchedEffect
+        val hasUris = payload.uris.isNotEmpty()
+        val hasText = payload.text.isNotBlank()
+        if (!hasText && !hasUris) {
+            ModexShareQueue.pendingSharePayload = null
+            return@LaunchedEffect
+        }
+        // Keep shared caption and attachments paired until a connected thread can accept uploads.
+        if (hasUris && (!vm.connected || activeShareThread.isBlank())) {
+            return@LaunchedEffect
+        }
+        if (hasText) {
+            val existingDraft = vm.promptDrafts[activeShareThread] ?: PromptDraft()
+            val mergedText = mergeSharedTextIntoDraft(existingDraft.text, payload.text)
+            vm.promptDrafts.update(
+                activeShareThread,
+                PromptDraft(mergedText, referencesInText(mergedText, existingDraft.references)),
+            )
+        }
+        if (hasUris) {
+            vm.attachments.fromPhone(
+                thread = activeShareThread,
+                uris = payload.uris,
+                revision = vm.attachments.generation,
+                resolver = context.contentResolver,
+                appContext = context.applicationContext,
+                sendOriginal = appPrefs?.sendOriginalMedia == true,
+            )
+        }
+        connectionSettings = false
+        ModexShareQueue.pendingSharePayload = null
     }
     var phoneThread by rememberSaveable { mutableStateOf("") }
     var phoneGeneration by rememberSaveable { mutableStateOf(0) }

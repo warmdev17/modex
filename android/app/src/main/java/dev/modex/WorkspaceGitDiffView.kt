@@ -124,6 +124,34 @@ internal fun buildDraftDiffReviewPrompt(
     }
 }
 
+internal fun buildDiffLineCommentDraft(
+    path: String,
+    lineNumber: Int?,
+    kind: DiffRowKind,
+    lineText: String,
+): String {
+    val safePath = path.trim().ifBlank { "file" }
+    val location = if (lineNumber != null && lineNumber > 0) "$safePath:$lineNumber" else safePath
+    val trimmedLine = lineText.removeSuffix("\r")
+    val longestFence = Regex("`{3,}").findAll(trimmedLine).maxOfOrNull { it.value.length } ?: 0
+    val fence = "`".repeat(maxOf(3, longestFence + 1))
+    val kindLabel = when (kind) {
+        DiffRowKind.ADD -> "added"
+        DiffRowKind.DEL -> "removed"
+        DiffRowKind.CONTEXT -> "context"
+        DiffRowKind.HUNK -> "hunk"
+    }
+    return buildString {
+        appendLine("Review `$location` ($kindLabel line):")
+        appendLine()
+        appendLine(fence)
+        appendLine(trimmedLine)
+        appendLine(fence)
+        appendLine()
+        append("Comment: ")
+    }
+}
+
 internal fun buildDraftChangesReviewPrompt(
     branch: String,
     files: List<GitFileEntry>,
@@ -434,6 +462,8 @@ internal fun GitLazyDiffView(
     diffStaged: Boolean,
     onQuoteToComposer: ((String) -> Unit)?,
     modifier: Modifier = Modifier,
+    onDraftReview: ((String) -> Unit)? = null,
+    onDismissAfterComment: (() -> Unit)? = null,
 ) {
     val palette = LocalModexPalette.current
     val syntax = LocalSyntaxPalette.current
@@ -487,6 +517,19 @@ internal fun GitLazyDiffView(
         fontFamily = FontFamily.Monospace,
         lineHeight = 18.sp,
     )
+    val lineNumStyle = rowTextStyle.copy(
+        fontSize = 11.sp,
+        color = palette.subtext.copy(alpha = 0.65f),
+    )
+    val gutterWidthPx = remember(lineNumWidth, lineNumStyle, textMeasurer) {
+        textMeasurer.measure(
+            text = "8".repeat(lineNumWidth),
+            style = lineNumStyle,
+            softWrap = false,
+            maxLines = 1,
+        ).size.width
+    }
+    val gutterWidthDp = with(density) { gutterWidthPx.toDp() }
     val maxLineWidthPx = remember(
         rows,
         filePath,
@@ -555,7 +598,7 @@ internal fun GitLazyDiffView(
         }
 
         BoxWithConstraints(Modifier.weight(1f, fill = false).fillMaxWidth()) {
-            val contentMinWidth = maxOf(maxWidth, with(density) { maxLineWidthPx.toDp() } + 24.dp)
+            val contentMinWidth = maxOf(maxWidth, with(density) { maxLineWidthPx.toDp() } + 36.dp)
             val listMaxHeight = if (constraints.hasBoundedHeight) maxHeight else 420.dp
             Box(
                 Modifier
@@ -575,6 +618,8 @@ internal fun GitLazyDiffView(
                         key = { idx, _ -> idx },
                     ) { i, row ->
                         val styled = styledRow(i)
+                        val gutterPrefixLen = (lineNumWidth + 1).coerceAtMost(styled.length)
+                        val codeStyled = styled.subSequence(gutterPrefixLen, styled.length)
                         val isQuoted = quoteRange?.let { i in it.first..it.second } == true
                         val baseBg = when (row.kind) {
                             DiffRowKind.ADD -> palette.diffAddBg
@@ -594,35 +639,89 @@ internal fun GitLazyDiffView(
                             row.kind == DiffRowKind.HUNK -> syntax.diffHunk.copy(alpha = 0.65f)
                             else -> Color.Transparent
                         }
+                        val lineNo = row.lineNumber
+                        val gutterText = lineNo?.toString()?.padStart(lineNumWidth, ' ') ?: " ".repeat(lineNumWidth)
+                        val canCommentLine = onDraftReview != null &&
+                            row.kind != DiffRowKind.HUNK &&
+                            lineNo != null &&
+                            lineNo > 0
+                        val gutterInteraction = remember(i) { MutableInteractionSource() }
+                        val gutterPressed by gutterInteraction.collectModexPressedAsState(canCommentLine)
+                        val gutterBg = if (gutterPressed && canCommentLine) {
+                            pressedContainerColor(bg, palette)
+                        } else {
+                            Color.Transparent
+                        }
+                        val gutterDesc = if (lineNo != null) {
+                            tr("Comment on line $lineNo", "Bình luận dòng $lineNo")
+                        } else {
+                            ""
+                        }
                         val rowDesc = if (isQuoted) {
                             tr("Diff line ${i + 1} selected for quote", "Đã chọn dòng diff ${i + 1} để trích dẫn")
                         } else {
                             tr("Tap to quote diff line ${i + 1}", "Chạm để trích dẫn dòng diff ${i + 1}")
                         }
-                        Text(
-                            text = styled,
-                            style = rowTextStyle,
-                            softWrap = false,
-                            maxLines = 1,
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .background(bg)
-                                .let { base ->
-                                    if (onQuoteToComposer != null) {
-                                        base
-                                            .clickable(role = Role.Button) {
-                                                quoteRange = toggleQuoteSelection(quoteRange, i)
-                                            }
-                                            .semantics { contentDescription = rowDesc }
-                                    } else base
-                                }
                                 .drawBehind {
                                     if (accentStripe != Color.Transparent) {
                                         drawRect(accentStripe, size = Size(stripeWidthPx, size.height))
                                     }
-                                }
-                                .padding(start = 11.dp, end = 12.dp, top = 1.dp, bottom = 1.dp),
-                        )
+                                },
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = gutterText,
+                                style = lineNumStyle,
+                                softWrap = false,
+                                maxLines = 1,
+                                modifier = Modifier
+                                    .background(gutterBg)
+                                    .let { base ->
+                                        if (canCommentLine) {
+                                            base
+                                                .clickable(
+                                                    interactionSource = gutterInteraction,
+                                                    indication = null,
+                                                    role = Role.Button,
+                                                ) {
+                                                    val commentPrompt = buildDiffLineCommentDraft(
+                                                        path = filePath,
+                                                        lineNumber = lineNo,
+                                                        kind = row.kind,
+                                                        lineText = row.text,
+                                                    )
+                                                    onDraftReview?.invoke(commentPrompt)
+                                                    onDismissAfterComment?.invoke()
+                                                }
+                                                .semantics { contentDescription = gutterDesc }
+                                        } else base
+                                    }
+                                    .padding(start = 11.dp, end = 6.dp, top = 1.dp, bottom = 1.dp)
+                                    .widthIn(min = gutterWidthDp),
+                            )
+                            Text(
+                                text = codeStyled,
+                                style = rowTextStyle,
+                                softWrap = false,
+                                maxLines = 1,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .let { base ->
+                                        if (onQuoteToComposer != null) {
+                                            base
+                                                .clickable(role = Role.Button) {
+                                                    quoteRange = toggleQuoteSelection(quoteRange, i)
+                                                }
+                                                .semantics { contentDescription = rowDesc }
+                                        } else base
+                                    }
+                                    .padding(start = 2.dp, end = 12.dp, top = 1.dp, bottom = 1.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -996,12 +1095,24 @@ internal fun GitFileDiffSheet(
                     )
                 }
                 else -> {
-                    if (onQuoteToComposer != null) {
+                    val diffHint = when {
+                        onQuoteToComposer != null && onDraftReview != null -> tr(
+                            "Tap a line number to comment, or tap lines to quote.",
+                            "Chạm số dòng để bình luận, hoặc chạm dòng để trích dẫn.",
+                        )
+                        onQuoteToComposer != null -> tr(
+                            "Tap a diff line (or two lines for a range) to ask about it.",
+                            "Chạm vào dòng diff (hoặc hai dòng để chọn khoảng) để hỏi về đoạn đó.",
+                        )
+                        onDraftReview != null -> tr(
+                            "Tap a line number to comment on that line.",
+                            "Chạm số dòng để bình luận về dòng đó.",
+                        )
+                        else -> ""
+                    }
+                    if (diffHint.isNotEmpty()) {
                         Text(
-                            tr(
-                                "Tap a diff line (or two lines for a range) to ask about it.",
-                                "Chạm vào dòng diff (hoặc hai dòng để chọn khoảng) để hỏi về đoạn đó.",
-                            ),
+                            diffHint,
                             style = MaterialTheme.typography.labelSmall,
                             color = palette.subtext,
                             modifier = Modifier.padding(horizontal = 4.dp),
@@ -1022,6 +1133,8 @@ internal fun GitFileDiffSheet(
                             diffStaged = resolvedStaged,
                             onQuoteToComposer = onQuoteToComposer,
                             modifier = Modifier.modexGlassSheen(diffShape, palette),
+                            onDraftReview = if (diff.binary) null else onDraftReview,
+                            onDismissAfterComment = onDismiss,
                         )
                     }
                     if (diff.truncated) {

@@ -256,6 +256,7 @@ internal fun OrchestratorChip(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun OrchestratorHandoffSheet(
     sourceAgent: String,
@@ -274,10 +275,12 @@ internal fun OrchestratorHandoffSheet(
     onDismiss: () -> Unit,
 ) {
     val palette = LocalModexPalette.current
+    val isVi = LocalAppLanguage.current == ResolvedLanguage.VI
     var goal by remember(initialGoal) { mutableStateOf(initialGoal) }
     var planBrief by remember(initialPlanSummary) { mutableStateOf(initialPlanSummary) }
     var skipPlanner by remember(initialPlanSummary) { mutableStateOf(initialPlanSummary.isNotBlank()) }
     var includeDeployer by remember { mutableStateOf(true) }
+    var selectedPresetId by remember(initialGoal) { mutableStateOf<OrchestratorPresetId?>(null) }
 
     val blocking = orchestratorBlockingReason(
         config = orchestratorConfig,
@@ -333,11 +336,63 @@ internal fun OrchestratorHandoffSheet(
                 }
             }
 
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    tr("Workflow presets", "Mẫu quy trình"),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = palette.subtext,
+                )
+                FlowRow(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    ORCHESTRATOR_PRESETS.forEach { preset ->
+                        val selected = selectedPresetId == preset.id
+                        FilterChip(
+                            selected = selected,
+                            onClick = {
+                                selectedPresetId = preset.id
+                                goal = preset.goal(isVi)
+                                skipPlanner = !preset.includePlanner
+                                includeDeployer = preset.includeDeployer
+                                if (error.isNotBlank()) onClearError()
+                            },
+                            enabled = !launching,
+                            label = {
+                                Text(
+                                    preset.label(isVi),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = cardControlSurfaceColor(palette),
+                                labelColor = palette.text,
+                                selectedContainerColor = palette.accent.copy(alpha = if (palette.isDark) 0.22f else 0.14f),
+                                selectedLabelColor = palette.accent,
+                                disabledContainerColor = cardControlSurfaceColor(palette).copy(alpha = 0.50f),
+                                disabledLabelColor = palette.subtext.copy(alpha = 0.55f),
+                            ),
+                            elevation = null,
+                            border = null,
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        )
+                    }
+                }
+            }
+
             ModexTextField(
                 label = tr("Task goal", "Mục tiêu tác vụ"),
                 value = goal,
                 onValueChange = {
                     goal = it
+                    val activePreset = ORCHESTRATOR_PRESETS.firstOrNull { p -> p.id == selectedPresetId }
+                    if (activePreset != null && it != activePreset.goal(isVi)) {
+                        selectedPresetId = null
+                    }
                     if (error.isNotBlank()) onClearError()
                 },
                 placeholder = tr("What should the agents build, review, and verify?", "Các agent cần làm, review và kiểm tra những gì?"),
@@ -370,6 +425,10 @@ internal fun OrchestratorHandoffSheet(
                     enabled = !launching,
                     onCheckedChange = {
                         skipPlanner = it
+                        val activePreset = ORCHESTRATOR_PRESETS.firstOrNull { p -> p.id == selectedPresetId }
+                        if (activePreset != null && it != !activePreset.includePlanner) {
+                            selectedPresetId = null
+                        }
                         if (error.isNotBlank()) onClearError()
                     },
                 )
@@ -384,6 +443,10 @@ internal fun OrchestratorHandoffSheet(
                     enabled = !launching,
                     onCheckedChange = {
                         includeDeployer = it
+                        val activePreset = ORCHESTRATOR_PRESETS.firstOrNull { p -> p.id == selectedPresetId }
+                        if (activePreset != null && it != activePreset.includeDeployer) {
+                            selectedPresetId = null
+                        }
                         if (error.isNotBlank()) onClearError()
                     },
                 )
