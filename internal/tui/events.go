@@ -83,7 +83,7 @@ func (m *Model) handleHubEvent(ev supervisor.HubEvent) tea.Cmd {
 					if p.Action == "archived" {
 						label = "archived"
 					}
-					if m.overlay == OverlayModelPicker || m.overlay == OverlayModePicker || m.overlay == OverlayUsage ||
+					if m.overlay == OverlayModelPicker || m.overlay == OverlayModePicker || m.overlay == OverlayUsage || m.overlay == OverlayInsights ||
 						m.overlay == OverlayEffortPicker || m.overlay == OverlayPlannerPicker || m.overlay == OverlayExecutorPicker || m.overlay == OverlayPermissionsPicker ||
 						m.overlay == OverlayStashPicker || m.overlay == OverlayCheckpoints || m.overlay == OverlayCheckpointPreview || m.overlay == OverlayPromptJump ||
 						(m.overlay == OverlayConfirmAction && m.confirmAction != nil && (m.confirmAction.Kind == "stash_drop" || m.confirmAction.Kind == "takeover" || m.confirmAction.Kind == "checkpoint_restore")) {
@@ -119,7 +119,7 @@ func (m *Model) handleHubEvent(ev supervisor.HubEvent) tea.Cmd {
 				}
 				if (m.threadID != "" && slices.Contains(p.DeletedThreads, m.threadID)) ||
 					(m.loadingThread != "" && slices.Contains(p.DeletedThreads, m.loadingThread)) {
-					if m.overlay == OverlayModelPicker || m.overlay == OverlayModePicker || m.overlay == OverlayUsage ||
+					if m.overlay == OverlayModelPicker || m.overlay == OverlayModePicker || m.overlay == OverlayUsage || m.overlay == OverlayInsights ||
 						m.overlay == OverlayEffortPicker || m.overlay == OverlayPlannerPicker || m.overlay == OverlayExecutorPicker || m.overlay == OverlayPermissionsPicker ||
 						m.overlay == OverlayStashPicker || m.overlay == OverlayCheckpoints || m.overlay == OverlayCheckpointPreview || m.overlay == OverlayPromptJump ||
 						(m.overlay == OverlayConfirmAction && m.confirmAction != nil && (m.confirmAction.Kind == "stash_drop" || m.confirmAction.Kind == "takeover" || m.confirmAction.Kind == "checkpoint_restore")) {
@@ -296,14 +296,16 @@ func (m *Model) handleHubEvent(ev supervisor.HubEvent) tea.Cmd {
 		Thread      string `json:"thread_id"`
 		TurnID      string `json:"turnId"`
 		ItemID      string `json:"itemId"`
-		Delta       string `json:"delta"`
-		ElapsedMs   *int64 `json:"elapsed_ms"`
-		StartedAtMs *int64 `json:"started_at_ms"`
-		StartedAt   *int64 `json:"started_at"`
+		Delta       string   `json:"delta"`
+		DurationMs  *float64 `json:"duration_ms"`
+		ElapsedMs   *int64   `json:"elapsed_ms"`
+		StartedAtMs *int64   `json:"started_at_ms"`
+		StartedAt   *int64   `json:"started_at"`
 		Turn        struct {
-			ID        string `json:"id"`
-			Status    string `json:"status"`
-			StartedAt *int64 `json:"startedAt"`
+			ID         string   `json:"id"`
+			Status     string   `json:"status"`
+			StartedAt  *int64   `json:"startedAt"`
+			DurationMs *float64 `json:"durationMs"`
 		} `json:"turn"`
 		Item struct {
 			ID             string                  `json:"id"`
@@ -664,6 +666,7 @@ func (m *Model) handleHubEvent(ev supervisor.HubEvent) tea.Cmd {
 		}
 	case "turn/completed":
 		m.flushStreamPacer()
+		turnStartedAt := m.turnStartedAt
 		m.activeTurn = ""
 		m.pendingTurn = false
 		m.stoppingTurn = false
@@ -673,11 +676,17 @@ func (m *Model) handleHubEvent(ev supervisor.HubEvent) tea.Cmd {
 		if p.Turn.Status == "failed" {
 			settleStatus = "failed"
 		}
+		evDuration := parseWireDurationMs(p.Turn.DurationMs)
+		if evDuration == 0 {
+			evDuration = parseWireDurationMs(p.DurationMs)
+		}
+		appliedTurnDuration := false
 		for i := len(m.messages) - 1; i >= 0; i-- {
 			if m.messages[i].Role != "assistant" {
 				continue
 			}
-			changed := m.messages[i].Streaming
+			wasStreaming := m.messages[i].Streaming
+			changed := wasStreaming
 			m.messages[i].Streaming = false
 			for j := range m.messages[i].Tools {
 				if m.messages[i].Tools[j].Status == "running" {
@@ -686,6 +695,18 @@ func (m *Model) handleHubEvent(ev supervisor.HubEvent) tea.Cmd {
 						m.messages[i].Tools[j].Duration = time.Since(m.messages[i].Tools[j].StartedAt)
 					}
 					changed = true
+				}
+			}
+			if wasStreaming && !appliedTurnDuration {
+				appliedTurnDuration = true
+				if evDuration > 0 {
+					m.messages[i].Duration = evDuration
+					changed = true
+				} else if m.messages[i].Duration == 0 && !turnStartedAt.IsZero() {
+					if d := time.Since(turnStartedAt); d > 0 && d <= maxTurnDurationMs*time.Millisecond {
+						m.messages[i].Duration = d
+						changed = true
+					}
 				}
 			}
 			if changed {

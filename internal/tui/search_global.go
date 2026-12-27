@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"fmt"
 	"slices"
 	"sort"
 	"strings"
@@ -399,11 +400,12 @@ func searchAcrossSessions(
 			}
 			if matchSource == "" && len(msg.Tools) > 0 {
 				for _, tl := range msg.Tools {
-					candidate := firstNonEmpty(tl.Title, tl.Detail)
-					if tl.Title != "" && len(findNormalizedMatchRanges(tl.Title, rawQuery)) > 0 {
-						matchSource = tl.Title
-						ranges = findNormalizedMatchRanges(tl.Title, rawQuery)
-						break
+					if tl.Title != "" {
+						if r := findNormalizedMatchRanges(tl.Title, rawQuery); len(r) > 0 {
+							matchSource = tl.Title
+							ranges = r
+							break
+						}
 					}
 					if tl.Detail != "" {
 						if r := findNormalizedMatchRanges(tl.Detail, rawQuery); len(r) > 0 {
@@ -412,7 +414,6 @@ func searchAcrossSessions(
 							break
 						}
 					}
-					_ = candidate
 				}
 			}
 			if matchSource == "" {
@@ -486,11 +487,30 @@ func (m *Model) cacheThreadMessages(threadID string, msgs []ChatMessage) {
 	if len(msgs) > maxCachedMessagesPerThrd {
 		start = len(msgs) - maxCachedMessagesPerThrd
 	}
+	const (
+		maxCachedMessageBytes    = 16 * 1024
+		maxCachedToolDetailBytes = 4 * 1024
+	)
+	clampUTF8 := func(s string, maxBytes int) string {
+		if len(s) <= maxBytes {
+			return s
+		}
+		cut := maxBytes
+		for cut > 0 && (s[cut]&0xC0) == 0x80 {
+			cut--
+		}
+		return s[:cut]
+	}
 	snap := make([]ChatMessage, len(msgs)-start)
 	for i, cm := range msgs[start:] {
 		cp := cm
+		cp.Text = clampUTF8(cm.Text, maxCachedMessageBytes)
 		if len(cm.Tools) > 0 {
-			cp.Tools = slices.Clone(cm.Tools)
+			toolsCopy := slices.Clone(cm.Tools)
+			for j := range toolsCopy {
+				toolsCopy[j].Detail = clampUTF8(toolsCopy[j].Detail, maxCachedToolDetailBytes)
+			}
+			cp.Tools = toolsCopy
 		}
 		if len(cm.Attachments) > 0 {
 			cp.Attachments = slices.Clone(cm.Attachments)
@@ -540,7 +560,7 @@ func (m *Model) jumpToThreadMessage(threadID, messageID string) tea.Cmd {
 	if m.threadID == tid {
 		if messageID != "" {
 			for i := range m.messages {
-				if m.messages[i].ID == messageID {
+				if m.messages[i].ID == messageID || fmt.Sprintf("msg-%d", i) == messageID {
 					m.jumpToPromptMessage(i)
 					return nil
 				}

@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -15,6 +16,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/warmdev/modex/internal/supervisor"
 )
 
 type failingWriter struct{}
@@ -501,6 +503,156 @@ func TestV125SlashAndPaletteEntriesRegistered(t *testing.T) {
 	for _, id := range []string{"global_search", "bookmarks", "insights"} {
 		if !palIDs[id] {
 			t.Errorf("builtInPaletteActions missing %q", id)
+		}
+	}
+}
+
+func TestHistoryDecodeTurnDurationIntoInsights(t *testing.T) {
+	rawJSON := `{
+		"messages": [
+			{"id":"u1","role":"user","turn_id":"t1","text":"First","duration_ms":4200},
+			{"id":"c1","role":"command","turn_id":"t1","command":"go test","status":"completed"},
+			{"id":"a1","role":"assistant","turn_id":"t1","text":"Done 1"},
+			{"id":"u2","role":"user","turn_id":"t2","text":"Second","duration_ms":12000},
+			{"id":"a2a","role":"assistant","turn_id":"t2","text":"Checking","duration_ms":12000},
+			{"id":"c2","role":"command","turn_id":"t2","command":"rg foo","status":"completed","duration_ms":12000},
+			{"id":"a2b","role":"assistant","turn_id":"t2","text":"Done 2","duration_ms":12000},
+			{"id":"u3","role":"user","turn_id":"t3","text":"Third"},
+			{"id":"p3","role":"plan","turn_id":"t3","text":"Plan 3","duration_ms":1500.5},
+			{"id":"u4","role":"user","turn_id":"t4","text":"Fourth invalid","duration_ms":-500},
+			{"id":"a4","role":"assistant","turn_id":"t4","text":"No leak"},
+			{"id":"u5","role":"user","turn_id":"t5","text":"Fifth active","status":"inProgress","elapsed_ms":9000},
+			{"id":"a5","role":"assistant","turn_id":"t5","text":"Working"},
+			{"id":"u6","role":"user","turn_id":"t6","text":"Sixth huge","duration_ms":99999999},
+			{"id":"a6","role":"assistant","turn_id":"t6","text":"Rejected"}
+		]
+	}`
+	var wire historyWirePayload
+	if err := json.Unmarshal([]byte(rawJSON), &wire); err != nil {
+		t.Fatalf("unmarshal history payload: %v", err)
+	}
+	decoded := decodeHistoryMessages(wire.Messages)
+
+	// Direct guard checks for non-JSON float values (NaN / Inf / zero).
+	for _, bad := range []float64{0, -1, math.NaN(), math.Inf(1), math.Inf(-1), maxTurnDurationMs + 1} {
+		if got := parseWireDurationMs(&bad); got != 0 {
+			t.Errorf("parseWireDurationMs(%v) = %v, want 0", bad, got)
+		}
+	}
+
+	gotByID := map[string]time.Duration{}
+	for _, msg := range decoded {
+		if msg.Role == "assistant" {
+			gotByID[msg.ID] = msg.Duration
+		}
+	}
+	if got := gotByID["a1"]; got != 4200*time.Millisecond {
+		t.Errorf("a1 duration = %v, want 4.2s", got)
+	}
+	if got := gotByID["a2a"]; got != 12*time.Second {
+		t.Errorf("a2a duration = %v, want 12s", got)
+	}
+	if got := gotByID["a2b"]; got != 0 {
+		t.Errorf("a2b duplicate turn duration = %v, want 0", got)
+	}
+	if got := gotByID["p3"]; got != 1500500*time.Microsecond {
+		t.Errorf("p3 fractional duration = %v, want 1500.5ms", got)
+	}
+	for _, id := range []string{"a4", "a5", "a6"} {
+		if got := gotByID[id]; got != 0 {
+			t.Errorf("%s duration = %v, want 0", id, got)
+		}
+	}
+
+	ins := computeSessionInsights(decoded, nil)
+	if len(ins.TurnDurations) != 3 {
+		t.Fatalf("expected 3 recorded turn durations, got %v", ins.TurnDurations)
+	}
+	if ins.MaxTurnDuration != 12*time.Second {
+		t.Fatalf("expected MaxTurnDuration 12s, got %v", ins.MaxTurnDuration)
+	}
+	if got := formatInsightDuration(ins.AvgTurnDuration); got != "5.9s" {
+		t.Fatalf("expected formatted AvgTurnDuration 5.9s, got %q (%v)", got, ins.AvgTurnDuration)
+	}
+
+	m := NewModel(context.Background(), Options{StateDir: t.TempDir()})
+	m.threadID = "t1"
+	m.messages = decoded
+	m.openInsightsOverlay()
+	view := ansi.Strip(m.View())
+	for _, want := range []string{"avg 5.9s", "max 12.0s"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("insights overlay missing %q:\n%s", want, view)
+		}
+	}
+}
+
+func TestLiveTurnCompletedDurationIntoInsights(t *testing.T) {
+	m := NewModel(context.Background(), Options{StateDir: t.TempDir()})
+	m.threadID = "t1"
+
+	// Turn 1: host-recorded turn.durationMs on turn/completed (opencode/antigravity/claude contract).
+	m.messages = append(m.messages, ChatMessage{ID: "u1", Role: "user", Text: "One"})
+	m.handleHubEvent(supervisor.HubEvent{Event: "turn/started", Params: json.RawMessage(`{"threadId":"t1","turn":{"id":"turn-1"}}`)})
+	m.handleHubEvent(supervisor.HubEvent{Event: "item/agentMessage/delta", Params: json.RawMessage(`{"threadId":"t1","itemId":"a1","delta":"First reply"}`)})
+	m.handleHubEvent(supervisor.HubEvent{Event: "turn/completed", Params: json.RawMessage(`{"threadId":"t1","turn":{"id":"turn-1","status":"completed","durationMs":4200}}`)})
+
+	// Turn 2: invalid turn.durationMs falls back to top-level snake_case duration_ms; turn 1 stays untouched.
+	m.messages = append(m.messages, ChatMessage{ID: "u2", Role: "user", Text: "Two"})
+	m.handleHubEvent(supervisor.HubEvent{Event: "turn/started", Params: json.RawMessage(`{"threadId":"t1","turn":{"id":"turn-2"}}`)})
+	m.handleHubEvent(supervisor.HubEvent{Event: "item/agentMessage/delta", Params: json.RawMessage(`{"threadId":"t1","itemId":"a2","delta":"Second reply"}`)})
+	m.handleHubEvent(supervisor.HubEvent{Event: "turn/completed", Params: json.RawMessage(`{"threadId":"t1","duration_ms":12000,"turn":{"id":"turn-2","status":"completed","durationMs":-10}}`)})
+
+	var a1Dur, a2Dur time.Duration
+	for _, msg := range m.messages {
+		if msg.ID == "a1" {
+			a1Dur = msg.Duration
+		}
+		if msg.ID == "a2" {
+			a2Dur = msg.Duration
+		}
+	}
+	if a1Dur != 4200*time.Millisecond {
+		t.Fatalf("a1 live duration = %v, want 4.2s", a1Dur)
+	}
+	if a2Dur != 12*time.Second {
+		t.Fatalf("a2 live duration = %v, want 12s", a2Dur)
+	}
+
+	ins := computeSessionInsights(m.messages, nil)
+	if len(ins.TurnDurations) != 2 || ins.AvgTurnDuration != 8100*time.Millisecond || ins.MaxTurnDuration != 12*time.Second {
+		t.Fatalf("unexpected live insights durations: list=%v avg=%v max=%v", ins.TurnDurations, ins.AvgTurnDuration, ins.MaxTurnDuration)
+	}
+	m.openInsightsOverlay()
+	view := ansi.Strip(m.View())
+	for _, want := range []string{"avg 8.1s", "max 12.0s"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("live insights overlay missing %q:\n%s", want, view)
+		}
+	}
+
+	// Turn 3: unreasonable host duration (>24h) is rejected; falls back to turnStartedAt elapsed.
+	m.messages = append(m.messages, ChatMessage{ID: "u3", Role: "user", Text: "Three"})
+	m.handleHubEvent(supervisor.HubEvent{Event: "turn/started", Params: json.RawMessage(`{"threadId":"t1","turn":{"id":"turn-3"},"elapsed_ms":2500}`)})
+	m.handleHubEvent(supervisor.HubEvent{Event: "item/agentMessage/delta", Params: json.RawMessage(`{"threadId":"t1","itemId":"a3","delta":"Third reply"}`)})
+	m.handleHubEvent(supervisor.HubEvent{Event: "turn/completed", Params: json.RawMessage(`{"threadId":"t1","duration_ms":999999999,"turn":{"id":"turn-3","status":"completed"}}`)})
+	var a3Dur time.Duration
+	for _, msg := range m.messages {
+		if msg.ID == "a3" {
+			a3Dur = msg.Duration
+		}
+	}
+	if a3Dur < 2500*time.Millisecond || a3Dur > time.Minute {
+		t.Fatalf("a3 fallback duration = %v, want [2.5s, 1m]", a3Dur)
+	}
+
+	// Turn 4: unreasonable host duration with no turnStartedAt leaves Duration unset (0).
+	m.messages = append(m.messages, ChatMessage{ID: "u4", Role: "user", Text: "Four"})
+	m.handleHubEvent(supervisor.HubEvent{Event: "item/agentMessage/delta", Params: json.RawMessage(`{"threadId":"t1","itemId":"a4","delta":"Fourth reply"}`)})
+	m.handleHubEvent(supervisor.HubEvent{Event: "turn/completed", Params: json.RawMessage(`{"threadId":"t1","turn":{"id":"turn-4","status":"completed","durationMs":999999999}}`)})
+	for _, msg := range m.messages {
+		if msg.ID == "a4" && msg.Duration != 0 {
+			t.Fatalf("a4 unreasonable duration without start = %v, want 0", msg.Duration)
 		}
 	}
 }

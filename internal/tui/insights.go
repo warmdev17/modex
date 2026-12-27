@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -265,6 +266,7 @@ func computeSessionInsights(messages []ChatMessage, usage *SessionUsage) Session
 			var turnDur time.Duration
 			if msg.Duration > 0 {
 				turnDur = msg.Duration
+				lastUserAt = time.Time{}
 			} else {
 				var toolSum time.Duration
 				for _, tl := range msg.Tools {
@@ -386,6 +388,10 @@ func (m *Model) copyInsightsSummary() {
 	}
 	if dir == "" {
 		m.setErrorToast("Clipboard unavailable and no state dir configured for insights fallback")
+		return
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		m.setErrorToast("Could not prepare insights dir: " + hubclient.SanitizeTerminalText(err.Error()))
 		return
 	}
 	dest := filepath.Join(dir, "session-insights.md")

@@ -2,6 +2,7 @@ package tui
 
 import (
 	"encoding/json"
+	"math"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -31,10 +32,11 @@ type historyWireMsg struct {
 	Command     string  `json:"command"`
 	Query       string  `json:"query"`
 	Status      string  `json:"status"`
-	TurnID      string  `json:"turn_id"`
-	TurnStatus  string  `json:"turn_status"`
-	ElapsedMs   *int64  `json:"elapsed_ms"`
-	StartedAtMs *int64  `json:"started_at_ms"`
+	TurnID      string   `json:"turn_id"`
+	TurnStatus  string   `json:"turn_status"`
+	DurationMs  *float64 `json:"duration_ms"`
+	ElapsedMs   *int64   `json:"elapsed_ms"`
+	StartedAtMs *int64   `json:"started_at_ms"`
 	ExitCode    *int    `json:"exit_code"`
 	Changes     []struct {
 		Path string `json:"path"`
@@ -114,9 +116,45 @@ func resolveActiveTurnStartedAt(hist historyWirePayload, now time.Time) time.Tim
 	return fallback
 }
 
+const maxTurnDurationMs = 24 * 60 * 60 * 1000 // 24h cap matches internal/antigravity/subagents.go
+
+func parseWireDurationMs(raw *float64) time.Duration {
+	if raw == nil {
+		return 0
+	}
+	ms := *raw
+	if math.IsNaN(ms) || math.IsInf(ms, 0) || ms <= 0 || ms > maxTurnDurationMs {
+		return 0
+	}
+	return time.Duration(math.Round(ms * float64(time.Millisecond)))
+}
+
 func decodeHistoryMessages(items []historyWireMsg) []ChatMessage {
 	out := make([]ChatMessage, 0, len(items))
 	now := time.Now()
+	var lastUserDuration time.Duration
+	var lastUserTurnID string
+	assignedTurnDuration := make(map[string]bool)
+	recordTurnDuration := func(turnID string) {
+		if turnID != "" {
+			assignedTurnDuration[turnID] = true
+		}
+	}
+	consumeTurnDuration := func(turnID string, direct time.Duration) time.Duration {
+		var dur time.Duration
+		if turnID == "" || !assignedTurnDuration[turnID] {
+			if direct > 0 {
+				dur = direct
+				recordTurnDuration(turnID)
+			} else if lastUserDuration > 0 && (lastUserTurnID == "" || !assignedTurnDuration[lastUserTurnID]) {
+				dur = lastUserDuration
+				recordTurnDuration(lastUserTurnID)
+			}
+		}
+		lastUserDuration = 0
+		lastUserTurnID = ""
+		return dur
+	}
 	appendTool := func(te ToolEvent) {
 		if n := len(out); n > 0 && out[n-1].Role == "assistant" && strings.TrimSpace(out[n-1].Text) == "" && len(out[n-1].Attachments) == 0 {
 			if te.ID != "" {
@@ -146,6 +184,7 @@ func decodeHistoryMessages(items []historyWireMsg) []ChatMessage {
 		out = append(out, ChatMessage{
 			Role:      "assistant",
 			Tools:     []ToolEvent{te},
+			Duration:  consumeTurnDuration("", 0),
 			CreatedAt: now,
 		})
 	}
@@ -218,10 +257,18 @@ func decodeHistoryMessages(items []historyWireMsg) []ChatMessage {
 			}
 			atts := parseHistoryAttachments(m.Attachments)
 			cleanBody := hubclient.SanitizeTerminalText(bodyText)
+			turnID := strings.TrimSpace(m.TurnID)
+			dur := parseWireDurationMs(m.DurationMs)
 			if n := len(out); n > 0 && out[n-1].Role == "assistant" && strings.TrimSpace(out[n-1].Text) == "" && len(out[n-1].Attachments) == 0 {
 				out[n-1].ID = m.ID
 				out[n-1].Text = cleanBody
 				out[n-1].Attachments = atts
+				if out[n-1].Duration == 0 {
+					out[n-1].Duration = consumeTurnDuration(turnID, dur)
+				} else {
+					lastUserDuration = 0
+					lastUserTurnID = ""
+				}
 				out[n-1].Rev++
 				continue
 			}
@@ -230,11 +277,16 @@ func decodeHistoryMessages(items []historyWireMsg) []ChatMessage {
 				Role:        "assistant",
 				Text:        cleanBody,
 				Attachments: atts,
+				Duration:    consumeTurnDuration(turnID, dur),
 				CreatedAt:   now,
 			})
 		case "user", "error", "system":
 			if strings.TrimSpace(bodyText) == "" && len(m.Attachments) == 0 {
 				continue
+			}
+			if role == "user" {
+				lastUserDuration = parseWireDurationMs(m.DurationMs)
+				lastUserTurnID = strings.TrimSpace(m.TurnID)
 			}
 			out = append(out, ChatMessage{
 				ID:          m.ID,
