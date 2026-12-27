@@ -387,16 +387,34 @@ internal fun computeChromeEdgeFadeStops(
     )
 }
 
+internal data class ChromeEdgeFadePeekAlphas(
+    val innerPeekAlpha: Float,
+    val outerEdgeAlpha: Float,
+)
+
+internal fun chromeEdgeFadePeekAlphas(
+    palette: ModexPalette,
+    enhancedEffects: Boolean = true,
+): ChromeEdgeFadePeekAlphas = when {
+    !enhancedEffects && palette.isDark -> ChromeEdgeFadePeekAlphas(innerPeekAlpha = 0.16f, outerEdgeAlpha = 0.03f)
+    !enhancedEffects -> ChromeEdgeFadePeekAlphas(innerPeekAlpha = 0.20f, outerEdgeAlpha = 0.04f)
+    palette.isDark -> ChromeEdgeFadePeekAlphas(innerPeekAlpha = 0.24f, outerEdgeAlpha = 0.05f)
+    else -> ChromeEdgeFadePeekAlphas(innerPeekAlpha = 0.30f, outerEdgeAlpha = 0.07f)
+}
+
 @Composable
 internal fun Modifier.modexChromeEdgeFade(
     topClearance: Dp = 0.dp,
     bottomClearance: Dp = 0.dp,
-    topFadeSpan: Dp = 10.dp,
-    bottomFadeLead: Dp = 10.dp,
+    topFadeSpan: Dp = 16.dp,
+    bottomFadeLead: Dp = 16.dp,
     bottomFadeInset: Dp = 0.dp,
 ): Modifier {
     if (LocalModexUiStyle.current != ModexUiStyle.GLASSY) return this
     if (topClearance <= 0.dp && bottomClearance <= 0.dp) return this
+    val palette = LocalModexPalette.current
+    val enhancedEffects = LocalModexEnhancedEffects.current
+    val peek = chromeEdgeFadePeekAlphas(palette = palette, enhancedEffects = enhancedEffects)
     return this
         .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
         .drawWithContent {
@@ -415,16 +433,16 @@ internal fun Modifier.modexChromeEdgeFade(
             )
             val stops = ArrayList<Pair<Float, Color>>(6)
             if (topClearPx > 0f) {
-                stops.add(0f to Color.Transparent)
-                stops.add(s.topZeroFrac to Color.Transparent)
+                stops.add(0f to Color.Black.copy(alpha = peek.outerEdgeAlpha))
+                stops.add(s.topZeroFrac to Color.Black.copy(alpha = peek.innerPeekAlpha))
                 stops.add(s.topFullFrac to Color.Black)
             } else {
                 stops.add(0f to Color.Black)
             }
             if (bottomClearPx > 0f) {
                 stops.add(s.botFullFrac to Color.Black)
-                stops.add(s.botZeroFrac to Color.Transparent)
-                stops.add(1f to Color.Transparent)
+                stops.add(s.botZeroFrac to Color.Black.copy(alpha = peek.innerPeekAlpha))
+                stops.add(1f to Color.Black.copy(alpha = peek.outerEdgeAlpha))
             } else {
                 stops.add(1f to Color.Black)
             }

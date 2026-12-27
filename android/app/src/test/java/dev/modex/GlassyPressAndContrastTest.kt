@@ -1149,6 +1149,55 @@ class GlassyPressAndContrastTest {
     }
 
     @Test
+    fun chromeEdgeFadePeekAlphasProvideSubtleTranslucentScrollThrough() {
+        val dark = CatppuccinMochaPalette
+        val light = MODEX_THEMES.first { !it.palette.isDark }.palette
+        for (p in listOf(dark, light)) {
+            for (enhanced in listOf(true, false)) {
+                val peek = chromeEdgeFadePeekAlphas(p, enhancedEffects = enhanced)
+                assertTrue("outerEdgeAlpha must be > 0 and < innerPeekAlpha", peek.outerEdgeAlpha > 0f && peek.outerEdgeAlpha < peek.innerPeekAlpha)
+                assertTrue("innerPeekAlpha=${peek.innerPeekAlpha} outside 0.12..0.35", peek.innerPeekAlpha in 0.12f..0.35f)
+
+                val edgeBarAlpha = modexGlassEdgeBarPeakColor(p, ModexUiStyle.GLASSY, enhancedEffects = enhanced).alpha
+                val effectiveEdge = peek.innerPeekAlpha * (1f - edgeBarAlpha)
+                assertTrue(
+                    "dark=${p.isDark} enh=$enhanced effective edgeBar peek=$effectiveEdge outside 0.05..0.20",
+                    effectiveEdge in 0.05f..0.20f,
+                )
+                if (enhanced) {
+                    assertTrue(
+                        "dark=${p.isDark} enh=true effective edgeBar peek=$effectiveEdge outside 0.10..0.18",
+                        effectiveEdge in 0.10f..0.18f,
+                    )
+                }
+
+                for (isPlan in listOf(false, true)) {
+                    for (expanded in listOf(false, true)) {
+                        val composerAlpha = modexGlassComposerColor(
+                            palette = p,
+                            uiStyle = ModexUiStyle.GLASSY,
+                            isPlanMode = isPlan,
+                            expanded = expanded,
+                            enhancedEffects = enhanced,
+                        ).alpha
+                        val effectiveComposer = peek.innerPeekAlpha * (1f - composerAlpha)
+                        assertTrue(
+                            "dark=${p.isDark} enh=$enhanced plan=$isPlan exp=$expanded effective composer peek=$effectiveComposer outside 0.05..0.20",
+                            effectiveComposer in 0.05f..0.20f,
+                        )
+                        if (enhanced) {
+                            assertTrue(
+                                "dark=${p.isDark} enh=true plan=$isPlan exp=$expanded effective composer peek=$effectiveComposer outside 0.10..0.18",
+                                effectiveComposer in 0.10f..0.18f,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
     fun floatingOverlaysUseOpaqueOverlayFillAndGlassyTopBarsSkipDivider() {
         val srcCandidates = listOf(
             java.io.File("src/main/java/dev/modex"),
