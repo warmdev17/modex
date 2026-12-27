@@ -7,6 +7,7 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -243,11 +244,18 @@ func writeTranscriptAtomic(path string, lines []string) error {
 		_ = os.Remove(tmp)
 		return err
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return err
+	for attempt := range 40 {
+		err = os.Rename(tmp, path)
+		if err == nil {
+			return nil
+		}
+		if runtime.GOOS != "windows" || attempt == 39 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
-	return nil
+	_ = os.Remove(tmp)
+	return err
 }
 
 func stressChildLines(parentNative, prompt string) []string {
@@ -482,7 +490,12 @@ func TestSubagentConcurrentSpawnFlushReconcileNoCrossWire(t *testing.T) {
 					r.mu.Unlock()
 					done.Store(true)
 					wg.Wait()
-					t.Fatalf("timed out waiting for subagent bindings; subagents=%s", snap)
+					close(errCh)
+					var errs []string
+					for err := range errCh {
+						errs = append(errs, err.Error())
+					}
+					t.Fatalf("timed out waiting for subagent bindings; subagents=%s errs=%v", snap, errs)
 				}
 				time.Sleep(10 * time.Millisecond)
 			}
