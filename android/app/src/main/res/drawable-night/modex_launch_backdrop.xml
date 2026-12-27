@@ -12,8 +12,8 @@
                 android:centerX="0.90"
                 android:centerY="0.06"
                 android:gradientRadius="65%p"
-                android:startColor="#4889B4FA"
-                android:centerColor="#1E89B4FA"
+                android:startColor="#6289B4FA"
+                android:centerColor="#2889B4FA"
                 android:endColor="#0089B4FA" />
         </shape>
     </item>
@@ -24,8 +24,8 @@
                 android:centerX="0.12"
                 android:centerY="0.96"
                 android:gradientRadius="72%p"
-                android:startColor="#42CBA6F7"
-                android:centerColor="#1ACBA6F7"
+                android:startColor="#56CBA6F7"
+                android:centerColor="#24CBA6F7"
                 android:endColor="#00CBA6F7" />
         </shape>
     </item>
@@ -36,8 +36,8 @@
                 android:centerX="0.92"
                 android:centerY="0.90"
                 android:gradientRadius="52%p"
-                android:startColor="#2C89DCEB"
-                android:centerColor="#1089DCEB"
+                android:startColor="#3E89DCEB"
+                android:centerColor="#1889DCEB"
                 android:endColor="#0089DCEB" />
         </shape>
     </item>

@@ -305,8 +305,8 @@ internal fun SessionConfigDrawer(
                         .then(
                             if (liquidGlassActive) {
                                 Modifier
-                                    .modexAmbientGlassBackdrop()
                                     .liquidGlassBackdropSource(drawerBackdrop)
+                                    .modexAmbientGlassBackdrop()
                             } else {
                                 Modifier
                             },

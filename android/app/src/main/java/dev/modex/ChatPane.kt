@@ -533,12 +533,12 @@ internal fun ChatPane(
                 .then(
                     if (liquidGlassActive) {
                         Modifier
+                            .liquidGlassBackdropSource(backdrop)
                             .modexAmbientGlassBackdrop(
                                 sessionKey = backdropSessionKey,
                                 isPlanMode = backdropIsPlanMode,
                                 isWorking = backdropIsWorking,
                             )
-                            .liquidGlassBackdropSource(backdrop)
                     } else {
                         Modifier
                     },

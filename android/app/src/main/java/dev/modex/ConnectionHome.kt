@@ -536,6 +536,7 @@ internal fun ConnectionHome(
                     applyNavigationBarPadding = true,
                     applyHorizontalCutoutPadding = true,
                     showDivider = !glassy,
+                    subtle = true,
                 ) {
                     NavigationBar(
                         containerColor = Color.Transparent,

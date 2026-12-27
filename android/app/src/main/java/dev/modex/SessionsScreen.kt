@@ -211,8 +211,8 @@ internal fun SessionsScreen(
                     .then(
                         if (liquidGlassActive) {
                             Modifier
-                                .modexAmbientGlassBackdrop()
                                 .liquidGlassBackdropSource(sessionsBackdrop)
+                                .modexAmbientGlassBackdrop()
                         } else {
                             Modifier
                         },

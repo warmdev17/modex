@@ -1163,8 +1163,8 @@ internal fun ModexLiquidGlassScaffold(
             Box(
                 Modifier
                     .fillMaxSize()
-                    .then(if (applyAmbientBackdrop) Modifier.modexAmbientGlassBackdrop() else Modifier)
-                    .then(if (liveBlur) Modifier.liquidGlassBackdropSource(backdrop) else Modifier),
+                    .then(if (liveBlur) Modifier.liquidGlassBackdropSource(backdrop) else Modifier)
+                    .then(if (applyAmbientBackdrop) Modifier.modexAmbientGlassBackdrop() else Modifier),
             ) {
                 Box(
                     Modifier

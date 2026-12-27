@@ -9,6 +9,11 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -17,14 +22,21 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import java.util.Locale
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 internal fun isSystemDarkConfiguration(configuration: Configuration): Boolean =
     (configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
@@ -58,9 +70,12 @@ class MainActivity : ComponentActivity() {
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
             runCatching {
                 splashScreen.setOnExitAnimationListener { splashView ->
+                    ContextCompat.getDrawable(this, R.drawable.modex_launch_backdrop)?.let { bg ->
+                        splashView.background = bg
+                    }
                     splashView.animate()
                         .alpha(0f)
-                        .setDuration(180L)
+                        .setDuration(90L)
                         .withEndAction { runCatching { splashView.remove() } }
                         .start()
                 }
@@ -86,6 +101,7 @@ class MainActivity : ComponentActivity() {
             val activeEnhancedEffects = app.appPrefs.enhancedEffects
             val activeBackdropIntensity = backdropIntensityToEnum(app.appPrefs.backdropIntensity)
             var replayOnboarding by rememberSaveable { mutableStateOf(false) }
+            var showLaunchAurora by rememberSaveable { mutableStateOf(savedInstanceState == null) }
             SideEffect {
                 applyThemeEdgeToEdge(activePalette, activeUiStyle)
             }
@@ -128,6 +144,12 @@ class MainActivity : ComponentActivity() {
                             } else {
                                 ConnectionHome(onReplayOnboarding = { replayOnboarding = true })
                             }
+                        }
+                        if (showLaunchAurora && glassy) {
+                            ModexLaunchAuroraOverlay(
+                                palette = activePalette,
+                                onFinished = { showLaunchAurora = false },
+                            )
                         }
                     }
                 }
@@ -196,6 +218,64 @@ internal fun shouldReturnHomeAfterDisconnect(
     manualDisconnect: Boolean,
     connectFailure: String,
 ): Boolean = wasConnected && !connected && !connecting && manualDisconnect && connectFailure.isBlank()
+
+@Composable
+private fun ModexLaunchAuroraOverlay(
+    palette: ModexPalette,
+    onFinished: () -> Unit,
+) {
+    val overlayAlpha = remember { Animatable(1f) }
+    val logoScale = remember { Animatable(0.94f) }
+    LaunchedEffect(Unit) {
+        delay(160L)
+        val fadeJob = launch {
+            overlayAlpha.animateTo(
+                targetValue = 0f,
+                animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
+            )
+        }
+        val scaleJob = launch {
+            logoScale.animateTo(
+                targetValue = 1.04f,
+                animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
+            )
+        }
+        fadeJob.join()
+        scaleJob.join()
+        onFinished()
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .graphicsLayer { alpha = overlayAlpha.value }
+            .modexAmbientGlassBackdrop(),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(164.dp)
+                .graphicsLayer {
+                    scaleX = logoScale.value
+                    scaleY = logoScale.value
+                }
+                .background(
+                    brush = Brush.radialGradient(
+                        0.0f to palette.accent.copy(alpha = if (palette.isDark) 0.28f else 0.20f),
+                        0.55f to palette.accent.copy(alpha = if (palette.isDark) 0.08f else 0.06f),
+                        1.0f to Color.Transparent,
+                    ),
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Image(
+                painter = painterResource(R.drawable.ic_launcher_foreground),
+                contentDescription = null,
+                colorFilter = ColorFilter.tint(palette.accent),
+                modifier = Modifier.size(108.dp),
+            )
+        }
+    }
+}
 
 @Composable
 internal fun HostWorkspace(

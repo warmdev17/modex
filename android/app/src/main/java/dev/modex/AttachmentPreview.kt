@@ -11,6 +11,8 @@ import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -125,6 +127,28 @@ internal fun formatViewerFileSize(bytes: Long): String = when {
     bytes < 1024L -> "$bytes B"
     bytes < 1024L * 1024L -> "${(bytes / 1024.0).toInt().coerceAtLeast(1)} kB"
     else -> String.format(java.util.Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
+}
+
+internal fun resolveImageViewerEdgeFade(isImagePreview: Boolean): Boolean = !isImagePreview
+
+internal fun resolveImageViewerInsetsDp(
+    chromeVisible: Boolean,
+    scaffoldTopDp: Float,
+    scaffoldBottomDp: Float,
+    safeTopDp: Float,
+    safeBottomDp: Float,
+): Triple<Float, Float, Float> = if (chromeVisible) {
+    Triple(
+        maxOf(scaffoldTopDp, safeTopDp + 56f) + 8f,
+        maxOf(scaffoldBottomDp, safeBottomDp + 64f) + 8f,
+        12f,
+    )
+} else {
+    Triple(
+        safeTopDp + 8f,
+        safeBottomDp + 8f,
+        8f,
+    )
 }
 
 internal data class PendingAttachmentExport(
@@ -432,6 +456,10 @@ internal fun AttachmentViewer(
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         SyncDialogSystemBars(palette, clearDimBehind = true)
         val glassy = LocalModexUiStyle.current == ModexUiStyle.GLASSY
+        val isImagePreview = isGallery || image != null
+        var chromeVisible by remember { mutableStateOf(true) }
+        val showChrome = !isImagePreview || chromeVisible
+        val safeDrawingPadding = WindowInsets.safeDrawing.asPaddingValues()
         Surface(
             Modifier.fillMaxSize(),
             color = if (glassy) Color.Transparent else palette.base,
@@ -440,8 +468,14 @@ internal fun AttachmentViewer(
             ModexLiquidGlassScaffold(
                 defaultTopClearance = 88.dp,
                 defaultBottomClearance = 76.dp,
+                applyEdgeFade = resolveImageViewerEdgeFade(isImagePreview),
                 topBar = {
-                    ModexGlassTopBar(applyStatusBarPadding = true, applyHorizontalCutoutPadding = true, showDivider = !glassy) {
+                    AnimatedVisibility(
+                        visible = showChrome,
+                        enter = fadeIn(tween(180)) + slideInVertically(tween(200)) { -it },
+                        exit = fadeOut(tween(150)) + slideOutVertically(tween(180)) { -it },
+                    ) {
+                        ModexGlassTopBar(applyStatusBarPadding = true, applyHorizontalCutoutPadding = true, showDivider = !glassy) {
                         Row(
                             Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 6.dp, vertical = 2.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -522,13 +556,20 @@ internal fun AttachmentViewer(
                             }
                         }
                     }
+                    }
                 },
                 bottomBar = {
-                    ModexGlassBottomBar(
-                        applyNavigationBarPadding = true,
-                        applyHorizontalCutoutPadding = true,
-                        showDivider = !glassy,
+                    AnimatedVisibility(
+                        visible = showChrome,
+                        enter = fadeIn(tween(180)) + slideInVertically(tween(200)) { it },
+                        exit = fadeOut(tween(150)) + slideOutVertically(tween(180)) { it },
                     ) {
+                        ModexGlassBottomBar(
+                            applyNavigationBarPadding = true,
+                            applyHorizontalCutoutPadding = true,
+                            showDivider = !glassy,
+                            subtle = true,
+                        ) {
                         val buttonPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
                         val saveAction = {
                             val source = local
@@ -649,8 +690,19 @@ internal fun AttachmentViewer(
                             }
                         }
                     }
+                    }
                 },
             ) { scaffoldPadding ->
+                val targetImageInsets = resolveImageViewerInsetsDp(
+                    chromeVisible = showChrome,
+                    scaffoldTopDp = scaffoldPadding.calculateTopPadding().value,
+                    scaffoldBottomDp = scaffoldPadding.calculateBottomPadding().value,
+                    safeTopDp = safeDrawingPadding.calculateTopPadding().value,
+                    safeBottomDp = safeDrawingPadding.calculateBottomPadding().value,
+                )
+                val imageTopPad by animateDpAsState(targetImageInsets.first.dp, tween(200), label = "imageTopPad")
+                val imageBottomPad by animateDpAsState(targetImageInsets.second.dp, tween(200), label = "imageBottomPad")
+                val imageHorizontalPad by animateDpAsState(targetImageInsets.third.dp, tween(200), label = "imageHorizontalPad")
                 Box(Modifier.fillMaxSize().modexSymmetricCutoutHorizontalPadding(), contentAlignment = Alignment.Center) {
                     if (isGallery) {
                         HorizontalPager(
@@ -687,6 +739,7 @@ internal fun AttachmentViewer(
                                     }
                                     .pointerInput(pageFile.path) {
                                         detectTapGestures(
+                                            onTap = { chromeVisible = !chromeVisible },
                                             onDoubleTap = {
                                                 if (scale > 1f) {
                                                     scale = 1f
@@ -714,27 +767,39 @@ internal fun AttachmentViewer(
                                 contentAlignment = Alignment.Center,
                             ) {
                                 if (pageImage != null) {
-                                    Image(
-                                        pageImage!!,
-                                        pageFile.name,
-                                        Modifier.fillMaxSize().graphicsLayer {
-                                            scaleX = scale
-                                            scaleY = scale
-                                            translationX = offset.x
-                                            translationY = offset.y
-                                        },
-                                        contentScale = ContentScale.Fit,
-                                    )
+                                    Box(
+                                        Modifier.fillMaxSize().padding(
+                                            start = imageHorizontalPad,
+                                            end = imageHorizontalPad,
+                                            top = imageTopPad,
+                                            bottom = imageBottomPad,
+                                        ),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Image(
+                                            pageImage!!,
+                                            pageFile.name,
+                                            Modifier.fillMaxSize().graphicsLayer {
+                                                scaleX = scale
+                                                scaleY = scale
+                                                translationX = offset.x
+                                                translationY = offset.y
+                                            },
+                                            contentScale = ContentScale.Fit,
+                                        )
+                                    }
                                 } else if (pageIdx == pagerState.currentPage && loadError.isNotEmpty() && local == null) {
-                                    Column(Modifier.padding(24.dp)) {
+                                    Column(Modifier.padding(scaffoldPadding).padding(24.dp)) {
                                         Text(loadError, color = palette.subtext)
                                         TextButton(onClick = { revision++ }) { Text(tr("Retry", "Thử lại")) }
                                     }
                                 } else {
-                                    AttachmentPreviewSkeleton(
-                                        isImage = pageFile.kind == "image" || pageFile.name.endsWith(".pdf", ignoreCase = true),
-                                        contentDesc = tr("Loading ${pageFile.name}", "Đang tải ${pageFile.name}"),
-                                    )
+                                    Box(Modifier.padding(scaffoldPadding)) {
+                                        AttachmentPreviewSkeleton(
+                                            isImage = pageFile.kind == "image" || pageFile.name.endsWith(".pdf", ignoreCase = true),
+                                            contentDesc = tr("Loading ${pageFile.name}", "Đang tải ${pageFile.name}"),
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -768,6 +833,7 @@ internal fun AttachmentViewer(
                                     }
                                     .pointerInput(activeFile.path) {
                                         detectTapGestures(
+                                            onTap = { chromeVisible = !chromeVisible },
                                             onDoubleTap = {
                                                 if (scale > 1f) {
                                                     scale = 1f
@@ -786,8 +852,29 @@ internal fun AttachmentViewer(
                                             offset = clampOffset(offset + pan, nextScale)
                                         }
                                     },
+                                contentAlignment = Alignment.Center,
                             ) {
-                                Image(image!!, activeFile.name, Modifier.fillMaxSize().graphicsLayer { scaleX = scale; scaleY = scale; translationX = offset.x; translationY = offset.y }, contentScale = ContentScale.Fit)
+                                Box(
+                                    Modifier.fillMaxSize().padding(
+                                        start = imageHorizontalPad,
+                                        end = imageHorizontalPad,
+                                        top = imageTopPad,
+                                        bottom = imageBottomPad,
+                                    ),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Image(
+                                        image!!,
+                                        activeFile.name,
+                                        Modifier.fillMaxSize().graphicsLayer {
+                                            scaleX = scale
+                                            scaleY = scale
+                                            translationX = offset.x
+                                            translationY = offset.y
+                                        },
+                                        contentScale = ContentScale.Fit,
+                                    )
+                                }
                             }
                         }
                         text != null -> {

@@ -1626,4 +1626,43 @@ class GlassyPressAndContrastTest {
         assertTrue(skeletonText.contains("deriveAccentHarmony"))
         assertTrue(skeletonText.contains("ModexUiStyle.GLASSY"))
     }
+
+    @Test
+    fun imageViewerDisablesEdgeFadeAndProtectsAllFourCorners() {
+        assertFalse(resolveImageViewerEdgeFade(isImagePreview = true))
+        assertTrue(resolveImageViewerEdgeFade(isImagePreview = false))
+
+        val visible = resolveImageViewerInsetsDp(
+            chromeVisible = true,
+            scaffoldTopDp = 88f,
+            scaffoldBottomDp = 96f,
+            safeTopDp = 32f,
+            safeBottomDp = 24f,
+        )
+        assertEquals(96f, visible.first, 0.01f)
+        assertEquals(104f, visible.second, 0.01f)
+        assertEquals(12f, visible.third, 0.01f)
+
+        val visibleFallback = resolveImageViewerInsetsDp(
+            chromeVisible = true,
+            scaffoldTopDp = 0f,
+            scaffoldBottomDp = 0f,
+            safeTopDp = 32f,
+            safeBottomDp = 24f,
+        )
+        assertEquals(96f, visibleFallback.first, 0.01f)
+        assertEquals(96f, visibleFallback.second, 0.01f)
+        assertEquals(12f, visibleFallback.third, 0.01f)
+
+        val immersive = resolveImageViewerInsetsDp(
+            chromeVisible = false,
+            scaffoldTopDp = 88f,
+            scaffoldBottomDp = 96f,
+            safeTopDp = 32f,
+            safeBottomDp = 24f,
+        )
+        assertEquals(40f, immersive.first, 0.01f)
+        assertEquals(32f, immersive.second, 0.01f)
+        assertEquals(8f, immersive.third, 0.01f)
+    }
 }
