@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -654,5 +655,96 @@ func TestLiveTurnCompletedDurationIntoInsights(t *testing.T) {
 		if msg.ID == "a4" && msg.Duration != 0 {
 			t.Fatalf("a4 unreasonable duration without start = %v, want 0", msg.Duration)
 		}
+	}
+}
+
+func TestCrossThreadJumpScrollsAfterOpenAndClearsOnError(t *testing.T) {
+	m := NewModel(context.Background(), Options{StateDir: t.TempDir()})
+	m.width = 100
+	m.height = 24
+	m.connected = true
+	m.hub = newFakeHubTransport("inst-jump")
+	m.threadID = "t-cur"
+	m.sessions = []SessionItem{
+		{ID: "t-cur", Agent: "codex", Title: "Current"},
+		{ID: "t-other", Agent: "codex", Title: "Other"},
+	}
+
+	_ = m.jumpToThreadMessage("t-other", "m-target")
+	if m.pendingJumpThreadID != "t-other" || m.pendingJumpMsgID != "m-target" {
+		t.Fatalf("pending jump not recorded: thread=%q msg=%q", m.pendingJumpThreadID, m.pendingJumpMsgID)
+	}
+
+	// Build a long transcript where m-target sits near the top so jumping increases scrollOffset > 0.
+	msgs := make([]ChatMessage, 0, 30)
+	for i := 0; i < 30; i++ {
+		id := fmt.Sprintf("m-%d", i)
+		text := fmt.Sprintf("Message line %d with several words so transcript exceeds viewport height comfortably.", i)
+		if i == 2 {
+			id = "m-target"
+			text = "Target search hit needle across threads"
+		}
+		role := "assistant"
+		if i%2 == 0 {
+			role = "user"
+		}
+		msgs = append(msgs, ChatMessage{ID: id, Role: role, Text: text})
+	}
+	m.applyOpenedThread(threadOpenedMsg{
+		gen:      m.openGen,
+		threadID: "t-other",
+		agent:    "codex",
+		messages: msgs,
+	})
+	if m.pendingJumpMsgID != "" || m.pendingJumpThreadID != "" {
+		t.Fatalf("pending jump not cleared after applyOpenedThread: thread=%q msg=%q", m.pendingJumpThreadID, m.pendingJumpMsgID)
+	}
+	if m.scrollOffset == 0 {
+		t.Fatalf("expected scrollOffset > 0 after cross-thread jump to early message, got 0")
+	}
+
+	// Manual beginThreadLoading clears any stale pending jump.
+	_ = m.jumpToThreadMessage("t-cur", "m-stale")
+	m.beginThreadLoading("codex", "t-other", "Other")
+	if m.pendingJumpMsgID != "" || m.pendingJumpThreadID != "" {
+		t.Fatalf("beginThreadLoading did not clear pending jump: thread=%q msg=%q", m.pendingJumpThreadID, m.pendingJumpMsgID)
+	}
+}
+
+func TestBookmarkOverlayOptionsUsesCacheAndCapsRead(t *testing.T) {
+	dir := t.TempDir()
+	m := NewModel(context.Background(), Options{StateDir: dir})
+	m.threadID = "t1"
+	m.messages = []ChatMessage{{ID: "m1", Role: "assistant", Text: "Cached bookmark reply"}}
+	if err := m.addBookmarkEntry(BookmarkEntry{ThreadID: "t1", MessageID: "m1", Role: "assistant", Snippet: "Cached bookmark reply", ThreadTitle: "One"}); err != nil {
+		t.Fatalf("addBookmarkEntry: %v", err)
+	}
+	m.openBookmarksOverlay()
+	opts := m.bookmarkOverlayOptions()
+	if len(opts) != 1 || opts[0].Disabled {
+		t.Fatalf("unexpected initial bookmark options: %+v", opts)
+	}
+
+	// Overwrite disk file with corrupt data; cached overlay render must keep returning the in-memory list with zero disk read.
+	path := m.bookmarksFilePath()
+	if err := os.WriteFile(path, []byte("{corrupt"), 0o600); err != nil {
+		t.Fatalf("corrupt write: %v", err)
+	}
+	cached := m.bookmarkOverlayOptions()
+	if len(cached) != 1 || cached[0].ID != opts[0].ID {
+		t.Fatalf("expected bookmarkOverlayOptions to use in-memory cache, got %+v", cached)
+	}
+
+	// Oversized bookmarks.json (> 2 MiB) is rejected safely by readBookmarkStore.
+	big := make([]byte, maxBookmarkFileBytes+10)
+	for i := range big {
+		big[i] = ' '
+	}
+	if err := os.WriteFile(path, big, 0o600); err != nil {
+		t.Fatalf("oversized write: %v", err)
+	}
+	store := readBookmarkStore(path)
+	if len(store.Hosts) != 0 {
+		t.Fatalf("expected oversized bookmarks file to yield empty store, got %d hosts", len(store.Hosts))
 	}
 }

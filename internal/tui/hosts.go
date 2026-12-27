@@ -353,6 +353,8 @@ func (m *Model) switchHostInternal(targetID string, forceReconnect bool) tea.Cmd
 	m.globalSearchHits = nil
 	m.globalSearchQuery = ""
 	m.globalSearchSelected = 0
+	m.pendingJumpThreadID = ""
+	m.pendingJumpMsgID = ""
 	m.txCache.reset()
 	m.agents = nil
 	m.agentsFromCache = false

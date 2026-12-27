@@ -524,6 +524,8 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.clearThreadLoading()
 		if msg.err != nil {
+			m.pendingJumpThreadID = ""
+			m.pendingJumpMsgID = ""
 			errText := "Error opening session: " + msg.err.Error()
 			m.appendSystemMsg(errText, true)
 			m.toast = errText
@@ -1716,6 +1718,19 @@ func (m *Model) applyOpenedThread(msg threadOpenedMsg) tea.Cmd {
 	m.modelsLoading = false
 	m.slashCmds = msg.slashCmds
 	m.scrollOffset = 0
+	if wantJump := strings.TrimSpace(m.pendingJumpMsgID); wantJump != "" {
+		jumpThread := strings.TrimSpace(m.pendingJumpThreadID)
+		m.pendingJumpMsgID = ""
+		m.pendingJumpThreadID = ""
+		if jumpThread == "" || jumpThread == msg.threadID {
+			for i := range m.messages {
+				if m.messages[i].ID == wantJump || fmt.Sprintf("msg-%d", i) == wantJump {
+					m.jumpToPromptMessage(i)
+					break
+				}
+			}
+		}
+	}
 	m.usage = quotaFromUsageWithoutContext(m.usageCache[msg.agent])
 	m.usageLoading = false
 	m.usageErr = ""
