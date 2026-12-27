@@ -69,6 +69,9 @@ const (
 	OverlayFilePicker
 	OverlayFileViewer
 	OverlaySubagents
+	OverlayGlobalSearch
+	OverlayBookmarks
+	OverlayInsights
 )
 
 // SubagentFilter filters the TUI subagent activity overlay.
@@ -168,6 +171,7 @@ type ChatMessage struct {
 	Tools       []ToolEvent
 	Streaming   bool
 	CreatedAt   time.Time
+	Duration    time.Duration
 	Rev         uint64
 }
 

@@ -414,6 +414,8 @@ func (m *Model) activeOverlayOptions() []PickerOption {
 		return m.filePickerOptions()
 	case OverlaySubagents:
 		return m.subagentOverlayOptions()
+	case OverlayBookmarks:
+		return m.bookmarkOverlayOptions()
 	case OverlayConfirmAction:
 		if m.confirmAction == nil {
 			return nil
@@ -1000,6 +1002,14 @@ func (m *Model) executeOverlayChoice(chosen PickerOption) (tea.Model, tea.Cmd) {
 			}
 		}
 		return m, nil
+	case OverlayBookmarks:
+		if strings.HasPrefix(chosen.ID, "bm:") {
+			parts := strings.SplitN(chosen.PayloadText, "\x00", 2)
+			if len(parts) == 2 {
+				return m, m.jumpToThreadMessage(parts[0], parts[1])
+			}
+		}
+		return m, nil
 	case OverlayFilePicker:
 		switch {
 		case chosen.ID == "file-retry":
@@ -1363,6 +1373,15 @@ func (m *Model) executePaletteAction(actionID string) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "find_in_chat":
 		m.openSearch("")
+		return m, nil
+	case "global_search":
+		m.openGlobalSearch("")
+		return m, nil
+	case "bookmarks":
+		m.openBookmarksOverlay()
+		return m, nil
+	case "insights":
+		m.openInsightsOverlay()
 		return m, nil
 	case "jump_prompt":
 		return m, m.openPromptJumpOverlay()

@@ -200,6 +200,11 @@ type Model struct {
 	searchQuery              string
 	searchMatches            []int
 	searchMatchIdx           int
+	globalSearchQuery        string
+	globalSearchSelected     int
+	globalSearchHits         []GlobalSearchHit
+	threadMessagesCache      map[string][]ChatMessage
+	bookmarksByHost          map[string][]BookmarkEntry
 	promptAnchor             *PromptAnchor
 	jumpingPrompt            bool
 	jumpedActive             bool
@@ -478,6 +483,8 @@ func NewModel(ctx context.Context, opts Options) *Model {
 		linkHitRows:          make(map[int][]transcriptLinkHit),
 		orchExpandedSteps:    make(map[string]bool),
 		localDeletingThreads: make(map[string]bool),
+		threadMessagesCache:  make(map[string][]ChatMessage),
+		bookmarksByHost:      make(map[string][]BookmarkEntry),
 	}
 	if reqHost := strings.TrimSpace(opts.HostID); reqHost != "" && !strings.EqualFold(reqHost, remotehub.LocalProfileID) {
 		prof, isRemote, rerr := ResolveHostProfile(hostStore, reqHost)
@@ -1364,6 +1371,9 @@ func (m *Model) resetTransientChatState() {
 }
 
 func (m *Model) resetToHomeInternal(remember bool) tea.Cmd {
+	if m.threadID != "" && len(m.messages) > 0 {
+		m.cacheThreadMessages(m.threadID, m.messages)
+	}
 	m.pendingResume = false
 	m.resetTransientChatState()
 	var saveCmd tea.Cmd
