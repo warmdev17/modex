@@ -17,9 +17,29 @@ import java.io.File
 /** Disposable emulator fixture: compact headers and exact cross-host row routing. */
 internal fun Instrumentation.activityNavigationSmoke() {
     val result = Bundle()
+    val app = targetContext.applicationContext as ModexApplication
+    val origOnboardingCompleted = app.appPrefs.onboardingCompleted
+    val origThemeId = app.appPrefs.themeId
+    val origAccentId = app.appPrefs.accentId
+    val origShowHeaderUsage = app.appPrefs.showHeaderUsage
+    val origThemeMode = app.appPrefs.themeMode
+    val origDarkThemeId = app.appPrefs.darkThemeId
+    val origLightThemeId = app.appPrefs.lightThemeId
+    var exitCode = 0
     try {
-        val app = targetContext.applicationContext as ModexApplication
         check(app.connections.profiles.isEmpty()) { "Requires a disposable emulator without saved hosts" }
+        runOnMainSync {
+            app.appPrefs.restoreForTest(
+                themeId = origThemeId,
+                accentId = origAccentId,
+                showHeaderUsage = origShowHeaderUsage,
+                themeMode = origThemeMode,
+                darkThemeId = origDarkThemeId,
+                lightThemeId = origLightThemeId,
+                commitSync = true,
+                onboardingCompleted = true,
+            )
+        }
         val activity = startActivitySync(Intent(targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
         fun node(label: String): AccessibilityNodeInfo? {
             fun walk(n: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
@@ -83,9 +103,25 @@ internal fun Instrumentation.activityNavigationSmoke() {
         touch(await("Build Android app")); runOnMainSync { check(opened == "laptop:build") }
         touch(await("Previous task")); runOnMainSync { check(opened == "offline:old") }
         result.putString("result", "PASS: compact Home/host settings, Back navigation, Activity empty/running/waiting/offline states and exact host/thread routing")
-        finish(-1, result)
+        exitCode = -1
     } catch (failure: Throwable) {
         result.putString("result", "FAIL: ${failure.javaClass.simpleName}: ${failure.message}")
-        finish(0, result)
+        exitCode = 0
+    } finally {
+        runCatching {
+            runOnMainSync {
+                app.appPrefs.restoreForTest(
+                    themeId = origThemeId,
+                    accentId = origAccentId,
+                    showHeaderUsage = origShowHeaderUsage,
+                    themeMode = origThemeMode,
+                    darkThemeId = origDarkThemeId,
+                    lightThemeId = origLightThemeId,
+                    commitSync = true,
+                    onboardingCompleted = origOnboardingCompleted,
+                )
+            }
+        }
     }
+    finish(exitCode, result)
 }

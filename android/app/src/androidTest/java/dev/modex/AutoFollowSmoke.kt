@@ -82,10 +82,32 @@ internal fun Instrumentation.autoFollowSmoke() {
         fun viewport(): android.graphics.Bitmap {
             val bounds = Rect().also { list().getBoundsInScreen(it) }
             val screen = uiAutomation.takeScreenshot() ?: error("No screenshot")
-            bounds.intersect(0, 0, screen.width, screen.height)
-            val cropped = android.graphics.Bitmap.createBitmap(screen, bounds.left, bounds.top, bounds.width(), bounds.height())
-            if (cropped !== screen) screen.recycle()
-            return cropped
+            try {
+                val density = targetContext.resources.displayMetrics.density
+                val padPx = (8f * density).toInt()
+                val maxHeaderExpandPx = (24f * density).toInt()
+                val headerNode = find(root()) { it.contentDescription == "Open session status" }
+                val headerBottom = headerNode?.let { node ->
+                    val rect = Rect().also(node::getBoundsInScreen)
+                    val parentBottom = node.parent?.let { Rect().also(it::getBoundsInScreen).bottom }
+                    if (parentBottom != null && parentBottom - rect.bottom in 0..maxHeaderExpandPx) parentBottom else rect.bottom
+                }
+                val composerNode = find(root()) { it.contentDescription == "Message input container" }
+                    ?: find(root()) { it.contentDescription == "Message Codex" }
+                val composerTop = composerNode?.let { Rect().also(it::getBoundsInScreen).top }
+                if (headerBottom != null) bounds.top = maxOf(bounds.top, headerBottom + padPx)
+                if (composerTop != null) bounds.bottom = minOf(bounds.bottom, composerTop - padPx)
+                val intersects = bounds.width() > 0 && bounds.height() > 0 && bounds.intersect(0, 0, screen.width, screen.height)
+                check(intersects && bounds.width() > 0 && bounds.height() > 0) {
+                    "Reading viewport crop rect is empty: $bounds (screen=${screen.width}x${screen.height}, headerBottom=$headerBottom, composerTop=$composerTop)"
+                }
+                val cropped = android.graphics.Bitmap.createBitmap(screen, bounds.left, bounds.top, bounds.width(), bounds.height())
+                if (cropped !== screen) screen.recycle()
+                return cropped
+            } catch (t: Throwable) {
+                if (!screen.isRecycled) screen.recycle()
+                throw t
+            }
         }
         val before = viewport()
         runOnMainSync { messages = messages.dropLast(1) + messages.last().copy(text = longText + "\n\n" + (40..59).joinToString("\n\n") { "Stream paragraph $it" } + "\n\nSTREAM_END_SECOND") }
