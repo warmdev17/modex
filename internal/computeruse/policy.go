@@ -1,0 +1,540 @@
+package computeruse
+
+import (
+	"bytes"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"image"
+	"image/color"
+	"image/draw"
+	"image/jpeg"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+	"unicode"
+)
+
+const configFileName = "computeruse.json"
+
+// LoadConfig loads <stateDir>/computeruse.json. If missing, returns defaults with no warning.
+// If corrupt, falls back safely to DefaultConfig() (Enabled: false) and returns a warning.
+func LoadConfig(stateDir string) (Config, string) {
+	def := DefaultConfig()
+	if strings.TrimSpace(stateDir) == "" {
+		return def, ""
+	}
+	path := filepath.Join(stateDir, configFileName)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return def, ""
+		}
+		return def, "failed reading computeruse.json; defaulting to disabled"
+	}
+	if len(bytes.TrimSpace(data)) == 0 {
+		return def, ""
+	}
+	var cfg Config
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&cfg); err != nil {
+		return def, "corrupt computeruse.json recovered to safe disabled defaults"
+	}
+	return cfg.Normalize(), ""
+}
+
+// SaveConfig atomically writes <stateDir>/computeruse.json with mode 0600.
+func SaveConfig(stateDir string, cfg Config) error {
+	if strings.TrimSpace(stateDir) == "" {
+		return errors.New("state directory is required")
+	}
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		return err
+	}
+	norm := cfg.Normalize()
+	data, err := json.MarshalIndent(norm, "", "  ")
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	dst := filepath.Join(stateDir, configFileName)
+	tmp, err := os.CreateTemp(stateDir, ".computeruse-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	cleanup := func() { _ = os.Remove(tmpName) }
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		cleanup()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		cleanup()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		cleanup()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		cleanup()
+		return err
+	}
+	if err := os.Rename(tmpName, dst); err != nil {
+		cleanup()
+		return err
+	}
+	return nil
+}
+
+// NormToPixel maps normalized 0..1000 coordinates into [0, width-1] x [0, height-1].
+func NormToPixel(nx, ny, width, height int) (int, int, error) {
+	if width <= 0 || height <= 0 {
+		return 0, 0, errors.New("invalid display dimensions")
+	}
+	if nx < 0 || nx > NormCoordMax || ny < 0 || ny > NormCoordMax {
+		return 0, 0, ErrInvalidCoords
+	}
+	px := (nx * (width - 1)) / NormCoordMax
+	py := (ny * (height - 1)) / NormCoordMax
+	if px < 0 {
+		px = 0
+	}
+	if px >= width {
+		px = width - 1
+	}
+	if py < 0 {
+		py = 0
+	}
+	if py >= height {
+		py = height - 1
+	}
+	return px, py, nil
+}
+
+// ValidateAppURL restricts launched browser URLs to empty, http, or https.
+func ValidateAppURL(raw string) error {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil
+	}
+	if len(trimmed) > 4096 || strings.ContainsAny(trimmed, "\r\n\x00") {
+		return ErrInvalidURL
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return ErrInvalidURL
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return ErrInvalidURL
+	}
+	if strings.TrimSpace(u.Host) == "" {
+		return ErrInvalidURL
+	}
+	return nil
+}
+
+var allowedKeySyms = map[string]string{
+	"return": "Return", "enter": "Return",
+	"escape": "Escape", "esc": "Escape",
+	"tab": "Tab", "iso_left_tab": "ISO_Left_Tab",
+	"backspace": "BackSpace", "delete": "Delete", "del": "Delete",
+	"insert": "Insert",
+	"up": "Up", "down": "Down", "left": "Left", "right": "Right",
+	"home": "Home", "end": "End",
+	"page_up": "Page_Up", "pageup": "Page_Up", "prior": "Page_Up",
+	"page_down": "Page_Down", "pagedown": "Page_Down", "next": "Page_Down",
+	"space": "space",
+	"minus": "minus", "equal": "equal", "plus": "plus",
+	"slash": "slash", "backslash": "backslash",
+	"period": "period", "comma": "comma", "colon": "colon", "semicolon": "semicolon",
+	"f1": "F1", "f2": "F2", "f3": "F3", "f4": "F4",
+	"f5": "F5", "f6": "F6", "f7": "F7", "f8": "F8",
+	"f9": "F9", "f10": "F10", "f11": "F11", "f12": "F12",
+}
+
+var allowedModifiers = map[string]string{
+	"ctrl":    "ctrl",
+	"control": "ctrl",
+	"alt":     "alt",
+	"shift":   "shift",
+	"super":   "super",
+	"meta":    "super",
+}
+
+// ValidateKeyCombo validates and canonicalizes an xdotool key combo string.
+// Rejects shell metacharacters, XF86* hardware keys, and VT-switching combos.
+func ValidateKeyCombo(keys string) (string, error) {
+	trimmed := strings.TrimSpace(keys)
+	if trimmed == "" || len(trimmed) > 64 {
+		return "", ErrInvalidKey
+	}
+	if strings.ContainsAny(trimmed, "\r\n\t\x00;`$&|<>\"'\\") {
+		return "", ErrInvalidKey
+	}
+	if strings.HasPrefix(strings.ToLower(trimmed), "xf86") {
+		return "", ErrInvalidKey
+	}
+	parts := strings.Split(trimmed, "+")
+	if len(parts) > 4 {
+		return "", ErrInvalidKey
+	}
+	out := make([]string, 0, len(parts))
+	hasCtrl := false
+	hasAlt := false
+	finalKey := ""
+	for i, raw := range parts {
+		tok := strings.TrimSpace(raw)
+		if tok == "" {
+			return "", ErrInvalidKey
+		}
+		low := strings.ToLower(tok)
+		if strings.HasPrefix(low, "xf86") {
+			return "", ErrInvalidKey
+		}
+		if i < len(parts)-1 {
+			mod, ok := allowedModifiers[low]
+			if !ok {
+				return "", ErrInvalidKey
+			}
+			if mod == "ctrl" {
+				hasCtrl = true
+			}
+			if mod == "alt" {
+				hasAlt = true
+			}
+			out = append(out, mod)
+			continue
+		}
+		if sym, ok := allowedKeySyms[low]; ok {
+			finalKey = sym
+			out = append(out, sym)
+			continue
+		}
+		if len(tok) == 1 {
+			r := rune(tok[0])
+			if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') {
+				finalKey = tok
+				out = append(out, tok)
+				continue
+			}
+		}
+		return "", ErrInvalidKey
+	}
+	if hasCtrl && hasAlt && strings.HasPrefix(finalKey, "F") && len(finalKey) >= 2 {
+		return "", fmt.Errorf("%w: VT-switching combinations are blocked", ErrInvalidKey)
+	}
+	return strings.Join(out, "+"), nil
+}
+
+// ValidateButton normalizes mouse button names.
+func ValidateButton(button string) (string, int, error) {
+	switch strings.ToLower(strings.TrimSpace(button)) {
+	case "", "left":
+		return "left", 1, nil
+	case "middle":
+		return "middle", 2, nil
+	case "right":
+		return "right", 3, nil
+	default:
+		return "", 0, errors.New("invalid_button: expected left, middle, or right")
+	}
+}
+
+// RateLimiter enforces a sliding 1-second action cap.
+type RateLimiter struct {
+	mu     sync.Mutex
+	limit  int
+	window time.Duration
+	stamps []time.Time
+	nowFn  func() time.Time
+}
+
+func NewRateLimiter(perSec int) *RateLimiter {
+	if perSec <= 0 {
+		perSec = DefaultRateLimitPerSec
+	}
+	return &RateLimiter{
+		limit:  perSec,
+		window: time.Second,
+		nowFn:  time.Now,
+	}
+}
+
+func (r *RateLimiter) SetLimit(perSec int) {
+	if perSec <= 0 {
+		perSec = DefaultRateLimitPerSec
+	}
+	r.mu.Lock()
+	r.limit = perSec
+	r.mu.Unlock()
+}
+
+func (r *RateLimiter) Allow() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := r.nowFn()
+	cutoff := now.Add(-r.window)
+	keep := r.stamps[:0]
+	for _, ts := range r.stamps {
+		if ts.After(cutoff) {
+			keep = append(keep, ts)
+		}
+	}
+	r.stamps = keep
+	if len(r.stamps) >= r.limit {
+		return false
+	}
+	r.stamps = append(r.stamps, now)
+	return true
+}
+
+// StepBudget bounds the number of agent mutating GUI actions per turn/session window.
+type StepBudget struct {
+	mu    sync.Mutex
+	used  int
+	limit int
+}
+
+func NewStepBudget(limit int) *StepBudget {
+	if limit <= 0 {
+		limit = DefaultMaxStepsPerTurn
+	}
+	return &StepBudget{limit: limit}
+}
+
+func (b *StepBudget) SetLimit(limit int) {
+	if limit <= 0 {
+		limit = DefaultMaxStepsPerTurn
+	}
+	b.mu.Lock()
+	b.limit = limit
+	b.mu.Unlock()
+}
+
+func (b *StepBudget) Take() (int, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.used >= b.limit {
+		return b.used, false
+	}
+	b.used++
+	return b.used, true
+}
+
+func (b *StepBudget) Reset() {
+	b.mu.Lock()
+	b.used = 0
+	b.mu.Unlock()
+}
+
+func (b *StepBudget) Used() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.used
+}
+
+// ResizeImage scales src down so its longest edge is <= maxEdge while preserving aspect ratio.
+// Returns src unchanged if it already fits.
+func ResizeImage(src image.Image, maxEdge int) image.Image {
+	if src == nil || maxEdge <= 0 {
+		return src
+	}
+	sb := src.Bounds()
+	sw, sh := sb.Dx(), sb.Dy()
+	if sw <= 0 || sh <= 0 {
+		return src
+	}
+	longest := sw
+	if sh > longest {
+		longest = sh
+	}
+	if longest <= maxEdge {
+		return src
+	}
+	var dw, dh int
+	if sw >= sh {
+		dw = maxEdge
+		dh = (sh * maxEdge) / sw
+	} else {
+		dh = maxEdge
+		dw = (sw * maxEdge) / sh
+	}
+	if dw < 1 {
+		dw = 1
+	}
+	if dh < 1 {
+		dh = 1
+	}
+	dst := image.NewRGBA(image.Rect(0, 0, dw, dh))
+	for y := 0; y < dh; y++ {
+		sy := sb.Min.Y + (y*sh)/dh
+		for x := 0; x < dw; x++ {
+			sx := sb.Min.X + (x*sw)/dw
+			dst.Set(x, y, src.At(sx, sy))
+		}
+	}
+	return dst
+}
+
+// EncodeBoundedJPEG resizes src to <= maxEdge and adaptively lowers JPEG quality
+// (and resolution if needed) until the encoded bytes fit within maxBytes.
+func EncodeBoundedJPEG(src image.Image, maxEdge, quality, maxBytes int) ([]byte, int, int, error) {
+	if src == nil {
+		return nil, 0, 0, errors.New("nil image")
+	}
+	if maxBytes <= 0 {
+		maxBytes = DefaultMaxFrameBytes
+	}
+	if quality <= 0 {
+		quality = DefaultStreamJPEGQuality
+	}
+	qualities := []int{quality, 55, 42}
+	edges := []int{maxEdge, 960, 768, 640}
+	var lastData []byte
+	var lastW, lastH int
+	for _, edge := range edges {
+		img := ResizeImage(src, edge)
+		b := img.Bounds()
+		lastW, lastH = b.Dx(), b.Dy()
+		for _, q := range qualities {
+			if q > quality {
+				continue
+			}
+			var buf bytes.Buffer
+			if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: q}); err != nil {
+				return nil, 0, 0, err
+			}
+			lastData = buf.Bytes()
+			if len(lastData) <= maxBytes {
+				return lastData, lastW, lastH, nil
+			}
+		}
+	}
+	return lastData, lastW, lastH, nil
+}
+
+// RenderThumbnailWithDot crops a ThumbnailWidth x ThumbnailHeight patch centered
+// around (px, py), draws a red target ring and center dot, and returns base64 JPEG.
+func RenderThumbnailWithDot(src image.Image, px, py int) (string, error) {
+	if src == nil {
+		return "", errors.New("nil image")
+	}
+	sb := src.Bounds()
+	sw, sh := sb.Dx(), sb.Dy()
+	if sw <= 0 || sh <= 0 {
+		return "", errors.New("empty image")
+	}
+	tw := ThumbnailWidth
+	th := ThumbnailHeight
+	if tw > sw {
+		tw = sw
+	}
+	if th > sh {
+		th = sh
+	}
+	x0 := sb.Min.X + px - tw/2
+	y0 := sb.Min.Y + py - th/2
+	if x0 < sb.Min.X {
+		x0 = sb.Min.X
+	}
+	if x0+tw > sb.Max.X {
+		x0 = sb.Max.X - tw
+	}
+	if y0 < sb.Min.Y {
+		y0 = sb.Min.Y
+	}
+	if y0+th > sb.Max.Y {
+		y0 = sb.Max.Y - th
+	}
+	dst := image.NewRGBA(image.Rect(0, 0, tw, th))
+	draw.Draw(dst, dst.Bounds(), src, image.Pt(x0, y0), draw.Src)
+
+	cx := sb.Min.X + px - x0
+	cy := sb.Min.Y + py - y0
+	if cx < 0 {
+		cx = 0
+	}
+	if cx >= tw {
+		cx = tw - 1
+	}
+	if cy < 0 {
+		cy = 0
+	}
+	if cy >= th {
+		cy = th - 1
+	}
+	drawTargetDot(dst, cx, cy)
+
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, dst, &jpeg.Options{Quality: 70}); err != nil {
+		return "", err
+	}
+	return base64.StdEncoding.EncodeToString(buf.Bytes()), nil
+}
+
+func drawTargetDot(img *image.RGBA, cx, cy int) {
+	b := img.Bounds()
+	ringWhite := color.RGBA{R: 255, G: 255, B: 255, A: 235}
+	ringRed := color.RGBA{R: 243, G: 68, B: 90, A: 255}
+	for dy := -12; dy <= 12; dy++ {
+		for dx := -12; dx <= 12; dx++ {
+			px := cx + dx
+			py := cy + dy
+			if px < b.Min.X || px >= b.Max.X || py < b.Min.Y || py >= b.Max.Y {
+				continue
+			}
+			d2 := dx*dx + dy*dy
+			switch {
+			case d2 <= 16:
+				img.SetRGBA(px, py, ringRed)
+			case d2 >= 64 && d2 <= 100:
+				img.SetRGBA(px, py, ringRed)
+			case d2 > 100 && d2 <= 132:
+				img.SetRGBA(px, py, ringWhite)
+			case d2 > 49 && d2 < 64:
+				img.SetRGBA(px, py, ringWhite)
+			}
+		}
+	}
+}
+
+func sanitizeActionText(s string, maxRunes int) string {
+	var b strings.Builder
+	count := 0
+	for _, r := range s {
+		if unicode.IsControl(r) && r != ' ' {
+			continue
+		}
+		if count >= maxRunes {
+			b.WriteRune('…')
+			break
+		}
+		b.WriteRune(r)
+		count++
+	}
+	return strings.TrimSpace(b.String())
+}
+
+func truncateUTF8(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	out := s[:maxBytes]
+	for len(out) > 0 && (out[len(out)-1]&0xC0) == 0x80 {
+		out = out[:len(out)-1]
+	}
+	if len(out) > 0 && (out[len(out)-1]&0x80) != 0 {
+		out = out[:len(out)-1]
+	}
+	return out
+}

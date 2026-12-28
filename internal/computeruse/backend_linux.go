@@ -1,0 +1,900 @@
+//go:build linux
+
+package computeruse
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"image"
+	"image/png"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/warmdev/modex/internal/procgroup"
+)
+
+const (
+	sessionSubdirName  = "computeruse"
+	metaFileName       = "meta.json"
+	minVirtualDisplay  = 99
+	maxVirtualDisplay  = 199
+	maxVisibleWindows  = 24
+	maxScrollRepeat    = 20
+	xvfbReadyTimeout   = 4 * time.Second
+	atspiQueryTimeout  = 1500 * time.Millisecond
+)
+
+type linuxBackend struct{}
+
+func NewDefaultBackend() Backend {
+	return linuxBackend{}
+}
+
+type sessionMeta struct {
+	SessionID string `json:"session_id"`
+	Display   string `json:"display"`
+	PGID      int    `json:"pgid"`
+	CreatedAt int64  `json:"created_at"`
+}
+
+func (linuxBackend) Diagnose(ctx context.Context) Diagnostics {
+	check := func(name string, required bool, hint string) ToolCheck {
+		p, err := exec.LookPath(name)
+		return ToolCheck{
+			Name:        name,
+			Available:   err == nil && p != "",
+			Path:        p,
+			Required:    required,
+			InstallHint: hint,
+		}
+	}
+	xvfb := check("Xvfb", true, "Install xorg-server-xvfb / xvfb")
+	xdotool := check("xdotool", true, "Install xdotool")
+	maim := check("maim", false, "Install maim (preferred fast X11 capture)")
+	imImport := check("import", false, "Install imagemagick (fallback X11 capture)")
+	xclip := check("xclip", false, "Install xclip (sandbox clipboard sync)")
+	i3 := check("i3", false, "Install i3 (optional window manager for virtual sandbox)")
+	niri := check("niri", false, "Optional for M3 real Wayland live peek")
+	grim := check("grim", false, "Optional for M3 real Wayland live peek")
+
+	atspi := ToolCheck{
+		Name:        "at-spi",
+		Required:    false,
+		InstallHint: "Install python3-gobject / python-gobject and at-spi2-core",
+	}
+	if py, err := exec.LookPath("python3"); err == nil {
+		pctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+		cmd := exec.CommandContext(pctx, py, "-c", "import gi; gi.require_version('Atspi', '2.0'); from gi.repository import Atspi")
+		if err := cmd.Run(); err == nil {
+			atspi.Available = true
+			atspi.Path = py
+		}
+		cancel()
+	}
+
+	tools := []ToolCheck{xvfb, xdotool, maim, imImport, xclip, i3, atspi, niri, grim}
+	var missing []string
+	if !xvfb.Available {
+		missing = append(missing, "Xvfb")
+	}
+	if !xdotool.Available {
+		missing = append(missing, "xdotool")
+	}
+	if !maim.Available && !imImport.Available {
+		missing = append(missing, "maim or import")
+	}
+	ready := len(missing) == 0
+	reason := ""
+	if !ready {
+		reason = "Missing required tools: " + strings.Join(missing, ", ")
+	}
+	return Diagnostics{
+		OS:     runtime.GOOS,
+		Ready:  ready,
+		Reason: reason,
+		Tools:  tools,
+	}
+}
+
+func (linuxBackend) CleanupStale(stateDir string) {
+	if strings.TrimSpace(stateDir) == "" {
+		return
+	}
+	base := filepath.Join(stateDir, sessionSubdirName)
+	entries, err := os.ReadDir(base)
+	if err != nil {
+		return
+	}
+	for _, ent := range entries {
+		if !ent.IsDir() {
+			continue
+		}
+		dir := filepath.Join(base, ent.Name())
+		metaPath := filepath.Join(dir, metaFileName)
+		if data, err := os.ReadFile(metaPath); err == nil {
+			var meta sessionMeta
+			if json.Unmarshal(data, &meta) == nil && meta.PGID > 0 {
+				if pidCmdlineContains(meta.PGID, "Xvfb") {
+					procgroup.TerminateRemaining(meta.PGID, 500*time.Millisecond)
+				}
+			}
+		}
+		_ = os.RemoveAll(dir)
+	}
+}
+
+func pidCmdlineContains(pid int, needle string) bool {
+	if pid <= 0 {
+		return false
+	}
+	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
+	if err != nil {
+		return false
+	}
+	return bytes.Contains(data, []byte(needle))
+}
+
+func (linuxBackend) StartVirtual(ctx context.Context, opts VirtualStartOptions) (VirtualHandle, error) {
+	if opts.Width <= 0 {
+		opts.Width = DefaultWidth
+	}
+	if opts.Height <= 0 {
+		opts.Height = DefaultHeight
+	}
+	xvfbBin, err := exec.LookPath("Xvfb")
+	if err != nil {
+		return nil, errors.New("Xvfb is not installed")
+	}
+	if _, err := exec.LookPath("xdotool"); err != nil {
+		return nil, errors.New("xdotool is not installed")
+	}
+	captureTool := ""
+	if p, err := exec.LookPath("maim"); err == nil {
+		captureTool = p
+	} else if p, err := exec.LookPath("import"); err == nil {
+		captureTool = p
+	} else {
+		return nil, errors.New("neither maim nor import is installed for X11 screen capture")
+	}
+	xclipBin, _ := exec.LookPath("xclip")
+	i3Bin, _ := exec.LookPath("i3")
+
+	dispNum, err := allocateDisplay()
+	if err != nil {
+		return nil, err
+	}
+	display := fmt.Sprintf(":%d", dispNum)
+
+	sessionDir := filepath.Join(opts.StateDir, sessionSubdirName, opts.SessionID)
+	for _, sub := range []string{"", "home", "config", "cache", "tmp", "browser-profile"} {
+		target := filepath.Join(sessionDir, sub)
+		if err := os.MkdirAll(target, 0o700); err != nil {
+			_ = os.RemoveAll(sessionDir)
+			return nil, fmt.Errorf("create sandbox dir: %w", err)
+		}
+	}
+
+	xauthPath := filepath.Join(sessionDir, "Xauthority")
+	if err := writeXAuthorityCookie(xauthPath, strconv.Itoa(dispNum)); err != nil {
+		_ = os.RemoveAll(sessionDir)
+		return nil, fmt.Errorf("create Xauthority: %w", err)
+	}
+
+	geom := fmt.Sprintf("%dx%dx24", opts.Width, opts.Height)
+	xvfbCmd := exec.Command(xvfbBin, display, "-screen", "0", geom, "-nolisten", "tcp", "-noreset", "-auth", xauthPath)
+	xvfbCmd.Env = minimalBaseEnv(sessionDir)
+	xvfbCmd.Stdout = io.Discard
+	xvfbCmd.Stderr = io.Discard
+	procgroup.Configure(xvfbCmd)
+	if err := xvfbCmd.Start(); err != nil {
+		_ = os.RemoveAll(sessionDir)
+		return nil, fmt.Errorf("start Xvfb: %w", err)
+	}
+	xvfbPGID := procgroup.PGID(xvfbCmd)
+
+	h := &linuxVirtualHandle{
+		sessionID:   opts.SessionID,
+		sessionDir:  sessionDir,
+		workspace:   opts.Workspace,
+		display:     display,
+		dispNum:     dispNum,
+		xauthPath:   xauthPath,
+		width:       opts.Width,
+		height:      opts.Height,
+		captureTool: captureTool,
+		captureKind: filepath.Base(captureTool),
+		xclipBin:    xclipBin,
+		xvfbCmd:     xvfbCmd,
+		xvfbPGID:    xvfbPGID,
+		xvfbDone:    make(chan struct{}),
+		wmName:      "frameless",
+	}
+	go func() {
+		_ = xvfbCmd.Wait()
+		h.mu.Lock()
+		h.xvfbExited = true
+		h.mu.Unlock()
+		close(h.xvfbDone)
+	}()
+
+	meta := sessionMeta{
+		SessionID: opts.SessionID,
+		Display:   display,
+		PGID:      xvfbPGID,
+		CreatedAt: time.Now().Unix(),
+	}
+	if raw, err := json.Marshal(meta); err == nil {
+		_ = os.WriteFile(filepath.Join(sessionDir, metaFileName), raw, 0o600)
+	}
+
+	if err := waitDisplayReady(ctx, h, xvfbReadyTimeout); err != nil {
+		_ = h.Close()
+		return nil, err
+	}
+
+	// Set a dark neutral root background so initial frames aren't harsh white/black noise.
+	if xsetroot, err := exec.LookPath("xsetroot"); err == nil {
+		rctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+		c := exec.CommandContext(rctx, xsetroot, "-solid", "#1e1e2e")
+		c.Env = h.sandboxEnv()
+		_ = c.Run()
+		cancel()
+	}
+
+	if opts.UseWindowManager && i3Bin != "" {
+		i3Conf := filepath.Join(sessionDir, "i3.conf")
+		confText := strings.Join([]string{
+			"font pango:monospace 9",
+			"default_border pixel 1",
+			"default_floating_border pixel 1",
+			"hide_edge_borders smart",
+			"focus_follows_mouse no",
+			"workspace_layout default",
+			"",
+		}, "\n")
+		if err := os.WriteFile(i3Conf, []byte(confText), 0o600); err == nil {
+			i3Cmd := exec.Command(i3Bin, "-c", i3Conf)
+			i3Cmd.Env = h.sandboxEnv()
+			i3Cmd.Stdout = io.Discard
+			i3Cmd.Stderr = io.Discard
+			procgroup.Configure(i3Cmd)
+			if err := i3Cmd.Start(); err == nil {
+				h.wmName = "i3"
+				h.trackCmd(i3Cmd)
+			}
+		}
+	}
+
+	return h, nil
+}
+
+func allocateDisplay() (int, error) {
+	for n := minVirtualDisplay; n <= maxVirtualDisplay; n++ {
+		lockPath := fmt.Sprintf("/tmp/.X%d-lock", n)
+		sockPath := fmt.Sprintf("/tmp/.X11-unix/X%d", n)
+		if _, err := os.Lstat(lockPath); err == nil {
+			continue
+		}
+		if _, err := os.Lstat(sockPath); err == nil {
+			continue
+		}
+		return n, nil
+	}
+	return 0, errors.New("no free virtual X11 display in :99..:199")
+}
+
+func writeXAuthorityCookie(path, displayNum string) error {
+	cookie := make([]byte, 16)
+	if _, err := rand.Read(cookie); err != nil {
+		return err
+	}
+	host, err := os.Hostname()
+	if err != nil || strings.TrimSpace(host) == "" {
+		host = "localhost"
+	}
+	var buf bytes.Buffer
+	writeRec := func(family uint16, addr string) {
+		_ = binary.Write(&buf, binary.BigEndian, family)
+		writeXAuthBytes(&buf, []byte(addr))
+		writeXAuthBytes(&buf, []byte(displayNum))
+		writeXAuthBytes(&buf, []byte("MIT-MAGIC-COOKIE-1"))
+		writeXAuthBytes(&buf, cookie)
+	}
+	// FamilyLocal (256) matching hostname plus FamilyWild (0xFFFF) so local Xlib clients work reliably.
+	writeRec(0x0100, host)
+	writeRec(0xFFFF, "")
+	return os.WriteFile(path, buf.Bytes(), 0o600)
+}
+
+func writeXAuthBytes(buf *bytes.Buffer, b []byte) {
+	_ = binary.Write(buf, binary.BigEndian, uint16(len(b)))
+	_, _ = buf.Write(b)
+}
+
+func waitDisplayReady(ctx context.Context, h *linuxVirtualHandle, timeout time.Duration) error {
+	sockPath := fmt.Sprintf("/tmp/.X11-unix/X%d", h.dispNum)
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if !h.Alive() {
+			return errors.New("Xvfb exited unexpectedly during startup")
+		}
+		if _, err := os.Stat(sockPath); err == nil {
+			pctx, cancel := context.WithTimeout(ctx, 1*time.Second)
+			cmd := exec.CommandContext(pctx, "xdotool", "getdisplaygeometry")
+			cmd.Env = h.sandboxEnv()
+			err := cmd.Run()
+			cancel()
+			if err == nil {
+				return nil
+			}
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	return errors.New("timed out waiting for Xvfb display readiness")
+}
+
+type linuxVirtualHandle struct {
+	sessionID   string
+	sessionDir  string
+	workspace   string
+	display     string
+	dispNum     int
+	xauthPath   string
+	width       int
+	height      int
+	captureTool string
+	captureKind string
+	xclipBin    string
+	wmName      string
+
+	xvfbCmd  *exec.Cmd
+	xvfbPGID int
+	xvfbDone chan struct{}
+
+	mu         sync.Mutex
+	xvfbExited bool
+	closed     bool
+	pgids      []int
+	clipPGID   int
+	appSeq     int
+}
+
+func minimalBaseEnv(sessionDir string) []string {
+	pathEnv := os.Getenv("PATH")
+	if pathEnv == "" {
+		pathEnv = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+	}
+	return []string{
+		"PATH=" + pathEnv,
+		"HOME=" + filepath.Join(sessionDir, "home"),
+		"XDG_CONFIG_HOME=" + filepath.Join(sessionDir, "config"),
+		"XDG_CACHE_HOME=" + filepath.Join(sessionDir, "cache"),
+		"TMPDIR=" + filepath.Join(sessionDir, "tmp"),
+		"LANG=C.UTF-8",
+		"TERM=xterm-256color",
+	}
+}
+
+func (h *linuxVirtualHandle) sandboxEnv() []string {
+	// Strictly omit host WAYLAND_DISPLAY, NIRI_SOCKET, SWAYSOCK, I3SOCK, DBUS_SESSION_BUS_ADDRESS,
+	// and host XAUTHORITY so sandboxed apps cannot leak or touch the real desktop session.
+	env := minimalBaseEnv(h.sessionDir)
+	return append(env,
+		"DISPLAY="+h.display,
+		"XAUTHORITY="+h.xauthPath,
+		"NO_AT_BRIDGE=0",
+	)
+}
+
+func (h *linuxVirtualHandle) trackCmd(cmd *exec.Cmd) {
+	pgid := procgroup.PGID(cmd)
+	if pgid <= 0 {
+		return
+	}
+	h.mu.Lock()
+	h.pgids = append(h.pgids, pgid)
+	h.mu.Unlock()
+	go func() { _ = cmd.Wait() }()
+}
+
+func (h *linuxVirtualHandle) Display() string       { return h.display }
+func (h *linuxVirtualHandle) Width() int            { return h.width }
+func (h *linuxVirtualHandle) Height() int           { return h.height }
+func (h *linuxVirtualHandle) WindowManager() string { return h.wmName }
+
+func (h *linuxVirtualHandle) Alive() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return !h.closed && !h.xvfbExited
+}
+
+func (h *linuxVirtualHandle) Close() error {
+	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		return nil
+	}
+	h.closed = true
+	pgids := append([]int(nil), h.pgids...)
+	clipPGID := h.clipPGID
+	xvfbPGID := h.xvfbPGID
+	h.clipPGID = 0
+	h.pgids = nil
+	h.mu.Unlock()
+
+	if clipPGID > 0 {
+		procgroup.TerminateRemaining(clipPGID, 200*time.Millisecond)
+	}
+	for i := len(pgids) - 1; i >= 0; i-- {
+		procgroup.TerminateRemaining(pgids[i], 400*time.Millisecond)
+	}
+	if xvfbPGID > 0 {
+		procgroup.TerminateRemaining(xvfbPGID, 600*time.Millisecond)
+	}
+	select {
+	case <-h.xvfbDone:
+	case <-time.After(1 * time.Second):
+	}
+	_ = os.RemoveAll(h.sessionDir)
+	return nil
+}
+
+func (h *linuxVirtualHandle) LaunchApp(_ context.Context, req LaunchAppRequest) (AppInfo, error) {
+	if !h.Alive() {
+		return AppInfo{}, ErrNoSession
+	}
+	preset := strings.ToLower(strings.TrimSpace(req.Preset))
+	if preset == "" {
+		preset = "browser"
+	}
+	var binPath string
+	var args []string
+	var label string
+
+	switch preset {
+	case "browser":
+		if err := ValidateAppURL(req.URL); err != nil {
+			return AppInfo{}, err
+		}
+		profileDir := filepath.Join(h.sessionDir, "browser-profile")
+		_ = os.MkdirAll(profileDir, 0o700)
+		for _, candidate := range []string{"chromium", "google-chrome", "chromium-browser"} {
+			if p, err := exec.LookPath(candidate); err == nil {
+				binPath = p
+				label = candidate
+				args = []string{
+					"--user-data-dir=" + profileDir,
+					"--no-first-run",
+					"--no-default-browser-check",
+					"--disable-dev-shm-usage",
+					"--disable-gpu-sandbox",
+					fmt.Sprintf("--window-size=%d,%d", h.width, h.height),
+				}
+				if u := strings.TrimSpace(req.URL); u != "" {
+					args = append(args, u)
+				} else {
+					args = append(args, "about:blank")
+				}
+				break
+			}
+		}
+		if binPath == "" {
+			if p, err := exec.LookPath("firefox"); err == nil {
+				binPath = p
+				label = "firefox"
+				args = []string{"-no-remote", "-profile", profileDir}
+				if u := strings.TrimSpace(req.URL); u != "" {
+					args = append(args, u)
+				}
+			}
+		}
+		if binPath == "" {
+			return AppInfo{}, errors.New("no supported browser found (chromium, google-chrome, chromium-browser, firefox)")
+		}
+
+	case "terminal":
+		for _, candidate := range []string{"xterm", "alacritty", "kitty", "foot", "gnome-terminal"} {
+			if p, err := exec.LookPath(candidate); err == nil {
+				binPath = p
+				label = candidate
+				break
+			}
+		}
+		if binPath == "" {
+			return AppInfo{}, errors.New("no supported terminal emulator found")
+		}
+
+	case "custom":
+		exe := strings.TrimSpace(req.Executable)
+		if exe == "" || strings.ContainsAny(exe, "\r\n\x00") {
+			return AppInfo{}, errors.New("executable is required for custom preset")
+		}
+		p, err := exec.LookPath(exe)
+		if err != nil {
+			return AppInfo{}, fmt.Errorf("executable not found: %s", exe)
+		}
+		binPath = p
+		label = filepath.Base(p)
+		for _, a := range req.Args {
+			if strings.ContainsRune(a, 0) {
+				return AppInfo{}, errors.New("invalid argument")
+			}
+			args = append(args, a)
+		}
+
+	default:
+		return AppInfo{}, fmt.Errorf("unsupported app preset: %s", preset)
+	}
+
+	cmd := exec.Command(binPath, args...)
+	cmd.Env = h.sandboxEnv()
+	if ws := strings.TrimSpace(req.Workspace); ws != "" && filepath.IsAbs(ws) {
+		cmd.Dir = ws
+	} else if h.workspace != "" && filepath.IsAbs(h.workspace) {
+		cmd.Dir = h.workspace
+	}
+	cmd.Stdout = io.Discard
+	cmd.Stderr = io.Discard
+	procgroup.Configure(cmd)
+	if err := cmd.Start(); err != nil {
+		return AppInfo{}, fmt.Errorf("launch %s: %w", label, err)
+	}
+	h.trackCmd(cmd)
+
+	h.mu.Lock()
+	h.appSeq++
+	id := fmt.Sprintf("app-%d", h.appSeq)
+	h.mu.Unlock()
+
+	return AppInfo{
+		ID:         id,
+		Preset:     preset,
+		Executable: filepath.Base(binPath),
+		Label:      label,
+		PID:        cmd.Process.Pid,
+		URL:        strings.TrimSpace(req.URL),
+		StartedAt:  time.Now().Unix(),
+	}, nil
+}
+
+func (h *linuxVirtualHandle) runXdotool(ctx context.Context, stdin io.Reader, args ...string) error {
+	if !h.Alive() {
+		return ErrNoSession
+	}
+	tctx, cancel := context.WithTimeout(ctx, toolActionTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(tctx, "xdotool", args...)
+	cmd.Env = h.sandboxEnv()
+	if stdin != nil {
+		cmd.Stdin = stdin
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg != "" {
+			return fmt.Errorf("xdotool failed: %s", msg)
+		}
+		return fmt.Errorf("xdotool failed: %w", err)
+	}
+	return nil
+}
+
+func (h *linuxVirtualHandle) Click(ctx context.Context, px, py int, button string, count int) error {
+	_, btnNum, err := ValidateButton(button)
+	if err != nil {
+		return err
+	}
+	if count < 1 {
+		count = 1
+	}
+	if count > 2 {
+		count = 2
+	}
+	return h.runXdotool(ctx, nil,
+		"mousemove", "--sync", strconv.Itoa(px), strconv.Itoa(py),
+		"click", "--repeat", strconv.Itoa(count), strconv.Itoa(btnNum),
+	)
+}
+
+func (h *linuxVirtualHandle) Move(ctx context.Context, px, py int) error {
+	return h.runXdotool(ctx, nil, "mousemove", "--sync", strconv.Itoa(px), strconv.Itoa(py))
+}
+
+func (h *linuxVirtualHandle) Drag(ctx context.Context, x1, y1, x2, y2 int) error {
+	return h.runXdotool(ctx, nil,
+		"mousemove", "--sync", strconv.Itoa(x1), strconv.Itoa(y1),
+		"mousedown", "1",
+		"mousemove", "--sync", strconv.Itoa(x2), strconv.Itoa(y2),
+		"mouseup", "1",
+	)
+}
+
+func (h *linuxVirtualHandle) Type(ctx context.Context, text string) error {
+	if len(text) > MaxTypeTextBytes {
+		return fmt.Errorf("text exceeds %d bytes limit", MaxTypeTextBytes)
+	}
+	if text == "" {
+		return nil
+	}
+	return h.runXdotool(ctx, bytes.NewReader([]byte(text)), "type", "--clearmodifiers", "--delay", "12", "--file", "-")
+}
+
+func (h *linuxVirtualHandle) Key(ctx context.Context, combo string) error {
+	canon, err := ValidateKeyCombo(combo)
+	if err != nil {
+		return err
+	}
+	return h.runXdotool(ctx, nil, "key", "--clearmodifiers", canon)
+}
+
+func (h *linuxVirtualHandle) Scroll(ctx context.Context, px, py, deltaX, deltaY int) error {
+	args := []string{"mousemove", "--sync", strconv.Itoa(px), strconv.Itoa(py)}
+	appendWheel := func(btn string, steps int) {
+		if steps <= 0 {
+			return
+		}
+		if steps > maxScrollRepeat {
+			steps = maxScrollRepeat
+		}
+		args = append(args, "click", "--repeat", strconv.Itoa(steps), btn)
+	}
+	if deltaY < 0 {
+		appendWheel("4", -deltaY)
+	} else if deltaY > 0 {
+		appendWheel("5", deltaY)
+	}
+	if deltaX < 0 {
+		appendWheel("6", -deltaX)
+	} else if deltaX > 0 {
+		appendWheel("7", deltaX)
+	}
+	return h.runXdotool(ctx, nil, args...)
+}
+
+func (h *linuxVirtualHandle) ClipboardGet(ctx context.Context) (string, error) {
+	if !h.Alive() {
+		return "", ErrNoSession
+	}
+	if h.xclipBin == "" {
+		return "", errors.New("xclip is not installed")
+	}
+	tctx, cancel := context.WithTimeout(ctx, toolActionTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(tctx, h.xclipBin, "-selection", "clipboard", "-o")
+	cmd.Env = h.sandboxEnv()
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return "", err
+	}
+	cmd.Stderr = io.Discard
+	if err := cmd.Start(); err != nil {
+		return "", err
+	}
+	data, readErr := io.ReadAll(io.LimitReader(stdout, MaxClipboardBytes+1))
+	waitErr := cmd.Wait()
+	if waitErr != nil {
+		// Empty clipboard exits non-zero in xclip ("Error: target STRING not available").
+		return "", nil
+	}
+	if readErr != nil {
+		return "", readErr
+	}
+	if len(data) > MaxClipboardBytes {
+		data = data[:MaxClipboardBytes]
+	}
+	return string(data), nil
+}
+
+func (h *linuxVirtualHandle) ClipboardSet(ctx context.Context, text string) error {
+	if !h.Alive() {
+		return ErrNoSession
+	}
+	if h.xclipBin == "" {
+		return errors.New("xclip is not installed")
+	}
+	if len(text) > MaxClipboardBytes {
+		return fmt.Errorf("clipboard text exceeds %d bytes", MaxClipboardBytes)
+	}
+
+	// Kill any prior xclip selection owner we spawned so we never accumulate daemons.
+	h.mu.Lock()
+	prev := h.clipPGID
+	h.clipPGID = 0
+	h.mu.Unlock()
+	if prev > 0 {
+		procgroup.TerminateRemaining(prev, 150*time.Millisecond)
+	}
+
+	// xclip forks a selection owner inheriting stdout/stderr; redirect both to /dev/null
+	// and isolate in its own process group so Wait returns immediately after stdin closes.
+	tctx, cancel := context.WithTimeout(ctx, toolActionTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(tctx, h.xclipBin, "-selection", "clipboard", "-i")
+	cmd.Env = h.sandboxEnv()
+	cmd.Stdin = bytes.NewReader([]byte(text))
+	cmd.Stdout = nil
+	cmd.Stderr = nil
+	procgroup.Configure(cmd)
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	pgid := procgroup.PGID(cmd)
+	if err := cmd.Wait(); err != nil {
+		procgroup.TerminateRemaining(pgid, 150*time.Millisecond)
+		return fmt.Errorf("xclip set failed: %w", err)
+	}
+	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		procgroup.TerminateRemaining(pgid, 150*time.Millisecond)
+		return ErrNoSession
+	}
+	h.clipPGID = pgid
+	h.mu.Unlock()
+	return nil
+}
+
+func (h *linuxVirtualHandle) CaptureImage(ctx context.Context) (image.Image, error) {
+	if !h.Alive() {
+		return nil, ErrNoSession
+	}
+	tctx, cancel := context.WithTimeout(ctx, toolActionTimeout)
+	defer cancel()
+	var cmd *exec.Cmd
+	if h.captureKind == "maim" {
+		cmd = exec.CommandContext(tctx, h.captureTool, "-f", "png")
+	} else {
+		cmd = exec.CommandContext(tctx, h.captureTool, "-window", "root", "png:-")
+	}
+	cmd.Env = h.sandboxEnv()
+	var stdout bytes.Buffer
+	var stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg != "" {
+			return nil, fmt.Errorf("capture failed: %s", msg)
+		}
+		return nil, fmt.Errorf("capture failed: %w", err)
+	}
+	img, err := png.Decode(&stdout)
+	if err != nil {
+		return nil, fmt.Errorf("decode captured PNG: %w", err)
+	}
+	return img, nil
+}
+
+func (h *linuxVirtualHandle) ListWindows(ctx context.Context) ([]WindowInfo, error) {
+	if !h.Alive() {
+		return nil, ErrNoSession
+	}
+	tctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(tctx, "xdotool", "search", "--onlyvisible", "--name", ".")
+	cmd.Env = h.sandboxEnv()
+	out, err := cmd.Output()
+	if err != nil {
+		// Empty display returns exit status 1 with no visible windows.
+		return []WindowInfo{}, nil
+	}
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	windows := make([]WindowInfo, 0, len(lines))
+	for _, rawID := range lines {
+		id := strings.TrimSpace(rawID)
+		if id == "" || len(windows) >= maxVisibleWindows {
+			continue
+		}
+		if _, err := strconv.Atoi(id); err != nil {
+			continue
+		}
+		wi := WindowInfo{ID: id}
+		nameCmd := exec.CommandContext(tctx, "xdotool", "getwindowname", id)
+		nameCmd.Env = h.sandboxEnv()
+		if nameOut, err := nameCmd.Output(); err == nil {
+			wi.Title = sanitizeActionText(string(nameOut), 120)
+		}
+		geomCmd := exec.CommandContext(tctx, "xdotool", "getwindowgeometry", "--shell", id)
+		geomCmd.Env = h.sandboxEnv()
+		if geomOut, err := geomCmd.Output(); err == nil {
+			for _, gl := range strings.Split(string(geomOut), "\n") {
+				kv := strings.SplitN(strings.TrimSpace(gl), "=", 2)
+				if len(kv) != 2 {
+					continue
+				}
+				val, _ := strconv.Atoi(kv[1])
+				switch kv[0] {
+				case "X":
+					wi.X = val
+				case "Y":
+					wi.Y = val
+				case "WIDTH":
+					wi.Width = val
+				case "HEIGHT":
+					wi.Height = val
+				}
+			}
+		}
+		windows = append(windows, wi)
+	}
+	return windows, nil
+}
+
+const atspiDumpScript = `
+import sys
+try:
+    import gi
+    gi.require_version('Atspi', '2.0')
+    from gi.repository import Atspi
+except Exception:
+    sys.exit(0)
+desktop = Atspi.get_desktop(0)
+count = 0
+max_nodes = 80
+def walk(obj, depth):
+    global count
+    if obj is None or count >= max_nodes or depth > 6:
+        return
+    try:
+        role = obj.get_role_name() or ""
+        name = (obj.get_name() or "").strip().replace("\n", " ")[:80]
+    except Exception:
+        return
+    if name and role in ("frame", "window", "push button", "button", "link", "entry", "text", "password text", "menu item", "page tab", "check box", "radio button", "combo box"):
+        print("  " * depth + f"- [{role}] {name}")
+        count += 1
+    try:
+        n = min(obj.get_child_count(), 25)
+    except Exception:
+        return
+    for i in range(n):
+        if count >= max_nodes:
+            break
+        try:
+            walk(obj.get_child_at_index(i), depth + 1)
+        except Exception:
+            pass
+for i in range(min(desktop.get_child_count(), 12)):
+    walk(desktop.get_child_at_index(i), 0)
+`
+
+func (h *linuxVirtualHandle) AccessibilitySummary(ctx context.Context) (string, error) {
+	if !h.Alive() {
+		return "", ErrNoSession
+	}
+	py, err := exec.LookPath("python3")
+	if err != nil {
+		return "", nil
+	}
+	tctx, cancel := context.WithTimeout(ctx, atspiQueryTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(tctx, py, "-c", atspiDumpScript)
+	cmd.Env = h.sandboxEnv()
+	var stdout bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = io.Discard
+	if err := cmd.Run(); err != nil {
+		return "", nil
+	}
+	return truncateUTF8(strings.TrimSpace(stdout.String()), MaxAccessibilityBytes), nil
+}
+
+// Keep unused syscall import guarded cleanly if not directly referenced on some builds.
+var _ = syscall.SIGTERM
