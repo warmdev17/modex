@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/warmdev/modex/internal/hoststate"
@@ -232,6 +234,86 @@ func TestWorkspaceFileAndMediaTicketFlows(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("expected 403 for outside attachment path, got %d", resp.StatusCode)
+	}
+}
+
+type countingRemoteHubConn struct {
+	*fakeRemoteHubConn
+	mu    sync.Mutex
+	reads int
+}
+
+func (c *countingRemoteHubConn) ReadAttachment(ctx context.Context, reqPath string, maxBytes int64) ([]byte, error) {
+	c.mu.Lock()
+	c.reads++
+	c.mu.Unlock()
+	return c.fakeRemoteHubConn.ReadAttachment(ctx, reqPath, maxBytes)
+}
+
+func (c *countingRemoteHubConn) readCount() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.reads
+}
+
+func TestRemoteAttachmentMediaTicketCachesPrefetch(t *testing.T) {
+	remote := &countingRemoteHubConn{
+		fakeRemoteHubConn: newFakeRemoteHubConn("inst-remote", "ssh"),
+	}
+	attPath := `C:\Users\warmdev\.local\state\modex-phone\attachments\pic.png`
+	pngBytes := []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01")
+	remote.files[attPath] = pngBytes
+
+	srv := &Server{
+		activeHostID: "remote-1",
+		hub:          remote,
+		hostGen:      7,
+		mediaTickets: make(map[string]mediaTicket),
+	}
+
+	body, _ := json.Marshal(map[string]string{
+		"source": "attachment",
+		"path":   attPath,
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/media-ticket", bytes.NewReader(body))
+	rec := httptest.NewRecorder()
+	srv.handleCreateMediaTicket(rec, req)
+	var ticket struct {
+		Ticket string `json:"ticket"`
+		URL    string `json:"url"`
+	}
+	if err := json.NewDecoder(rec.Body).Decode(&ticket); err != nil {
+		t.Fatalf("status=%d decode err=%v body=%q", rec.Code, err, rec.Body.String())
+	}
+	if rec.Code != http.StatusOK || ticket.Ticket == "" {
+		t.Fatalf("expected 200 ticket, got status=%d ticket=%+v", rec.Code, ticket)
+	}
+	if got := remote.readCount(); got != 1 {
+		t.Fatalf("expected 1 remote read after ticket creation, got %d", got)
+	}
+
+	serveReq := httptest.NewRequest(http.MethodGet, ticket.URL, nil)
+	serveReq.SetPathValue("ticket", ticket.Ticket)
+	serveRec := httptest.NewRecorder()
+	srv.handleServeMediaTicket(serveRec, serveReq)
+	if serveRec.Code != http.StatusOK || !bytes.Equal(serveRec.Body.Bytes(), pngBytes) {
+		t.Fatalf("expected served png bytes, status=%d len=%d", serveRec.Code, serveRec.Body.Len())
+	}
+	if got := remote.readCount(); got != 1 {
+		t.Fatalf("expected cached media serve without re-reading attachment, got %d reads", got)
+	}
+
+	// Advancing hostGen invalidates the cached payload and ticket.
+	srv.hubMu.Lock()
+	srv.hostGen++
+	srv.clearMediaTickets()
+	srv.hubMu.Unlock()
+	expiredReq := httptest.NewRequest(http.MethodGet, ticket.URL, nil)
+	expiredReq.SetPathValue("ticket", ticket.Ticket)
+	expiredRec := httptest.NewRecorder()
+	srv.handleServeMediaTicket(expiredRec, expiredReq)
+	if expiredRec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 after hostGen bump, got %d", expiredRec.Code)
 	}
 }
 

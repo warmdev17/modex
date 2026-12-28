@@ -17,10 +17,7 @@ func (r *Router) permissionResolved(workspace string, client *acp.Client, p acp.
 	if client == nil || r.clients[workspace] != client || len(r.pending) >= 128 || !client.PermissionPending(p.ID) {
 		return false
 	}
-	for _, c := range r.chats {
-		if c.Workspace != workspace || c.Native != p.SessionID || c.active == "" || c.active != p.TurnID {
-			continue
-		}
+	if c := r.chatByNativeLocked(workspace, p.SessionID); c != nil && c.active != "" && c.active == p.TurnID {
 		token, err := uid()
 		if err != nil {
 			return false

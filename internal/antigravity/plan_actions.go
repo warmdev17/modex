@@ -164,10 +164,10 @@ func (r *Router) handlePlanRespond(ctx context.Context, c *chat, p map[string]js
 		emit:       emit,
 	}
 	r.mu.Lock()
-	r.chats[freshChat.ID] = freshChat
+	r.setChatLocked(freshChat)
 	saveErr := r.saveLocked()
 	if saveErr != nil {
-		delete(r.chats, freshChat.ID)
+		r.deleteChatLocked(freshChat.ID)
 	} else {
 		r.recordTranscriptStatLocked(freshChat, false)
 	}

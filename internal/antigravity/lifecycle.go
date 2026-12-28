@@ -326,9 +326,9 @@ func (r *Router) handleLifecycle(ctx context.Context, c *chat, method string, p 
 			emit:       emit,
 		}
 		r.mu.Lock()
-		r.chats[forkChat.ID] = forkChat
+		r.setChatLocked(forkChat)
 		if err := r.saveLocked(); err != nil {
-			delete(r.chats, forkChat.ID)
+			r.deleteChatLocked(forkChat.ID)
 			r.mu.Unlock()
 			return nil, true, err
 		}

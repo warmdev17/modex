@@ -152,12 +152,23 @@ type readinessCacheEntry struct {
 	epoch uint64
 }
 
+type nativeChatKey struct {
+	workspace string
+	native    string
+}
+
 type Router struct {
 	ctx                      context.Context
 	cancel                   context.CancelFunc
 	binary, workspace, state string
 	mu                       sync.Mutex
 	chats                    map[string]*chat
+	nativeIndex              map[nativeChatKey]*chat
+	saveMu                   sync.Mutex
+	saveSeq                  uint64
+	savedSeq                 uint64
+	deferTitleSave           bool
+	titleSavePending         bool
 	clients                  map[string]*acp.Client
 	clientStarting           map[string]chan struct{}
 	pending                  map[string]pending
@@ -450,7 +461,7 @@ func (r *Router) childEnvironment() []string {
 
 func New(ctx context.Context, binary, defaultWorkspace, stateDir string) *Router {
 	c, cancel := context.WithCancel(ctx)
-	r := &Router{ctx: c, cancel: cancel, binary: binary, workspace: defaultWorkspace, state: filepath.Join(stateDir, "antigravity-threads.json"), chats: map[string]*chat{}, clients: map[string]*acp.Client{}, pending: map[string]pending{}, registration: make(chan struct{}, 1), discoveryLock: make(chan struct{}, 1)}
+	r := &Router{ctx: c, cancel: cancel, binary: binary, workspace: defaultWorkspace, state: filepath.Join(stateDir, "antigravity-threads.json"), chats: map[string]*chat{}, nativeIndex: map[nativeChatKey]*chat{}, clients: map[string]*acp.Client{}, pending: map[string]pending{}, registration: make(chan struct{}, 1), discoveryLock: make(chan struct{}, 1)}
 	data, err := os.ReadFile(r.state)
 	if err != nil && !os.IsNotExist(err) {
 		r.loadErr = errors.New("cannot read Antigravity session state")
@@ -466,7 +477,7 @@ func New(ctx context.Context, binary, defaultWorkspace, stateDir string) *Router
 					break
 				}
 				goal.NormalizeOnLoad(v.Goal)
-				r.chats[v.ID] = &chat{record: v}
+				r.setChatLocked(&chat{record: v})
 			}
 		}
 	}
@@ -615,9 +626,60 @@ func canonicalAllowDeleted(path string) string {
 	}
 }
 
-func (r *Router) saveLocked() error {
+func (r *Router) setChatLocked(c *chat) {
+	if c == nil {
+		return
+	}
+	if r.chats == nil {
+		r.chats = map[string]*chat{}
+	}
+	r.chats[c.ID] = c
+	if c.Workspace != "" && c.Native != "" {
+		if r.nativeIndex == nil {
+			r.nativeIndex = map[nativeChatKey]*chat{}
+		}
+		r.nativeIndex[nativeChatKey{workspace: c.Workspace, native: c.Native}] = c
+	}
+}
+
+func (r *Router) deleteChatLocked(id string) {
+	c := r.chats[id]
+	if c == nil {
+		return
+	}
+	delete(r.chats, id)
+	key := nativeChatKey{workspace: c.Workspace, native: c.Native}
+	if r.nativeIndex != nil && r.nativeIndex[key] == c {
+		delete(r.nativeIndex, key)
+	}
+}
+
+func (r *Router) chatByNativeLocked(workspace, native string) *chat {
+	if workspace == "" || native == "" {
+		return nil
+	}
+	key := nativeChatKey{workspace: workspace, native: native}
+	if r.nativeIndex != nil {
+		if c := r.nativeIndex[key]; c != nil && r.chats[c.ID] == c && c.Workspace == workspace && c.Native == native {
+			return c
+		}
+	}
+	// Fallback for tests that inject entries into r.chats directly.
+	for _, c := range r.chats {
+		if c != nil && c.Workspace == workspace && c.Native == native {
+			if r.nativeIndex == nil {
+				r.nativeIndex = map[nativeChatKey]*chat{}
+			}
+			r.nativeIndex[key] = c
+			return c
+		}
+	}
+	return nil
+}
+
+func (r *Router) snapshotStateLocked() (uint64, []byte, error) {
 	if r.loadErr != nil {
-		return r.loadErr
+		return 0, nil, r.loadErr
 	}
 	records := make([]record, 0, len(r.chats))
 	for _, c := range r.chats {
@@ -626,10 +688,32 @@ func (r *Router) saveLocked() error {
 	sort.Slice(records, func(i, j int) bool { return records[i].ID < records[j].ID })
 	data, e := json.Marshal(records)
 	if e != nil || len(data) > maxState {
-		return errors.New("Antigravity session state exceeds limit")
+		return 0, nil, errors.New("Antigravity session state exceeds limit")
+	}
+	r.saveSeq++
+	return r.saveSeq, data, nil
+}
+
+func (r *Router) writeStateSnapshot(seq uint64, data []byte) error {
+	r.saveMu.Lock()
+	defer r.saveMu.Unlock()
+	if seq < r.savedSeq {
+		return nil
 	}
 	if err := hoststate.WritePrivateFileAtomic(r.state, data); err != nil {
 		return errors.New("cannot save Antigravity session")
+	}
+	r.savedSeq = seq
+	return nil
+}
+
+func (r *Router) saveLocked() error {
+	seq, data, err := r.snapshotStateLocked()
+	if err != nil {
+		return err
+	}
+	if err := r.writeStateSnapshot(seq, data); err != nil {
+		return err
 	}
 	for _, c := range r.chats {
 		c.optionsDirty = false

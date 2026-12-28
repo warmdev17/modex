@@ -261,10 +261,10 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 		rec.ID = prefix + id
 		c := &chat{record: rec, usageModel: usageModel, loaded: true, emit: emit}
 		r.mu.Lock()
-		r.chats[c.ID] = c
+		r.setChatLocked(c)
 		err = r.saveLocked()
 		if err != nil {
-			delete(r.chats, c.ID)
+			r.deleteChatLocked(c.ID)
 		} else {
 			r.recordTranscriptStatLocked(c, false)
 		}

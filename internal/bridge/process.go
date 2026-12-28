@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"os/exec"
+	"sort"
 	"strings"
 	"sync"
 	"syscall"
@@ -17,9 +18,11 @@ import (
 )
 
 const (
-	maxUpstreamFrame       = 16 * 1024 * 1024
-	maxRawUpstreamFrame    = 128 * 1024 * 1024
-	maxCompactedFieldBytes = 256 * 1024
+	maxUpstreamFrame           = 16 * 1024 * 1024
+	maxRawUpstreamFrame        = 128 * 1024 * 1024
+	maxCompactedFieldBytes     = 256 * 1024
+	maxListCacheEntries        = 24
+	maxBackgroundListRefreshes = 2
 )
 
 var errUpstreamFrameTooLarge = errors.New("app-server frame exceeds 16 MiB limit; refresh state, do not replay uncertain commands")
@@ -69,10 +72,11 @@ func containsASCIIFold(s, sub string) bool {
 // Process owns one app-server. A failed/timed-out exchange closes it rather than
 // retrying an operation whose outcome may be unknown.
 type cachedListEntry struct {
-	method string
-	params any
-	raw    json.RawMessage
-	at     time.Time
+	method   string
+	params   any
+	raw      json.RawMessage
+	at       time.Time
+	lastUsed time.Time
 }
 
 type listFlight struct {
@@ -119,6 +123,46 @@ func (p *Process) invalidateListCachePrefix(prefix string) {
 	p.listCacheMu.Unlock()
 }
 
+func (p *Process) putListCacheLocked(cacheKey string, entry cachedListEntry) {
+	if p.listCache == nil {
+		p.listCache = make(map[string]cachedListEntry)
+	}
+	if entry.lastUsed.IsZero() {
+		entry.lastUsed = entry.at
+	}
+	p.listCache[cacheKey] = entry
+	if len(p.listCache) <= maxListCacheEntries {
+		return
+	}
+	now := time.Now()
+	if p.listCacheTTL > 0 {
+		for k, e := range p.listCache {
+			if k != cacheKey && now.Sub(e.at) >= p.listCacheTTL {
+				delete(p.listCache, k)
+			}
+		}
+	}
+	for len(p.listCache) > maxListCacheEntries {
+		var oldestKey string
+		var oldestEntry cachedListEntry
+		for k, e := range p.listCache {
+			if k == cacheKey {
+				continue
+			}
+			if oldestKey == "" ||
+				e.lastUsed.Before(oldestEntry.lastUsed) ||
+				(e.lastUsed.Equal(oldestEntry.lastUsed) && e.at.Before(oldestEntry.at)) {
+				oldestKey = k
+				oldestEntry = e
+			}
+		}
+		if oldestKey == "" {
+			break
+		}
+		delete(p.listCache, oldestKey)
+	}
+}
+
 func (p *Process) refreshCachedListPrefix(prefix string) {
 	p.listCacheMu.Lock()
 	ttl := p.listCacheTTL
@@ -129,19 +173,43 @@ func (p *Process) refreshCachedListPrefix(prefix string) {
 	if p.listRefreshing == nil {
 		p.listRefreshing = make(map[string]bool)
 	}
-	var targets []struct {
-		key    string
-		method string
-		params any
+	type candidate struct {
+		key      string
+		method   string
+		params   any
+		at       time.Time
+		lastUsed time.Time
 	}
+	var matching []candidate
 	for k, entry := range p.listCache {
-		if strings.HasPrefix(k, prefix) && !p.listRefreshing[k] {
-			p.listRefreshing[k] = true
-			targets = append(targets, struct {
-				key    string
-				method string
-				params any
-			}{k, entry.method, entry.params})
+		if strings.HasPrefix(k, prefix) {
+			matching = append(matching, candidate{
+				key:      k,
+				method:   entry.method,
+				params:   entry.params,
+				at:       entry.at,
+				lastUsed: entry.lastUsed,
+			})
+		}
+	}
+	sort.Slice(matching, func(i, j int) bool {
+		if !matching[i].lastUsed.Equal(matching[j].lastUsed) {
+			return matching[i].lastUsed.After(matching[j].lastUsed)
+		}
+		if !matching[i].at.Equal(matching[j].at) {
+			return matching[i].at.After(matching[j].at)
+		}
+		return matching[i].key < matching[j].key
+	})
+	var targets []candidate
+	for i, c := range matching {
+		if i < maxBackgroundListRefreshes {
+			if !p.listRefreshing[c.key] {
+				p.listRefreshing[c.key] = true
+				targets = append(targets, c)
+			}
+		} else {
+			delete(p.listCache, c.key)
 		}
 	}
 	p.listCacheMu.Unlock()
@@ -173,15 +241,14 @@ func (p *Process) runBackgroundListRefresh(cacheKey, method string, params any) 
 	}
 	p.listCacheMu.Lock()
 	if p.listCacheTTL > 0 && p.listEpoch == startEpoch {
-		if p.listCache == nil {
-			p.listCache = make(map[string]cachedListEntry)
-		}
-		p.listCache[cacheKey] = cachedListEntry{
-			method: method,
-			params: params,
-			raw:    append(json.RawMessage(nil), raw...),
-			at:     time.Now(),
-		}
+		now := time.Now()
+		p.putListCacheLocked(cacheKey, cachedListEntry{
+			method:   method,
+			params:   params,
+			raw:      append(json.RawMessage(nil), raw...),
+			at:       now,
+			lastUsed: now,
+		})
 	}
 	p.listCacheMu.Unlock()
 }
@@ -382,8 +449,11 @@ func (p *Process) callEvents(ctx context.Context, method string, params any, onN
 		ttl := p.listCacheTTL
 		if ttl > 0 {
 			if entry, ok := p.listCache[cacheKey]; ok {
-				age := time.Since(entry.at)
+				now := time.Now()
+				age := now.Sub(entry.at)
 				if age < ttl {
+					entry.lastUsed = now
+					p.listCache[cacheKey] = entry
 					copied := append(json.RawMessage(nil), entry.raw...)
 					if age >= ttl/2 {
 						if p.listRefreshing == nil {
@@ -424,15 +494,14 @@ func (p *Process) callEvents(ctx context.Context, method string, params any, onN
 			flight.err = err
 			delete(p.listInFlight, cacheKey)
 			if err == nil && p.listCacheTTL > 0 && p.listEpoch == startEpoch {
-				if p.listCache == nil {
-					p.listCache = make(map[string]cachedListEntry)
-				}
-				p.listCache[cacheKey] = cachedListEntry{
-					method: method,
-					params: params,
-					raw:    append(json.RawMessage(nil), raw...),
-					at:     time.Now(),
-				}
+				now := time.Now()
+				p.putListCacheLocked(cacheKey, cachedListEntry{
+					method:   method,
+					params:   params,
+					raw:      append(json.RawMessage(nil), raw...),
+					at:       now,
+					lastUsed: now,
+				})
 			}
 			close(flight.done)
 			p.listCacheMu.Unlock()
