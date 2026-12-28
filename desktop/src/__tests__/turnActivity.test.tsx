@@ -293,4 +293,16 @@ describe('Unified Antigravity Turn Activity', () => {
     expect(stepToggle.getAttribute('aria-expanded')).toBe('true');
     expect(container.querySelector('.mx-step-detail-content')?.textContent).toBe(longCmd);
   });
+
+  it('nests timeline rows inside an inset scroll container within the rounded steps card', () => {
+    const { container } = render(
+      <ActivitySteps
+        t={t}
+        tools={[{ id: 'cmd-scroll', kind: 'command', title: 'echo hi', status: 'completed' }]}
+        durationMs={1200}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: /echo hi/i }));
+    expect(container.querySelector('.mx-steps-list > .mx-steps-list-scroll > .mx-step-item')).toBeTruthy();
+  });
 });

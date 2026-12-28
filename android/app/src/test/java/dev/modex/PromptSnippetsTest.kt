@@ -9,7 +9,7 @@ class PromptSnippetsTest {
         assertEquals("quick-review", normalizeSnippetName(" /Quick Review!! "))
         assertEquals("fix-api", normalizeSnippetName("fix\\api/"))
         assertEquals("", normalizeSnippetName("///"))
-        assertTrue(normalizeSnippetName("a".repeat(80)).length <= 48)
+        assertEquals(64, normalizeSnippetName("a".repeat(80)).length)
 
         assertEquals(listOf("review", "go", "bug"), normalizeSnippetTags("#Review, go  #bug, review"))
         assertEquals(8, normalizeSnippetTags((1..12).joinToString(",") { "t$it" }).size)

@@ -2,8 +2,8 @@ package dev.modex
 
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
-import android.os.Build
+import androidx.core.content.edit
+import androidx.core.net.toUri
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
@@ -483,16 +483,12 @@ private class AndroidAppUpdateHost(private val appContext: Context) : AppUpdateH
         }.getOrDefault(BuildConfig.VERSION_NAME to BuildConfig.VERSION_CODE.toLong())
 
     override fun canRequestPackageInstalls(): Boolean =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            appContext.packageManager.canRequestPackageInstalls()
-        } else {
-            true
-        }
+        appContext.packageManager.canRequestPackageInstalls()
 
     override fun readLastCheckedAtMs(): Long = prefs.getLong("last_checked_at_ms", 0L)
 
     override fun writeLastCheckedAtMs(timestampMs: Long) {
-        prefs.edit().putLong("last_checked_at_ms", timestampMs).apply()
+        prefs.edit { putLong("last_checked_at_ms", timestampMs) }
     }
 }
 
@@ -819,12 +815,12 @@ internal class AppUpdateManager internal constructor(
             }
             return
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !ctx.packageManager.canRequestPackageInstalls()) {
+        if (!ctx.packageManager.canRequestPackageInstalls()) {
             pendingInstallAfterGrant = true
             postState { it.copy(phase = AppUpdatePhase.PERMISSION_REQUIRED, error = "") }
             val permIntent = Intent(
                 Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                Uri.parse("package:${ctx.packageName}"),
+                "package:${ctx.packageName}".toUri(),
             ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             runCatching { activityContext.startActivity(permIntent) }.onFailure { err ->
                 postState { it.copy(phase = AppUpdatePhase.ERROR, error = cleanError(err.message, "Could not open install permission settings.")) }
@@ -864,7 +860,7 @@ internal class AppUpdateManager internal constructor(
         if (!url.startsWith("https://", ignoreCase = true)) return
         runCatching {
             activityContext.startActivity(
-                Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                Intent(Intent.ACTION_VIEW, url.toUri()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             )
         }
     }

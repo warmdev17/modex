@@ -71,6 +71,7 @@ internal class PreviewHostBridge(
     val sendOrchestratorAnnotationFollowUp: (params: JSONObject) -> Long?,
     val onSetOrchestratorActionBusy: (Boolean) -> Unit,
     val onSetOrchestratorRunError: (String) -> Unit,
+    val previewCacheDir: () -> java.io.File? = { null },
 )
 
 internal class PreviewStateHolder(
@@ -500,7 +501,11 @@ internal class PreviewStateHolder(
                     composeAnnotatedBitmapBytes(submission.bitmap, submission.strokes)
                 }
                 val uploaded = withContext(Dispatchers.IO) {
-                    currentTransport.uploadAttachment(currentConn.state, fileName, ByteArrayInputStream(bytes)) {}
+                    val result = currentTransport.uploadAttachment(currentConn.state, fileName, ByteArrayInputStream(bytes)) {}
+                    host.previewCacheDir()?.let { cache ->
+                        runCatching { seedUploadedAttachmentCacheBytes(cache, currentConn.toString(), result, bytes) }
+                    }
+                    result
                 }
                 if (annotationGeneration != sendGen || host.activeTransport() !== currentTransport || !host.isConnected() ||
                     host.selectedThread() != selected || host.ownedThread() != selected ||
@@ -606,7 +611,11 @@ internal class PreviewStateHolder(
                     composeAnnotatedBitmapBytes(submission.bitmap, submission.strokes)
                 }
                 val uploaded = withContext(Dispatchers.IO) {
-                    currentTransport.uploadAttachment(currentConn.state, fileName, ByteArrayInputStream(bytes)) {}
+                    val result = currentTransport.uploadAttachment(currentConn.state, fileName, ByteArrayInputStream(bytes)) {}
+                    host.previewCacheDir()?.let { cache ->
+                        runCatching { seedUploadedAttachmentCacheBytes(cache, currentConn.toString(), result, bytes) }
+                    }
+                    result
                 }
                 if (annotationGeneration != sendGen || host.activeTransport() !== currentTransport || !host.isConnected() ||
                     host.connectionGeneration() != originConnGen || orchestratorRunId != orchRunId

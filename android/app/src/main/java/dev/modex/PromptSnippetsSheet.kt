@@ -16,9 +16,11 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -36,9 +38,17 @@ internal fun PromptSnippetsSheet(
     onDelete: (String) -> Unit,
     onTogglePin: ((String) -> Unit)? = null,
     onMove: ((name: String, delta: Int) -> Unit)? = null,
+    hostSynced: Boolean = false,
+    syncError: String = "",
+    onClearSyncError: (() -> Unit)? = null,
+    onRefreshHost: (() -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val palette = LocalModexPalette.current
+    val latestOnRefreshHost by rememberUpdatedState(onRefreshHost)
+    LaunchedEffect(Unit) {
+        latestOnRefreshHost?.invoke()
+    }
     var search by remember { mutableStateOf("") }
     var editing by remember { mutableStateOf(false) }
     var slugInput by remember { mutableStateOf("") }
@@ -75,7 +85,11 @@ internal fun PromptSnippetsSheet(
         ) {
             Text(
                 if (editing) {
-                    tr("Save reusable prompts on this device", "Lưu mẫu prompt dùng lại trên thiết bị này")
+                    if (hostSynced) {
+                        tr("Saved on device and synced with host", "Lưu trên thiết bị và đồng bộ với host")
+                    } else {
+                        tr("Save reusable prompts on this device", "Lưu mẫu prompt dùng lại trên thiết bị này")
+                    }
                 } else {
                     tr(
                         if (onInsert != null) "Tap a snippet to insert into your draft" else "Tap a snippet to copy",
@@ -85,6 +99,31 @@ internal fun PromptSnippetsSheet(
                 style = MaterialTheme.typography.bodySmall,
                 color = palette.subtext,
             )
+
+            if (syncError.isNotBlank()) {
+                SheetGroupCard {
+                    Row(
+                        Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            syncError,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.danger,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (onClearSyncError != null) {
+                            TextButton(
+                                onClick = onClearSyncError,
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
+                                Text(tr("Dismiss", "Đóng"), color = palette.subtext)
+                            }
+                        }
+                    }
+                }
+            }
 
             if (editing) {
                 ModexTextField(
@@ -263,9 +302,9 @@ internal fun PromptSnippetsSheet(
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
                                             )
-                                            if (item.title.isNotBlank()) {
+                                            if (item.title.isNotBlank() || item.description.isNotBlank()) {
                                                 Text(
-                                                    item.title,
+                                                    item.title.ifBlank { item.description },
                                                     style = MaterialTheme.typography.bodySmall,
                                                     fontWeight = FontWeight.Medium,
                                                     color = palette.text,

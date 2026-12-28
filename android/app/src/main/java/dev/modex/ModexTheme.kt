@@ -25,6 +25,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -53,6 +55,7 @@ import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
@@ -185,8 +188,10 @@ private tailrec fun findDialogWindow(view: View?): Window? {
 internal fun SyncDialogSystemBars(
     palette: ModexPalette = LocalModexPalette.current,
     clearDimBehind: Boolean = false,
+    blurBehindRadius: Dp = 0.dp,
 ) {
     val view = LocalView.current
+    val density = LocalDensity.current
     val lightBars = shouldUseLightSystemBars(palette)
     SideEffect {
         val window = findDialogWindow(view) ?: return@SideEffect
@@ -207,6 +212,23 @@ internal fun SyncDialogSystemBars(
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             window.isNavigationBarContrastEnforced = false
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val blurPx = with(density) { blurBehindRadius.roundToPx() }.coerceIn(0, 150)
+            val lp = window.attributes
+            if (blurPx > 0) {
+                window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+                if (lp.blurBehindRadius != blurPx) {
+                    lp.blurBehindRadius = blurPx
+                    window.attributes = lp
+                }
+            } else {
+                window.clearFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+                if (lp.blurBehindRadius != 0) {
+                    lp.blurBehindRadius = 0
+                    window.attributes = lp
+                }
+            }
         }
         val controller = WindowCompat.getInsetsController(window, window.decorView)
         controller.isAppearanceLightStatusBars = lightBars
@@ -387,16 +409,39 @@ internal fun computeChromeEdgeFadeStops(
     )
 }
 
+internal data class ChromeEdgeFadePeekAlphas(
+    val innerPeekAlpha: Float,
+    val outerEdgeAlpha: Float,
+)
+
+internal fun chromeEdgeFadePeekAlphas(
+    palette: ModexPalette,
+    enhancedEffects: Boolean = true,
+): ChromeEdgeFadePeekAlphas = when {
+    !enhancedEffects && palette.isDark -> ChromeEdgeFadePeekAlphas(innerPeekAlpha = 0.16f, outerEdgeAlpha = 0.03f)
+    !enhancedEffects -> ChromeEdgeFadePeekAlphas(innerPeekAlpha = 0.20f, outerEdgeAlpha = 0.04f)
+    palette.isDark -> ChromeEdgeFadePeekAlphas(innerPeekAlpha = 0.24f, outerEdgeAlpha = 0.05f)
+    else -> ChromeEdgeFadePeekAlphas(innerPeekAlpha = 0.30f, outerEdgeAlpha = 0.07f)
+}
+
 @Composable
 internal fun Modifier.modexChromeEdgeFade(
     topClearance: Dp = 0.dp,
     bottomClearance: Dp = 0.dp,
-    topFadeSpan: Dp = 10.dp,
-    bottomFadeLead: Dp = 10.dp,
+    topFadeSpan: Dp = 16.dp,
+    bottomFadeLead: Dp = 16.dp,
     bottomFadeInset: Dp = 0.dp,
 ): Modifier {
     if (LocalModexUiStyle.current != ModexUiStyle.GLASSY) return this
     if (topClearance <= 0.dp && bottomClearance <= 0.dp) return this
+    val palette = LocalModexPalette.current
+    val enhancedEffects = LocalModexEnhancedEffects.current
+    val liveBlur = LocalLiquidGlassBackdrop.current?.active == true
+    val peek = if (liveBlur) {
+        ChromeEdgeFadePeekAlphas(innerPeekAlpha = 0.92f, outerEdgeAlpha = 0.25f)
+    } else {
+        chromeEdgeFadePeekAlphas(palette = palette, enhancedEffects = enhancedEffects)
+    }
     return this
         .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
         .drawWithContent {
@@ -415,16 +460,16 @@ internal fun Modifier.modexChromeEdgeFade(
             )
             val stops = ArrayList<Pair<Float, Color>>(6)
             if (topClearPx > 0f) {
-                stops.add(0f to Color.Transparent)
-                stops.add(s.topZeroFrac to Color.Transparent)
+                stops.add(0f to Color.Black.copy(alpha = peek.outerEdgeAlpha))
+                stops.add(s.topZeroFrac to Color.Black.copy(alpha = peek.innerPeekAlpha))
                 stops.add(s.topFullFrac to Color.Black)
             } else {
                 stops.add(0f to Color.Black)
             }
             if (bottomClearPx > 0f) {
                 stops.add(s.botFullFrac to Color.Black)
-                stops.add(s.botZeroFrac to Color.Transparent)
-                stops.add(1f to Color.Transparent)
+                stops.add(s.botZeroFrac to Color.Black.copy(alpha = peek.innerPeekAlpha))
+                stops.add(1f to Color.Black.copy(alpha = peek.outerEdgeAlpha))
             } else {
                 stops.add(1f to Color.Black)
             }
@@ -456,9 +501,9 @@ internal fun modexGlassInnerControlColor(
     }
     return when {
         !enhancedEffects && palette.isDark -> lerp(palette.surface, Color.White, 0.14f).copy(alpha = 0.34f)
-        !enhancedEffects -> lerp(palette.base, Color.White, 0.55f).copy(alpha = 0.70f)
+        !enhancedEffects -> lerp(palette.surface, palette.text, 0.05f).copy(alpha = 0.56f)
         palette.isDark -> lerp(palette.surface, Color.White, 0.20f).copy(alpha = 0.22f)
-        else -> lerp(palette.base, Color.White, 0.72f).copy(alpha = 0.50f)
+        else -> lerp(palette.surface, palette.text, 0.06f).copy(alpha = 0.46f)
     }
 }
 
@@ -1328,33 +1373,94 @@ internal fun ModexGlassTopBar(
     val uiStyle = LocalModexUiStyle.current
     val enhanced = LocalModexEnhancedEffects.current
     val glassy = uiStyle == ModexUiStyle.GLASSY
-    Surface(
-        color = if (glassy) Color.Transparent else palette.base,
-        contentColor = palette.text,
-        tonalElevation = 0.dp,
-        shadowElevation = 0.dp,
-        modifier = modifier.fillMaxWidth(),
+    val liveBlur = glassy && LocalLiquidGlassBackdrop.current?.active == true
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .let { if (liveBlur) it.modexLiquidGlassEdgeCurtain(fromTop = true) else it },
     ) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .let {
-                    if (glassy) {
-                        it.background(modexGlassEdgeBarBrush(palette, uiStyle, enhanced, fromTop = true))
-                    } else {
-                        it
-                    }
-                },
+        Surface(
+            color = if (glassy) Color.Transparent else palette.base,
+            contentColor = palette.text,
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp,
+            modifier = Modifier.fillMaxWidth(),
         ) {
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .let { if (applyStatusBarPadding) it.statusBarsPadding() else it }
-                    .let { if (applyHorizontalCutoutPadding) it.modexSymmetricCutoutHorizontalPadding() else it },
-                content = content,
-            )
-            if (showDivider && !glassy) {
-                ModexGlassTopBarDivider(palette, uiStyle, enhanced)
+                    .let {
+                        if (glassy && !liveBlur) {
+                            it.background(modexGlassEdgeBarBrush(palette, uiStyle, enhanced, fromTop = true))
+                        } else {
+                            it
+                        }
+                    },
+            ) {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .let { if (applyStatusBarPadding) it.statusBarsPadding() else it }
+                        .let { if (applyHorizontalCutoutPadding) it.modexSymmetricCutoutHorizontalPadding() else it },
+                    content = content,
+                )
+                if (showDivider && !glassy) {
+                    ModexGlassTopBarDivider(palette, uiStyle, enhanced)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ModexGlassBottomBar(
+    modifier: Modifier = Modifier,
+    applyNavigationBarPadding: Boolean = true,
+    applyImePadding: Boolean = false,
+    applyHorizontalCutoutPadding: Boolean = true,
+    showDivider: Boolean = true,
+    subtle: Boolean = false,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val palette = LocalModexPalette.current
+    val uiStyle = LocalModexUiStyle.current
+    val enhanced = LocalModexEnhancedEffects.current
+    val glassy = uiStyle == ModexUiStyle.GLASSY
+    val liveBlur = glassy && LocalLiquidGlassBackdrop.current?.active == true
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .let { if (liveBlur) it.modexLiquidGlassEdgeCurtain(fromTop = false, subtle = subtle) else it },
+    ) {
+        Surface(
+            color = if (glassy) Color.Transparent else palette.mantle,
+            contentColor = palette.text,
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .let {
+                        if (glassy && !liveBlur) {
+                            it.background(modexGlassEdgeBarBrush(palette, uiStyle, enhanced, fromTop = false))
+                        } else {
+                            it
+                        }
+                    },
+            ) {
+                if (showDivider && !glassy) {
+                    HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
+                }
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .let { if (applyNavigationBarPadding) it.navigationBarsPadding() else it }
+                        .let { if (applyImePadding) it.imePadding() else it }
+                        .let { if (applyHorizontalCutoutPadding) it.modexSymmetricCutoutHorizontalPadding() else it },
+                    content = content,
+                )
             }
         }
     }

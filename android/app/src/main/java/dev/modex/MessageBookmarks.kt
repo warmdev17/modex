@@ -1,5 +1,7 @@
 package dev.modex
 
+import androidx.core.content.edit
+
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.compose.foundation.Canvas
@@ -78,11 +80,11 @@ internal class SharedPreferencesKeyValueStorage(
         prefs.getString(key, defaultValue)
 
     override fun putString(key: String, value: String) {
-        prefs.edit().putString(key, value).apply()
+        prefs.edit { putString(key, value) }
     }
 
     override fun remove(key: String) {
-        prefs.edit().remove(key).apply()
+        prefs.edit { remove(key) }
     }
 }
 

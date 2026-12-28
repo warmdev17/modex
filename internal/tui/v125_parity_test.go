@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -654,5 +655,159 @@ func TestLiveTurnCompletedDurationIntoInsights(t *testing.T) {
 		if msg.ID == "a4" && msg.Duration != 0 {
 			t.Fatalf("a4 unreasonable duration without start = %v, want 0", msg.Duration)
 		}
+	}
+}
+
+func TestCrossThreadJumpScrollsAfterOpenAndClearsOnError(t *testing.T) {
+	m := NewModel(context.Background(), Options{StateDir: t.TempDir()})
+	m.width = 100
+	m.height = 24
+	m.connected = true
+	m.hub = newFakeHubTransport("inst-jump")
+	m.threadID = "t-cur"
+	m.sessions = []SessionItem{
+		{ID: "t-cur", Agent: "codex", Title: "Current"},
+		{ID: "t-other", Agent: "codex", Title: "Other"},
+	}
+
+	_ = m.jumpToThreadMessage("t-other", "m-target")
+	if m.pendingJumpThreadID != "t-other" || m.pendingJumpMsgID != "m-target" {
+		t.Fatalf("pending jump not recorded: thread=%q msg=%q", m.pendingJumpThreadID, m.pendingJumpMsgID)
+	}
+
+	// Build a long transcript where m-target sits near the top so jumping increases scrollOffset > 0.
+	msgs := make([]ChatMessage, 0, 30)
+	for i := 0; i < 30; i++ {
+		id := fmt.Sprintf("m-%d", i)
+		text := fmt.Sprintf("Message line %d with several words so transcript exceeds viewport height comfortably.", i)
+		if i == 2 {
+			id = "m-target"
+			text = "Target search hit needle across threads"
+		}
+		role := "assistant"
+		if i%2 == 0 {
+			role = "user"
+		}
+		msgs = append(msgs, ChatMessage{ID: id, Role: role, Text: text})
+	}
+	m.applyOpenedThread(threadOpenedMsg{
+		gen:      m.openGen,
+		threadID: "t-other",
+		agent:    "codex",
+		messages: msgs,
+	})
+	if m.pendingJumpMsgID != "" || m.pendingJumpThreadID != "" {
+		t.Fatalf("pending jump not cleared after applyOpenedThread: thread=%q msg=%q", m.pendingJumpThreadID, m.pendingJumpMsgID)
+	}
+	if m.scrollOffset == 0 {
+		t.Fatalf("expected scrollOffset > 0 after cross-thread jump to early message, got 0")
+	}
+
+	// Manual beginThreadLoading clears any stale pending jump.
+	_ = m.jumpToThreadMessage("t-cur", "m-stale")
+	m.beginThreadLoading("codex", "t-other", "Other")
+	if m.pendingJumpMsgID != "" || m.pendingJumpThreadID != "" {
+		t.Fatalf("beginThreadLoading did not clear pending jump: thread=%q msg=%q", m.pendingJumpThreadID, m.pendingJumpMsgID)
+	}
+
+	// Escape cancel while loading clears pending jump.
+	_ = m.jumpToThreadMessage("t-other", "m-esc")
+	m.hasOpenedThread = true
+	_, _ = m.handleKey(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.pendingJumpMsgID != "" || m.pendingJumpThreadID != "" {
+		t.Fatalf("Escape cancel did not clear pending jump: thread=%q msg=%q", m.pendingJumpThreadID, m.pendingJumpMsgID)
+	}
+
+	// Disconnection clears pending jump.
+	_ = m.jumpToThreadMessage("t-other", "m-disc")
+	_, _ = m.Update(hubDisconnectedMsg{hostGen: m.hostGen})
+	if m.pendingJumpMsgID != "" || m.pendingJumpThreadID != "" {
+		t.Fatalf("hubDisconnectedMsg did not clear pending jump: thread=%q msg=%q", m.pendingJumpThreadID, m.pendingJumpMsgID)
+	}
+
+	// resetToHomeDiscardSession clears pending jump.
+	m.connected = true
+	_ = m.jumpToThreadMessage("t-other", "m-reset")
+	_ = m.resetToHomeDiscardSession()
+	if m.pendingJumpMsgID != "" || m.pendingJumpThreadID != "" {
+		t.Fatalf("resetToHomeDiscardSession did not clear pending jump: thread=%q msg=%q", m.pendingJumpThreadID, m.pendingJumpMsgID)
+	}
+}
+
+func TestBookmarkOverlayOptionsUsesCacheAndCapsRead(t *testing.T) {
+	dir := t.TempDir()
+	m := NewModel(context.Background(), Options{StateDir: dir})
+	m.threadID = "t1"
+	m.messages = []ChatMessage{{ID: "m1", Role: "assistant", Text: "Cached bookmark reply"}}
+	if err := m.addBookmarkEntry(BookmarkEntry{ThreadID: "t1", MessageID: "m1", Role: "assistant", Snippet: "Cached bookmark reply", ThreadTitle: "One"}); err != nil {
+		t.Fatalf("addBookmarkEntry: %v", err)
+	}
+	m.openBookmarksOverlay()
+	opts := m.bookmarkOverlayOptions()
+	if len(opts) != 1 || opts[0].Disabled {
+		t.Fatalf("unexpected initial bookmark options: %+v", opts)
+	}
+
+	// Overwrite disk file with corrupt data; cached overlay render must keep returning the in-memory list with zero disk read,
+	// and saving must refuse to overwrite corrupt data.
+	path := m.bookmarksFilePath()
+	corruptBytes := []byte("{corrupt")
+	if err := os.WriteFile(path, corruptBytes, 0o600); err != nil {
+		t.Fatalf("corrupt write: %v", err)
+	}
+	cached := m.bookmarkOverlayOptions()
+	if len(cached) != 1 || cached[0].ID != opts[0].ID {
+		t.Fatalf("expected bookmarkOverlayOptions to use in-memory cache, got %+v", cached)
+	}
+	if err := m.saveBookmarksForActiveHost([]BookmarkEntry{{ThreadID: "t2", MessageID: "m2", Snippet: "Must not overwrite"}}); err == nil {
+		t.Fatal("expected saveBookmarksForActiveHost to fail on corrupt bookmarks.json")
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != string(corruptBytes) {
+		t.Fatalf("corrupt bookmarks.json was altered: got=%q err=%v", got, err)
+	}
+
+	// Oversized bookmarks.json (> 2 MiB) is rejected safely by readBookmarkStore and never overwritten.
+	big := make([]byte, maxBookmarkFileBytes+10)
+	for i := range big {
+		big[i] = ' '
+	}
+	if err := os.WriteFile(path, big, 0o600); err != nil {
+		t.Fatalf("oversized write: %v", err)
+	}
+	store, err := readBookmarkStore(path)
+	if err == nil || len(store.Hosts) != 0 {
+		t.Fatalf("expected oversized bookmarks file to return error and empty store, got err=%v hosts=%d", err, len(store.Hosts))
+	}
+	if err := m.saveBookmarksForActiveHost([]BookmarkEntry{{ThreadID: "t2", MessageID: "m2", Snippet: "Must not overwrite"}}); err == nil {
+		t.Fatal("expected saveBookmarksForActiveHost to fail on oversized bookmarks.json")
+	}
+	if fi, err := os.Stat(path); err != nil || fi.Size() != int64(len(big)) {
+		t.Fatalf("oversized bookmarks.json size changed: fi=%v err=%v", fi, err)
+	}
+
+	// Host-keyed bookmark cache isolates entries across hosts.
+	isoDir := t.TempDir()
+	hm := NewModel(context.Background(), Options{StateDir: isoDir})
+	hm.activeHostID = "host-a"
+	hm.activeHostName = "Host A"
+	if err := hm.addBookmarkEntry(BookmarkEntry{ThreadID: "ta", MessageID: "ma", Snippet: "Alpha"}); err != nil {
+		t.Fatalf("add host-a bookmark: %v", err)
+	}
+	hm.activeHostID = "host-b"
+	hm.activeHostName = "Host B"
+	if err := hm.addBookmarkEntry(BookmarkEntry{ThreadID: "tb", MessageID: "mb", Snippet: "Beta"}); err != nil {
+		t.Fatalf("add host-b bookmark: %v", err)
+	}
+	hm.activeHostID = "host-a"
+	hm.openBookmarksOverlay()
+	aOpts := hm.bookmarkOverlayOptions()
+	if len(aOpts) != 1 || aOpts[0].Subtitle != "Alpha" {
+		t.Fatalf("expected host-a bookmark isolation, got %+v", aOpts)
+	}
+	hm.activeHostID = "host-b"
+	hm.openBookmarksOverlay()
+	bOpts := hm.bookmarkOverlayOptions()
+	if len(bOpts) != 1 || bOpts[0].Subtitle != "Beta" {
+		t.Fatalf("expected host-b bookmark isolation, got %+v", bOpts)
 	}
 }

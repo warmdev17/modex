@@ -1,5 +1,7 @@
 package dev.modex
 
+import androidx.core.content.edit
+
 import android.app.Application
 import android.content.Context
 import android.content.Intent
@@ -29,7 +31,9 @@ private val UNCERTAIN_WRITE_METHODS = setOf(
     "turn/start", "turn/steer", "turn/interrupt",
     "decision/respond", "plans/respond", "threads/permissions",
     "threads/goal/set", "threads/goal/clear", "checkpoints/restore",
-    "git/stage", "git/discard", "git/checkout", "git/stash", "git/commit", "git/push",
+    "git/stage", "git/stage_hunk", "git/discard", "git/discard_hunk",
+    "git/checkout", "git/stash", "git/commit", "git/push",
+    "snippets/upsert", "snippets/delete",
     "accounts/switch", "accounts/create", "accounts/delete", "orchestrator/config/set",
     "orchestrator/run/start", "orchestrator/run/approve", "orchestrator/run/retry", "orchestrator/run/followup", "orchestrator/run/cleanup", "orchestrator/run/delete",
 )
@@ -407,12 +411,17 @@ internal fun ModexViewModel.cacheVisibleHistoryImpl() {
 }
 
 internal suspend fun ModexViewModel.attachmentFileImpl(file: Attachment): File = withContext(Dispatchers.IO) {
+    val cache = File(getApplication<Application>().cacheDir, "attachment-preview")
+    val cachedHost = config ?: savedConnection
+    if (cachedHost != null) {
+        findUploadedAttachmentCache(cache, cachedHost.toString(), file)?.let { return@withContext it }
+    }
     if (connecting) withTimeout(20000) {
         snapshotFlow { connected || !connecting }.first { it }
     }
     check(connected) { "Reconnect to open this attachment." }
     val host = config ?: error("Reconnect to open this attachment.")
-    val cache = File(getApplication<Application>().cacheDir, "attachment-preview")
+    findUploadedAttachmentCache(cache, host.toString(), file)?.let { return@withContext it }
     transport?.downloadAttachment(file, cache, host.toString(), currentCoroutineContext().let { job -> { job.ensureActive() } }) ?: error("Reconnect to open this attachment.")
 }
 
@@ -596,7 +605,11 @@ internal fun ModexViewModel.sleepForBackgroundIdleImpl() {
     projectCreating = false
     agentsLoading = false
     agentsDiscovered = false
+    agentsDiscoverAttempted = false
     projectCreateRequests.clear()
+    snippetRequests.clear()
+    snippetSyncSeq++
+    hostSnippetsError = ""
     hostOps.resetHostReloadState()
     hostOps.resetHostStorageState()
     hostOps.resetHostUpdateState()
@@ -641,9 +654,7 @@ internal fun ModexViewModel.forgetImpl() {
     runCatching {
         getApplication<Application>()
             .getSharedPreferences(followUpQueuesPrefsName(storageName), Context.MODE_PRIVATE)
-            .edit()
-            .clear()
-            .apply()
+            .edit { clear() }
     }
     pendingAutoSend = null
     attachments.clear(); sentAttachmentPaths.clear(); steeringDrafts.clear(); modelChoices = emptyMap(); hostChoice = ModelChoice()
@@ -657,6 +668,7 @@ internal fun ModexViewModel.forgetImpl() {
     resetCatalogueCacheImpl(clearVisible = true)
     chatAgents = listOf(ChatAgent(CODEX_AGENT, "Codex", true))
     journal = JournalState(); config = null; savedConnection = null; pending.clear(); handledPlans = emptySet(); planSending = false; sessions.reset(); decisions = emptyList(); answeringDecisionIds = emptySet(); threads = emptyList()
+    snippetRequests.clear(); snippetSyncSeq++; hostSnippetsSupported = true; hostSnippetsError = ""
 }
 
 internal fun ModexViewModel.importKeyImpl(bytes: ByteArray) {
@@ -682,6 +694,10 @@ internal fun ModexViewModel.clearJournalStateImpl(replacement: JournalState = Jo
     pendingAutoSend = null
     projectsListGeneration++
     projectListRequests.clear()
+    snippetRequests.clear()
+    snippetSyncSeq++
+    hostSnippetsSupported = true
+    hostSnippetsError = ""
     antigravityTitleEventRequests.clear()
     queuedAnswerRequests.clear()
     sentAttachmentPaths.clear(); steeringDrafts.clear()
@@ -694,6 +710,7 @@ internal fun ModexViewModel.clearJournalStateImpl(replacement: JournalState = Jo
     chatAgents = listOf(ChatAgent(CODEX_AGENT, "Codex", true))
     agentsLoading = false
     agentsDiscovered = false
+    agentsDiscoverAttempted = false
     titles = emptyMap()
     threads = emptyList()
     sessions.reset()
@@ -717,6 +734,10 @@ internal fun ModexViewModel.configureImpl(value: Connection): Boolean {
         promptDrafts.clear()
         attachments.clear(); projects = emptyList(); projectMembership = emptyMap(); threadAgents = emptyMap(); defaultProjectsDir = ""; lastProjectParent = ""; expandedProjects = emptyList(); pinnedThreads = emptyList(); unreadThreads = emptySet(); recentVisitedThreads = emptyList(); projectCreateError = ""; createdProjectEvent = null; projectCreateRequests.clear()
         orchestratorState.resetState()
+        snippetRequests.clear()
+        snippetSyncSeq++
+        hostSnippetsSupported = true
+        hostSnippetsError = ""
         hostOps.resetHostReloadState()
         hostOps.resetHostStorageState()
         hostOps.resetHostUpdateState()
@@ -863,6 +884,11 @@ internal fun ModexViewModel.connectInternalImpl(value: Connection, fromAutoRecon
                             }
                             agentsLoading = false
                             agentsDiscovered = false
+                            agentsDiscoverAttempted = false
+                            snippetRequests.clear()
+                            snippetSyncSeq++
+                            hostSnippetsSupported = true
+                            hostSnippetsError = ""
                             // Prioritize project and session lists ahead of slower readiness probes.
                             refreshThreads()
                             if (capabilities.orchestratorRuns) orchestratorState.refreshRuns()
@@ -962,7 +988,7 @@ internal fun ModexViewModel.connectInternalImpl(value: Connection, fromAutoRecon
                 rpcQueue?.close()
                 rpcQueue = null
                 attachments.cancelActiveOperations()
-                connected = false; usingRelay = false; connecting = false; transport = null; threadListLoading = false; projectCreating = false; agentsLoading = false; agentsDiscovered = false; attachSynced = false
+                connected = false; usingRelay = false; connecting = false; transport = null; threadListLoading = false; projectCreating = false; agentsLoading = false; agentsDiscovered = false; agentsDiscoverAttempted = false; attachSynced = false
                 projectCreateRequests.clear()
                 if (wasProjectCreating) {
                     projectCreateError = "Connection dropped before creation was confirmed. Reconnect and tap Create project again to safely retry."
@@ -1041,8 +1067,12 @@ internal fun ModexViewModel.disconnectImpl() {
     val staleConnectJob = connectJob
     connectJob = null
     staleConnectJob?.cancel()
-    val current = transport; transport = null; connected = false; usingRelay = false; connecting = false; projectCreating = false; agentsLoading = false; agentsDiscovered = false
+    val current = transport; transport = null; connected = false; usingRelay = false; connecting = false; projectCreating = false; agentsLoading = false; agentsDiscovered = false; agentsDiscoverAttempted = false
     orchestratorState.resetState()
+    snippetRequests.clear()
+    snippetSyncSeq++
+    hostSnippetsSupported = true
+    hostSnippetsError = ""
     hostOps.resetHostReloadState()
     hostOps.resetHostStorageState()
     hostOps.resetHostUpdateState()

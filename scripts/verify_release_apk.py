@@ -13,7 +13,7 @@ FCM_REQUIRED_RESOURCES = (
 )
 
 
-def validate(badging, signatures, version, code, expected_cert, resources=None, require_fcm=False):
+def validate(badging, signatures, version, code, expected_cert, resources=None, require_fcm=False, require_adaptive_icon=False):
     match = re.search(r"^package: name='([^']+)' versionCode='([^']+)' versionName='([^']+)'", badging, re.M)
     if not match or match.groups() != ('dev.modex', str(code), version):
         raise ValueError('APK package/version does not match release')
@@ -35,6 +35,9 @@ def validate(badging, signatures, version, code, expected_cert, resources=None, 
         res_text = resources or ''
         if not all(entry in res_text for entry in FCM_REQUIRED_RESOURCES):
             raise ValueError('APK is missing compiled Firebase/FCM resources')
+    if require_adaptive_icon:
+        if not re.search(r"^application-icon-65534:'[^']+\.xml'$", badging, re.M):
+            raise ValueError('APK is missing compiled adaptive launcher icon XML (anydpi-v26)')
 
 
 def main():
@@ -58,6 +61,7 @@ def main():
         os.environ['MODEX_CERT_SHA256'],
         resources=resources,
         require_fcm=args.require_fcm,
+        require_adaptive_icon=True,
     )
     print('Verified release APK package, version and signing certificate')
 

@@ -21,6 +21,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -67,17 +68,28 @@ internal fun ModexDropdownMenu(
         modifier = modifier,
         offset = offset,
         shape = ModexPopoverShape,
-        containerColor = menuBg,
+        containerColor = Color.Transparent,
         tonalElevation = 0.dp,
-        shadowElevation = 6.dp,
-        border = menuBorder,
+        shadowElevation = 0.dp,
+        border = null,
     ) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .modexGlassSheen(ModexPopoverShape, palette, uiStyle, enhancedEffects = enhanced, strong = true),
-            content = content,
-        )
+        Surface(
+            shape = ModexPopoverShape,
+            color = menuBg,
+            contentColor = palette.text,
+            border = menuBorder,
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .modexGlassSheen(ModexPopoverShape, palette, uiStyle, enhancedEffects = enhanced, strong = true)
+                    .padding(vertical = 4.dp),
+                content = content,
+            )
+        }
     }
 }
 

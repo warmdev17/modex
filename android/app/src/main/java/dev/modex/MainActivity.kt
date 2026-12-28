@@ -9,19 +9,34 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import java.util.Locale
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 internal fun isSystemDarkConfiguration(configuration: Configuration): Boolean =
     (configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
@@ -52,7 +67,21 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        handleLaunchIntent(intent)
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+            runCatching {
+                splashScreen.setOnExitAnimationListener { splashView ->
+                    ContextCompat.getDrawable(this, R.drawable.modex_launch_backdrop)?.let { bg ->
+                        splashView.background = bg
+                    }
+                    splashView.animate()
+                        .alpha(0f)
+                        .setDuration(90L)
+                        .withEndAction { runCatching { splashView.remove() } }
+                        .start()
+                }
+            }
+        }
+        handleLaunchIntent(intent, consumeShare = savedInstanceState == null)
         val app = application as ModexApplication
         val initialSystemDark = isSystemDarkConfiguration(resources.configuration)
         val initialPalette = resolveThemeAndSyntax(
@@ -72,6 +101,7 @@ class MainActivity : ComponentActivity() {
             val activeEnhancedEffects = app.appPrefs.enhancedEffects
             val activeBackdropIntensity = backdropIntensityToEnum(app.appPrefs.backdropIntensity)
             var replayOnboarding by rememberSaveable { mutableStateOf(false) }
+            var showLaunchAurora by rememberSaveable { mutableStateOf(savedInstanceState == null) }
             SideEffect {
                 applyThemeEdgeToEdge(activePalette, activeUiStyle)
             }
@@ -115,6 +145,12 @@ class MainActivity : ComponentActivity() {
                                 ConnectionHome(onReplayOnboarding = { replayOnboarding = true })
                             }
                         }
+                        if (showLaunchAurora && glassy) {
+                            ModexLaunchAuroraOverlay(
+                                palette = activePalette,
+                                onFinished = { showLaunchAurora = false },
+                            )
+                        }
                     }
                 }
             }
@@ -124,7 +160,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleLaunchIntent(intent)
+        handleLaunchIntent(intent, consumeShare = true)
     }
 
     override fun onStart() {
@@ -138,6 +174,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         val app = application as ModexApplication
+        app.refreshNetworkStatusNow()
         app.updateForegroundPresence(resumed = true)
         app.appUpdater.refreshInstallPermission(this)
     }
@@ -147,10 +184,15 @@ class MainActivity : ComponentActivity() {
         super.onPause()
     }
 
-    private fun handleLaunchIntent(intent: android.content.Intent?) {
+    private fun handleLaunchIntent(intent: android.content.Intent?, consumeShare: Boolean = true) {
         val app = application as ModexApplication
         notificationTargetFromIntent(intent)?.let { target ->
             app.pendingNotificationTarget = target
+        }
+        if (consumeShare) {
+            parseShareIntent(intent, this)?.let { payload ->
+                ModexShareQueue.pendingSharePayload = payload
+            }
         }
         val data = intent?.data ?: return
         if (data.scheme == "modex" && data.host == "auth") {
@@ -177,6 +219,64 @@ internal fun shouldReturnHomeAfterDisconnect(
     manualDisconnect: Boolean,
     connectFailure: String,
 ): Boolean = wasConnected && !connected && !connecting && manualDisconnect && connectFailure.isBlank()
+
+@Composable
+private fun ModexLaunchAuroraOverlay(
+    palette: ModexPalette,
+    onFinished: () -> Unit,
+) {
+    val overlayAlpha = remember { Animatable(1f) }
+    val logoScale = remember { Animatable(0.94f) }
+    LaunchedEffect(Unit) {
+        delay(160L)
+        val fadeJob = launch {
+            overlayAlpha.animateTo(
+                targetValue = 0f,
+                animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
+            )
+        }
+        val scaleJob = launch {
+            logoScale.animateTo(
+                targetValue = 1.04f,
+                animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
+            )
+        }
+        fadeJob.join()
+        scaleJob.join()
+        onFinished()
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .graphicsLayer { alpha = overlayAlpha.value }
+            .modexAmbientGlassBackdrop(),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(164.dp)
+                .graphicsLayer {
+                    scaleX = logoScale.value
+                    scaleY = logoScale.value
+                }
+                .background(
+                    brush = Brush.radialGradient(
+                        0.0f to palette.accent.copy(alpha = if (palette.isDark) 0.28f else 0.20f),
+                        0.55f to palette.accent.copy(alpha = if (palette.isDark) 0.08f else 0.06f),
+                        1.0f to Color.Transparent,
+                    ),
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Image(
+                painter = painterResource(R.drawable.ic_launcher_foreground),
+                contentDescription = null,
+                colorFilter = ColorFilter.tint(palette.accent),
+                modifier = Modifier.size(108.dp),
+            )
+        }
+    }
+}
 
 @Composable
 internal fun HostWorkspace(
@@ -210,8 +310,16 @@ internal fun HostWorkspace(
         if (vm.connected && openAfterConnect) connectionSettings = false
         if (!vm.connecting) openAfterConnect = false
     }
+    val pendingShare = ModexShareQueue.pendingSharePayload
+    val activeShareThread = vm.selected.ifBlank { vm.offlineViewingThread.ifBlank { vm.reconnectThread } }
+    LaunchedEffect(pendingShare) {
+        val payload = pendingShare ?: return@LaunchedEffect
+        if (payload.isExpired() || (payload.text.isBlank() && payload.uris.isEmpty())) {
+            ModexShareQueue.pendingSharePayload = null
+        }
+    }
     var phoneThread by rememberSaveable { mutableStateOf("") }
-    var phoneGeneration by rememberSaveable { mutableStateOf(0) }
+    var phoneGeneration by rememberSaveable { mutableIntStateOf(0) }
     var phoneTarget by rememberSaveable { mutableStateOf("") }
     var remoteThread by rememberSaveable { mutableStateOf("") }
     var remotePreview by rememberSaveable(remoteThread, saver = AttachmentPreviewStateSaver) {
@@ -244,7 +352,7 @@ internal fun HostWorkspace(
     var createProjectBrowseOpen by rememberSaveable { mutableStateOf(false) }
     var createProjectBrowseStart by rememberSaveable { mutableStateOf("~") }
     var createProjectPickedFolder by rememberSaveable { mutableStateOf("") }
-    var createProjectPickedToken by rememberSaveable { mutableStateOf(0L) }
+    var createProjectPickedToken by rememberSaveable { mutableLongStateOf(0L) }
     var pendingOpenNewChatProject by remember { mutableStateOf<Pair<Long, RemoteProject>?>(null) }
     LaunchedEffect(vm.connected) {
         if (!vm.connected) {
@@ -393,7 +501,7 @@ internal fun HostWorkspace(
             ),
             sessions = WorkspaceSessionListBindings(
                 selected = vm.selected,
-                draftThread = vm.selected.ifBlank { vm.offlineViewingThread.ifBlank { vm.reconnectThread } },
+                draftThread = vm.selected.ifBlank { vm.pendingSelectedThread.ifBlank { vm.offlineViewingThread.ifBlank { vm.reconnectThread } } },
                 offlineViewingThread = vm.offlineViewingThread,
                 cachedThreadIds = vm.historyCache.pages().filter { it.second.entries.isNotEmpty() }.map { it.first }.toSet(),
                 threads = vm.threads,
@@ -534,11 +642,14 @@ internal fun HostWorkspace(
                 hostEffort = vm.hostChoice.effort,
                 models = vm.models,
                 modelCatalogStatus = vm.modelCatalogStatus,
+                modelsLoading = vm.modelsLoading,
                 newChatModels = vm.newChatModels,
                 newChatModelCatalogStatus = vm.newChatModelCatalogStatus,
                 newChatModelsScope = vm.newChatModelsScope,
                 newChatModelsLoading = vm.newChatModelsLoading,
                 chatAgents = vm.chatAgents,
+                agentsLoading = vm.agentsLoading,
+                agentsDiscoverAttempted = vm.agentsDiscoverAttempted,
                 sessionAgent = vm.sessionAgent,
                 backendCapabilities = vm.backendCapabilities,
                 sessionCapabilities = vm.sessionCapabilities,
@@ -783,5 +894,194 @@ internal fun HostWorkspace(
             onToggleHostMcp = vm::toggleHostMcp,
             onToggleHostSkill = vm::toggleHostSkill,
         )
+    }
+    pendingShare?.takeIf { !it.isExpired() && (it.text.isNotBlank() || it.uris.isNotEmpty()) }?.let { payload ->
+        ShareTargetConfirmationSheet(
+            payload = payload,
+            hostName = hostName,
+            connected = vm.connected,
+            activeThread = activeShareThread,
+            threads = vm.threads,
+            titles = vm.titles,
+            onConfirm = { chosenThread, includeUris ->
+                if (chosenThread.isNotBlank() && chosenThread != vm.selected) {
+                    vm.select(chosenThread)
+                }
+                if (payload.text.isNotBlank()) {
+                    val existingDraft = vm.promptDrafts[chosenThread] ?: PromptDraft()
+                    val mergedText = mergeSharedTextIntoDraft(existingDraft.text, payload.text)
+                    vm.promptDrafts.update(
+                        chosenThread,
+                        PromptDraft(mergedText, referencesInText(mergedText, existingDraft.references)),
+                    )
+                }
+                if (includeUris && payload.uris.isNotEmpty() && vm.connected && chosenThread.isNotBlank()) {
+                    vm.attachments.fromPhone(
+                        thread = chosenThread,
+                        uris = payload.uris,
+                        revision = vm.attachments.generation,
+                        resolver = context.contentResolver,
+                        appContext = context.applicationContext,
+                        sendOriginal = appPrefs?.sendOriginalMedia == true,
+                    )
+                }
+                connectionSettings = false
+                ModexShareQueue.pendingSharePayload = null
+            },
+            onDismiss = { ModexShareQueue.pendingSharePayload = null },
+        )
+    }
+}
+
+@Composable
+private fun ShareTargetConfirmationSheet(
+    payload: PendingSharePayload,
+    hostName: String,
+    connected: Boolean,
+    activeThread: String,
+    threads: List<String>,
+    titles: Map<String, String>,
+    onConfirm: (chosenThread: String, includeUris: Boolean) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val palette = LocalModexPalette.current
+    val hasText = payload.text.isNotBlank()
+    val hasUris = payload.uris.isNotEmpty()
+    val recentThreads = remember(threads, activeThread) {
+        buildList {
+            if (activeThread.isNotBlank()) add(activeThread)
+            threads.forEach { tid ->
+                if (tid.isNotBlank() && tid != activeThread) add(tid)
+            }
+        }.take(6)
+    }
+    var selectedThread by remember(payload.receivedAtMs, activeThread, recentThreads) {
+        mutableStateOf(
+            when {
+                activeThread.isNotBlank() -> activeThread
+                hasUris && recentThreads.isNotEmpty() -> recentThreads.first()
+                else -> ""
+            },
+        )
+    }
+    val canAttachUris = hasUris && connected && selectedThread.isNotBlank()
+    val canConfirmPrimary = if (hasUris) canAttachUris else hasText
+
+    ModexBottomSheet(
+        title = tr("Share to chat", "Chia sẻ vào cuộc trò chuyện"),
+        onDismiss = onDismiss,
+    ) {
+        Column(
+            Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                tr("Host: $hostName", "Máy chủ: $hostName"),
+                style = MaterialTheme.typography.labelMedium,
+                color = palette.subtext,
+            )
+            SheetGroupCard {
+                Column(
+                    Modifier.fillMaxWidth().padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (hasText) {
+                        Text(
+                            payload.text,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.text,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (hasUris) {
+                        Text(
+                            tr(
+                                "${payload.uris.size} attachment(s) ready to upload",
+                                "${payload.uris.size} tệp đính kèm sẵn sàng tải lên",
+                            ),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.accent,
+                        )
+                    }
+                }
+            }
+            if (hasUris && (!connected || selectedThread.isBlank())) {
+                Text(
+                    if (!connected) {
+                        tr(
+                            "Connect to this host and pick an existing chat to upload shared files.",
+                            "Hãy kết nối máy chủ này và chọn một cuộc trò chuyện để tải tệp lên.",
+                        )
+                    } else {
+                        tr(
+                            "Select an existing chat below to upload shared files.",
+                            "Hãy chọn một cuộc trò chuyện có sẵn bên dưới để tải tệp lên.",
+                        )
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.warning,
+                )
+            }
+            SheetGroupCard {
+                Column(Modifier.fillMaxWidth()) {
+                    if (!hasUris) {
+                        SheetActionRow(
+                            title = tr("New chat", "Cuộc trò chuyện mới"),
+                            subtitle = if (selectedThread.isBlank()) tr("Selected", "Đang chọn") else "",
+                            selected = selectedThread.isBlank(),
+                            onClick = { selectedThread = "" },
+                        )
+                    }
+                    recentThreads.forEachIndexed { idx, tid ->
+                        if (idx > 0 || !hasUris) {
+                            HorizontalDivider(thickness = 0.5.dp, color = softHairline(palette))
+                        }
+                        val label = titles[tid]?.takeIf(String::isNotBlank) ?: tid.take(12)
+                        SheetActionRow(
+                            title = label,
+                            subtitle = if (tid == activeThread) tr("Current chat", "Cuộc trò chuyện hiện tại") else "",
+                            selected = selectedThread == tid,
+                            onClick = { selectedThread = tid },
+                        )
+                    }
+                }
+            }
+            if (hasText && hasUris && !canAttachUris) {
+                OutlinedButton(
+                    onClick = { onConfirm(selectedThread, false) },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                ) {
+                    Text(tr("Insert text only", "Chỉ chèn nội dung chữ"))
+                }
+            }
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OutlinedButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                ) {
+                    Text(tr("Cancel", "Hủy"))
+                }
+                Button(
+                    onClick = { onConfirm(selectedThread, hasUris) },
+                    enabled = canConfirmPrimary,
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                ) {
+                    Text(
+                        if (hasUris) {
+                            tr("Attach & insert", "Đính kèm & chèn")
+                        } else {
+                            tr("Insert into draft", "Chèn vào bản nháp")
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
     }
 }

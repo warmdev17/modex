@@ -1,11 +1,14 @@
 package dev.modex
 
+import android.annotation.SuppressLint
 import android.app.*
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -17,6 +20,33 @@ import androidx.core.content.pm.PackageInfoCompat
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
 import java.io.File
+
+internal enum class DeviceNetworkStatus {
+    ONLINE,
+    NO_NETWORK,
+    NO_INTERNET,
+    CAPTIVE_PORTAL,
+    ;
+
+    val hasValidatedInternet: Boolean get() = this == ONLINE
+    val hasAnyNetwork: Boolean get() = this != NO_NETWORK
+}
+
+internal fun resolveDeviceNetworkStatus(
+    hasActiveNetwork: Boolean,
+    hasInternetCapability: Boolean,
+    isValidated: Boolean,
+    isCaptivePortal: Boolean,
+): DeviceNetworkStatus = when {
+    !hasActiveNetwork || !hasInternetCapability -> DeviceNetworkStatus.NO_NETWORK
+    isCaptivePortal -> DeviceNetworkStatus.CAPTIVE_PORTAL
+    !isValidated -> DeviceNetworkStatus.NO_INTERNET
+    else -> DeviceNetworkStatus.ONLINE
+}
+
+internal object NetworkStatusSnapshot {
+    @Volatile var current: DeviceNetworkStatus = DeviceNetworkStatus.ONLINE
+}
 
 class ModexApplication : Application(), ViewModelStoreOwner {
     var session: ModexViewModel? = null
@@ -32,6 +62,8 @@ class ModexApplication : Application(), ViewModelStoreOwner {
     var activityResumed by mutableStateOf(false)
     var foregroundHostId by mutableStateOf("")
     var foregroundThreadId by mutableStateOf("")
+    internal var networkStatus by mutableStateOf(DeviceNetworkStatus.ONLINE); private set
+    internal val hasValidatedInternet: Boolean get() = NetworkStatusSnapshot.current.hasValidatedInternet
     internal var pendingNotificationTarget by mutableStateOf<NotificationTarget?>(null)
 
     @Volatile internal var appInForeground: Boolean = false
@@ -48,6 +80,7 @@ class ModexApplication : Application(), ViewModelStoreOwner {
         foregroundThreadId = threadId
     }
 
+    @SuppressLint("ImplicitSamInstance") // Lint false positive: stopService matches Intent by component, not object identity.
     internal fun stopConnectionServiceIfIdle() {
         if (!keepConnectionService(sessions.values.map { it.connected to (it.connecting || it.reconnecting) }))
             stopService(Intent(this, ConnectionService::class.java))
@@ -252,10 +285,53 @@ class ModexApplication : Application(), ViewModelStoreOwner {
     }
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
+    private fun applyNetworkStatus(next: DeviceNetworkStatus, triggerCloudRefresh: Boolean = false) {
+        val prev = NetworkStatusSnapshot.current
+        NetworkStatusSnapshot.current = next
+        val updateUi = {
+            networkStatus = next
+            if (
+                triggerCloudRefresh &&
+                prev != DeviceNetworkStatus.ONLINE &&
+                next == DeviceNetworkStatus.ONLINE &&
+                appInForeground &&
+                cloudAccount.session != null &&
+                (cloudAccount.error.isNotBlank() || cloudAccount.hostsFromCache)
+            ) {
+                cloudAccount.refresh()
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            updateUi()
+        } else {
+            mainHandler.post(updateUi)
+        }
+    }
+
+    internal fun refreshNetworkStatusNow(): DeviceNetworkStatus {
+        val next = runCatching {
+            val cm = getSystemService(ConnectivityManager::class.java) ?: return@runCatching NetworkStatusSnapshot.current
+            val active = cm.activeNetwork
+            val caps = active?.let { cm.getNetworkCapabilities(it) }
+            if (active == null || caps == null) {
+                DeviceNetworkStatus.NO_NETWORK
+            } else {
+                resolveDeviceNetworkStatus(
+                    hasActiveNetwork = true,
+                    hasInternetCapability = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET),
+                    isValidated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED),
+                    isCaptivePortal = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL),
+                )
+            }
+        }.getOrElse { NetworkStatusSnapshot.current }
+        applyNetworkStatus(next, triggerCloudRefresh = false)
+        return next
+    }
+
     private fun installNetworkMonitor() {
         runCatching {
             val cm = getSystemService(ConnectivityManager::class.java) ?: return
-            val mainHandler = Handler(Looper.getMainLooper())
+            refreshNetworkStatusNow()
             val initialHandle = cm.activeNetwork?.networkHandle ?: -1L
             val callback = object : ConnectivityManager.NetworkCallback() {
                 @Volatile private var activeHandle: Long = initialHandle
@@ -263,14 +339,36 @@ class ModexApplication : Application(), ViewModelStoreOwner {
                     val handle = network.networkHandle
                     val previous = activeHandle
                     activeHandle = handle
+                    val caps = runCatching { cm.getNetworkCapabilities(network) }.getOrNull()
+                    if (caps != null) {
+                        val next = resolveDeviceNetworkStatus(
+                            hasActiveNetwork = true,
+                            hasInternetCapability = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET),
+                            isValidated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED),
+                            isCaptivePortal = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL),
+                        )
+                        applyNetworkStatus(next, triggerCloudRefresh = true)
+                    } else {
+                        mainHandler.post { refreshNetworkStatusNow() }
+                    }
                     if (previous != handle && appInForeground) {
                         mainHandler.post { if (appInForeground && sessions.isNotEmpty()) connections.onNetworkChanged() }
                     }
+                }
+                override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                    val next = resolveDeviceNetworkStatus(
+                        hasActiveNetwork = true,
+                        hasInternetCapability = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET),
+                        isValidated = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED),
+                        isCaptivePortal = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL),
+                    )
+                    applyNetworkStatus(next, triggerCloudRefresh = true)
                 }
                 override fun onLost(network: Network) {
                     if (activeHandle == network.networkHandle) {
                         activeHandle = -1L
                     }
+                    mainHandler.post { refreshNetworkStatusNow() }
                 }
             }
             cm.registerDefaultNetworkCallback(callback)
@@ -284,6 +382,9 @@ class ModexApplication : Application(), ViewModelStoreOwner {
         CrashLog.install(this)
         appPrefs
         notifier.ensureChannels()
+        if (cloudAccount.session == null && cloudAccount.sessionStoreReadable) {
+            connections.purgeOrphanedCloudManagedHosts()
+        }
         installNetworkMonitor()
         Thread({
             runCatching {
@@ -297,6 +398,23 @@ class ModexApplication : Application(), ViewModelStoreOwner {
             priority = Thread.MIN_PRIORITY
             isDaemon = true
             start()
+        }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
+            AttachmentImageMemoryCache.clear()
+            RelayClient.clearCache()
+            Thread({
+                runCatching {
+                    pruneAttachmentPreviewCache(File(cacheDir, "attachment-preview"))
+                }
+            }, "modex-memory-trim").apply {
+                priority = Thread.MIN_PRIORITY
+                isDaemon = true
+                start()
+            }
         }
     }
     override val viewModelStore = ViewModelStore()

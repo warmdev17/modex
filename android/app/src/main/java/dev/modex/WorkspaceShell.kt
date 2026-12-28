@@ -27,7 +27,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -49,6 +48,46 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+
+internal fun shouldShowEmptyChatAgentsSkeleton(
+    selectedBlank: Boolean,
+    readyAgentCount: Int,
+    connecting: Boolean,
+    reconnecting: Boolean,
+    agentDiscovery: Boolean,
+    agentsLoading: Boolean,
+    agentsDiscoverAttempted: Boolean,
+): Boolean =
+    selectedBlank &&
+        readyAgentCount <= 1 &&
+        (connecting || reconnecting || (agentDiscovery && (agentsLoading || !agentsDiscoverAttempted)))
+
+internal fun shouldShowComposerModelSkeleton(
+    connecting: Boolean,
+    reconnecting: Boolean,
+    historyLoading: Boolean,
+    isEmptyChat: Boolean,
+    emptyChatAgentsLoading: Boolean,
+    emptyChatUsesStartModels: Boolean,
+    emptyChatModelsLoading: Boolean,
+    emptyChatScopeMatches: Boolean,
+    emptyChatModelsEmpty: Boolean,
+    usesOptionsModel: Boolean,
+    agyOptionsLoading: Boolean,
+    hasAgyModelOption: Boolean,
+    sessionModelsLoading: Boolean,
+    sessionModelsEmpty: Boolean,
+): Boolean {
+    if (connecting || reconnecting || historyLoading) return true
+    if (isEmptyChat) {
+        return emptyChatAgentsLoading ||
+            (emptyChatUsesStartModels && (emptyChatModelsLoading || !emptyChatScopeMatches) && emptyChatModelsEmpty)
+    }
+    if (usesOptionsModel) {
+        return agyOptionsLoading && !hasAgyModelOption
+    }
+    return sessionModelsLoading && sessionModelsEmpty
+}
 
 @Composable
 internal fun ChatWorkspace(
@@ -281,15 +320,56 @@ internal fun ChatWorkspace(
     val emptyChatScopeMatches = runtime.newChatModelsScope == null || runtime.newChatModelsScope == expectedEmptyChatScope
     val emptyChatModels = if (emptyChatUsesStartModels && emptyChatScopeMatches) runtime.newChatModels else emptyList()
     val emptyChatModelCatalogStatus = if (!emptyChatUsesStartModels) "" else if (!emptyChatScopeMatches) tr("Loading models…", "Đang tải danh sách mô hình…") else runtime.newChatModelCatalogStatus
+    val effectiveEmptyChatAgents = if (
+        backendCapabilities.agentDiscovery ||
+        ((connection.connecting || connection.reconnecting) && runtime.chatAgents.count { it.ready } > 1)
+    ) runtime.chatAgents else emptyList()
+    val emptyChatAgentsLoading = shouldShowEmptyChatAgentsSkeleton(
+        selectedBlank = selected.isBlank(),
+        readyAgentCount = effectiveEmptyChatAgents.count { it.ready },
+        connecting = connection.connecting,
+        reconnecting = connection.reconnecting,
+        agentDiscovery = backendCapabilities.agentDiscovery,
+        agentsLoading = runtime.agentsLoading,
+        agentsDiscoverAttempted = runtime.agentsDiscoverAttempted,
+    )
+    val emptyChatAgentsRefreshing = selected.isBlank() &&
+        effectiveEmptyChatAgents.count { it.ready } > 1 &&
+        (connection.connecting || connection.reconnecting || runtime.agentsLoading)
     val emptyChatHostDefault = if (emptyChatAgent == backendCapabilities.backend && runtime.hostModel.isNotBlank()) {
         ModelChoice(runtime.hostModel, runtime.hostEffort)
     } else null
-    val emptyChatChoice = resolvePreferredModelForAgent(
-        explicit = ui.emptyChatChoices[emptyChatAgent]?.let { ModelChoice(it.first, it.second) },
-        savedDefault = appPrefs?.defaultModelFor(emptyChatAgent),
-        hostChoice = emptyChatHostDefault,
-        models = emptyChatModels,
-        allowCustom = !emptyChatOptionsOnly && emptyChatCapabilities.customModelInput,
+    val emptyChatChoicePending = connection.connecting ||
+        connection.reconnecting ||
+        emptyChatAgentsLoading ||
+        (emptyChatUsesStartModels && (runtime.newChatModelsLoading || !emptyChatScopeMatches) && emptyChatModels.isEmpty())
+    val emptyChatChoice = if (emptyChatChoicePending) {
+        ModelChoice()
+    } else {
+        resolvePreferredModelForAgent(
+            explicit = ui.emptyChatChoices[emptyChatAgent]?.let { ModelChoice(it.first, it.second) },
+            savedDefault = appPrefs?.defaultModelFor(emptyChatAgent),
+            hostChoice = emptyChatHostDefault,
+            models = emptyChatModels,
+            allowCustom = !emptyChatOptionsOnly && emptyChatCapabilities.customModelInput,
+        )
+    }
+    val isEmptyChatTop = selected.isBlank() && !connection.reconnecting && !(connection.connecting && activeDraftThread.isNotBlank())
+    val composerModelLoading = shouldShowComposerModelSkeleton(
+        connecting = connection.connecting,
+        reconnecting = connection.reconnecting,
+        historyLoading = chat.historyLoading,
+        isEmptyChat = isEmptyChatTop,
+        emptyChatAgentsLoading = emptyChatAgentsLoading,
+        emptyChatUsesStartModels = emptyChatUsesStartModels,
+        emptyChatModelsLoading = runtime.newChatModelsLoading,
+        emptyChatScopeMatches = emptyChatScopeMatches,
+        emptyChatModelsEmpty = emptyChatModels.isEmpty(),
+        usesOptionsModel = usesOptionsModel,
+        agyOptionsLoading = runtime.agyOptionsLoading,
+        hasAgyModelOption = agyModel != null,
+        sessionModelsLoading = runtime.modelsLoading,
+        sessionModelsEmpty = runtime.models.isEmpty(),
     )
     LaunchedEffect(connected, selected, emptyChatAgent, activeWorkspace, emptyChatReady) {
         if (connected && selected.isBlank() && emptyChatReady) {
@@ -411,7 +491,9 @@ internal fun ChatWorkspace(
 
     val runningSubagents = remember(agents) { agents.count { it.status in setOf("running", "pendingInit") } }
     val effectiveSubagents = maxOf(chat.activeSubagentsCount, runningSubagents)
+    val networkStatus = appContext?.networkStatus ?: DeviceNetworkStatus.ONLINE
     val connectionStatus = when {
+        !connected && !networkStatus.hasValidatedInternet -> tr("No internet", "Không có Internet")
         connection.reconnecting -> tr("Reconnecting…", "Đang kết nối lại…")
         connection.connecting -> tr("Connecting…", "Đang kết nối…")
         !connected -> tr("Disconnected", "Đã ngắt kết nối")
@@ -509,14 +591,22 @@ internal fun ChatWorkspace(
         usesSessionOptions -> agyModesSupported && agyMode?.current.equals("plan", ignoreCase = true)
         else -> runtime.sessionStatus?.mode.equals("plan", ignoreCase = true)
     }
+    val palette = LocalModexPalette.current
+    val chatBackdrop = rememberLiquidGlassBackdropState()
 
     CompositionLocalProvider(LocalSidebarSwipeGuard provides swipeGuard) {
         Box(
             Modifier.fillMaxSize()
-                .modexAmbientGlassBackdrop(
-                    sessionKey = selected,
-                    isPlanMode = activeIsPlanMode,
-                    isWorking = chat.busy,
+                .then(
+                    if (ui.currentPane == WorkspacePane.CHAT && chatBackdrop.active) {
+                        Modifier.background(palette.base)
+                    } else {
+                        Modifier.modexAmbientGlassBackdrop(
+                            sessionKey = selected,
+                            isPlanMode = activeIsPlanMode,
+                            isWorking = chat.busy,
+                        )
+                    },
                 )
                 .onSizeChanged { containerWidthPx = it.width.toFloat() }
                 .pointerInput(Unit) {
@@ -672,6 +762,12 @@ internal fun ChatWorkspace(
                 emptyChatUsesStartModels = emptyChatUsesStartModels,
                 emptyChatModels = emptyChatModels,
                 emptyChatChoice = emptyChatChoice,
+                emptyChatAgents = effectiveEmptyChatAgents,
+                emptyChatAgentsLoading = emptyChatAgentsLoading,
+                emptyChatAgentsRefreshing = emptyChatAgentsRefreshing,
+                composerModelLoading = composerModelLoading,
+                chatBackdrop = chatBackdrop,
+                activeIsPlanMode = activeIsPlanMode,
                 activeHostVm = activeHostVm,
                 bookmarkedIds = bookmarkedIds,
                 onToggleBookmark = { entry ->
@@ -747,6 +843,7 @@ internal fun ChatWorkspace(
                 onDismissFocus = { dismissComposerFocus() },
                 onOpenModel = { openModel() },
                 defaultEffort = { id -> defaultEffort(id) },
+                composerModelLoading = composerModelLoading,
                 savedMessagesCount = threadBookmarks.size,
                 onOpenSavedMessages = if (selected.isNotBlank()) ({ ui.showSavedMessages = true }) else null,
             )
@@ -774,6 +871,8 @@ internal fun ChatWorkspace(
             orchestratorWorkspace = orchestratorWorkspace,
             selectedDecisions = selectedDecisions,
             git = git,
+            onStageHunk = activeHostVm?.let { vm -> vm::stageGitHunk },
+            onDiscardHunk = activeHostVm?.let { vm -> vm::discardGitHunk },
             onQuoteToComposer = if (ui.currentPane == WorkspacePane.CHAT) ({ quoteToComposer(it) }) else null,
             onDraftCommitWithAgent = if (ui.currentPane == WorkspacePane.CHAT) ({ draftCommitToComposer(it) }) else null,
             onDraftReview = if (ui.currentPane == WorkspacePane.CHAT) ({ draftReviewToComposer(it) }) else null,
@@ -824,6 +923,7 @@ internal fun ChatWorkspace(
         emptyChatAgent = emptyChatAgent,
         emptyChatModels = emptyChatModels,
         emptyChatModelCatalogStatus = emptyChatModelCatalogStatus,
+        emptyChatScopeMatches = emptyChatScopeMatches,
         appPrefs = appPrefs,
     )
 }
@@ -1034,6 +1134,12 @@ private fun WorkspaceMainScaffold(
     emptyChatUsesStartModels: Boolean,
     emptyChatModels: List<ModelOption>,
     emptyChatChoice: ModelChoice,
+    emptyChatAgents: List<ChatAgent> = emptyList(),
+    emptyChatAgentsLoading: Boolean = false,
+    emptyChatAgentsRefreshing: Boolean = false,
+    composerModelLoading: Boolean = false,
+    chatBackdrop: LiquidGlassBackdropState? = null,
+    activeIsPlanMode: Boolean = false,
     activeHostVm: ModexViewModel? = null,
     bookmarkedIds: Set<String> = emptySet(),
     onToggleBookmark: ((ChatEntry) -> Unit)? = null,
@@ -1290,7 +1396,7 @@ private fun WorkspaceMainScaffold(
             }
         } else null
 
-        val isEmptyChat = selected.isBlank() && !connection.reconnecting
+        val isEmptyChat = selected.isBlank() && !connection.reconnecting && !(connection.connecting && activeDraftThread.isNotBlank())
         val emptyChatOptionsOnly = emptyChatCapabilities.sessionOptions && !emptyChatCapabilities.turnModelOverride
         val codexModelLabel = runtime.models.firstOrNull { it.model == runtime.sessionModel }?.name?.ifBlank { null }
             ?: runtime.newChatModels.firstOrNull { it.model == runtime.sessionModel }?.name?.ifBlank { null }
@@ -1331,12 +1437,10 @@ private fun WorkspaceMainScaffold(
         val composerBottomClearance = if (composerHeightPx > 0) with(composerDensity) { composerHeightPx.toDp() } else 68.dp
         val uiStyle = LocalModexUiStyle.current
 
+        CompositionLocalProvider(LocalLiquidGlassBackdrop provides chatBackdrop) {
         Box(Modifier.fillMaxSize()) {
         ChatPane(
-            modifier = Modifier
-                .fillMaxSize()
-                .windowInsetsPadding(WindowInsets.safeDrawing.union(WindowInsets.ime).only(WindowInsetsSides.Bottom))
-                .modexSymmetricCutoutHorizontalPadding(),
+            modifier = Modifier.fillMaxSize(),
             selected = selected, activeDraftThread = activeDraftThread, connected = connected,
             canSwitch = canOperateSession, historyLoading = chat.historyLoading,
             olderHistoryLoading = chat.olderHistoryLoading, hasOlderHistory = chatHasOlderHistory,
@@ -1376,40 +1480,54 @@ private fun WorkspaceMainScaffold(
                     }
                 }
             } else null,
-            emptyChatAgents = if (backendCapabilities.agentDiscovery) runtime.chatAgents else emptyList(),
-            selectedEmptyAgent = emptyChatAgent,
-            onSelectEmptyAgent = if (appPrefs != null) ({ nextAgent ->
-                if (nextAgent != emptyChatAgent) ui.emptyChatPlanMode = false
-                appPrefs.updateDefaultAgent(nextAgent)
-            }) else null,
-            turnActivities = activeTurnActivities,
-            onOpenTurnActivity = { target -> onDismissFocus(); ui.openTurnActivityTarget = target },
-            runningAgents = headerAgentCount ?: 0,
-            onOpenAgentActivity = onOpenAgents,
-            liveWork = work,
-            liveWorkAction = workAction,
-            activeSearchMatch = activeSearchMatch,
-            searchQuery = if (searchOpen) searchQuery else "",
-            searchMatchKeys = searchMatchKeys,
-            searchScrollGeneration = searchScrollGeneration,
-            bookmarkedIds = bookmarkedIds,
-            onToggleBookmark = onToggleBookmark,
-            highlightedMessageId = messageScrollTargetId,
-            messageScrollGeneration = messageScrollGeneration,
-            onMessageScrollHandled = { found ->
-                val pending = pendingMessageJump
-                if (!found && pending != null && pending.first == selected && pending.third.isNotBlank()) {
-                    searchOpen = true
-                    searchQuery = pending.third.replace('…', ' ').trim().take(48).trim()
-                    activeSearchMatchIndex = 0
-                    searchScrollGeneration++
-                }
-                if (pending == null || pending.first == selected) {
-                    onClearPendingMessageJump()
-                }
-            },
-            topClearance = topOverlayClearance,
-            composerBottomClearance = composerBottomClearance,
+            emptyAndActivity = ChatPaneEmptyAndActivityConfig(
+                emptyChatAgents = emptyChatAgents,
+                emptyChatAgentsLoading = emptyChatAgentsLoading,
+                emptyChatAgentsRefreshing = emptyChatAgentsRefreshing,
+                selectedEmptyAgent = emptyChatAgent,
+                onSelectEmptyAgent = if (appPrefs != null) ({ nextAgent ->
+                    if (nextAgent != emptyChatAgent) ui.emptyChatPlanMode = false
+                    appPrefs.updateDefaultAgent(nextAgent)
+                }) else null,
+                turnActivities = activeTurnActivities,
+                onOpenTurnActivity = { target -> onDismissFocus(); ui.openTurnActivityTarget = target },
+                runningAgents = headerAgentCount ?: 0,
+                onOpenAgentActivity = onOpenAgents,
+                liveWork = work,
+                liveWorkAction = workAction,
+            ),
+            searchAndBookmarks = ChatPaneSearchAndBookmarksConfig(
+                activeSearchMatch = activeSearchMatch,
+                searchQuery = if (searchOpen) searchQuery else "",
+                searchMatchKeys = searchMatchKeys,
+                searchScrollGeneration = searchScrollGeneration,
+                bookmarkedIds = bookmarkedIds,
+                onToggleBookmark = onToggleBookmark,
+                highlightedMessageId = messageScrollTargetId,
+                messageScrollGeneration = messageScrollGeneration,
+                onMessageScrollHandled = { found ->
+                    val pending = pendingMessageJump
+                    if (!found && pending != null && pending.first == selected && pending.third.isNotBlank()) {
+                        searchOpen = true
+                        searchQuery = pending.third.replace('…', ' ').trim().take(48).trim()
+                        activeSearchMatchIndex = 0
+                        searchScrollGeneration++
+                    }
+                    if (pending == null || pending.first == selected) {
+                        onClearPendingMessageJump()
+                    }
+                },
+            ),
+            chrome = ChatPaneChromeConfig(
+                topClearance = topOverlayClearance,
+                composerBottomClearance = composerBottomClearance,
+                backdropSessionKey = selected,
+                backdropIsPlanMode = activeIsPlanMode,
+                backdropIsWorking = chat.busy,
+                connecting = connection.connecting,
+                reconnecting = connection.reconnecting,
+                sessionTitle = sessions.titles[activeDraftThread].orEmpty(),
+            ),
         )
 
         Column(
@@ -1483,10 +1601,11 @@ private fun WorkspaceMainScaffold(
                 usesOptionsModel -> listOfNotNull(agyModelLabel.ifBlank { defaultModelLabel }, agySecondaryLabel.takeIf { it.isNotBlank() }).joinToString(" · ")
                 else -> listOfNotNull(codexModelLabel.ifBlank { modelFallbackLabel }, codexEffortLabel.takeIf { it.isNotBlank() }).joinToString(" · ")
             },
+            modelLoading = composerModelLoading,
             modelEnabled = if (isEmptyChat) {
-                connected && emptyChatReady && emptyChatUsesStartModels && !runtime.autoStartingSession
+                connected && emptyChatReady && emptyChatUsesStartModels && !runtime.autoStartingSession && !composerModelLoading
             } else {
-                connected && (!usesOptionsModel || sessionCapabilities.sessionOptions)
+                connected && (!usesOptionsModel || sessionCapabilities.sessionOptions) && !composerModelLoading
             },
             onModel = onOpenModel,
             enabled = if (isEmptyChat) {
@@ -1632,7 +1751,6 @@ private fun WorkspaceMainScaffold(
                         palette.surface
                     }
                     val chipBg = modexGlassInnerControlColor(baseChipBg, palette, accent = namedAccent)
-                    val chipBorder = modexGlassBorder(palette, accent = namedAccent?.copy(alpha = 0.45f))
                     val iconColor = when {
                         !available -> palette.subtext.copy(alpha = 0.65f)
                         runtime.modeUncertain -> palette.danger
@@ -1667,8 +1785,7 @@ private fun WorkspaceMainScaffold(
                                     .size(40.dp)
                                     .clip(CircleShape)
                                     .background(activeChipBg, CircleShape)
-                                    .modexGlassSheen(CircleShape, palette, strong = false)
-                                    .border(chipBorder, CircleShape),
+                                    .modexGlassSheen(CircleShape, palette, strong = false),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 when {
@@ -1737,9 +1854,15 @@ private fun WorkspaceMainScaffold(
             }
         }
         }
+        }
         if (snippetsSheetOpen && snippetStore != null) {
+            val syncVm = if (connected && activeHostVm?.hostSnippetsSupported == true) activeHostVm else null
             PromptSnippetsSheet(
                 snippets = snippetStore.snippets,
+                hostSynced = syncVm != null,
+                syncError = syncVm?.hostSnippetsError.orEmpty(),
+                onClearSyncError = syncVm?.let { vm -> { vm.clearHostSnippetsError() } },
+                onRefreshHost = syncVm?.let { vm -> { vm.refreshHostSnippets() } },
                 onInsert = { item ->
                     val expanded = expandPromptSnippet(
                         body = item.body,
@@ -1750,8 +1873,17 @@ private fun WorkspaceMainScaffold(
                     onUpdatePrompt(insertSnippetIntoDraft(prompt, expanded), null)
                     snippetsSheetOpen = false
                 },
-                onSave = { name, title, body, tags -> snippetStore.upsert(name, title, body, tags) },
-                onDelete = { name -> snippetStore.delete(name) },
+                onSave = { name, title, body, tags ->
+                    snippetStore.upsert(name, title, body, tags).onSuccess { saved ->
+                        syncVm?.upsertHostSnippet(saved)
+                    }
+                },
+                onDelete = { name ->
+                    val deleted = snippetStore.delete(name)
+                    if (deleted) {
+                        syncVm?.deleteHostSnippet(name)
+                    }
+                },
                 onTogglePin = { name -> snippetStore.togglePin(name) },
                 onMove = { name, delta -> snippetStore.move(name, delta) },
                 onDismiss = { snippetsSheetOpen = false },
@@ -1803,8 +1935,8 @@ private fun WorkspaceChatHeaderAndBanners(
     onToggleSearch: () -> Unit = {},
 ) {
     val palette = LocalModexPalette.current
-    val config = LocalConfiguration.current
-    val compactLandscape = isCompactLandscapeHeight(config.screenHeightDp, config.screenWidthDp)
+    val containerSize = rememberContainerDpSize()
+    val compactLandscape = isCompactLandscapeHeight(containerSize.height.value.toInt(), containerSize.width.value.toInt())
     val selected = sessions.selected
     val connected = connection.connected
     val sessionCapabilities = runtime.sessionCapabilities

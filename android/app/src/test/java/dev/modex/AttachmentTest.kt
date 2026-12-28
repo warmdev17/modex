@@ -495,4 +495,43 @@ class AttachmentTest {
             root.deleteRecursively()
         }
     }
+
+    @Test fun uploadedAttachmentCacheSeedsFindsIsolatesHostsAndPrunesIndependently() {
+        val root = java.nio.file.Files.createTempDirectory("modex-uploaded-cache").toFile()
+        val source = java.io.File.createTempFile("modex-src", ".png")
+        try {
+            val payload = ByteArray(16 * 1024) { (it * 13 and 0xFF).toByte() }
+            source.writeBytes(payload)
+            val attA = Attachment("/state/attachments/1/photo.png", "photo.png", "image", payload.size.toLong())
+            val attB = Attachment("/state/attachments/2/other.png", "other.png", "image", payload.size.toLong())
+
+            val seededA = seedUploadedAttachmentCache(root, "host-a", attA, source)
+            assertNotNull(seededA)
+            assertTrue(seededA!!.isFile)
+            assertArrayEquals(payload, seededA.readBytes())
+
+            // Direct hit for matching host + path + size.
+            assertEquals(seededA.absolutePath, findUploadedAttachmentCache(root, "host-a", attA)?.absolutePath)
+            // Isolated per host.
+            assertNull(findUploadedAttachmentCache(root, "host-b", attA))
+            // Rejects mismatched size metadata.
+            assertNull(findUploadedAttachmentCache(root, "host-a", attA.copy(size = payload.size.toLong() + 1L)))
+            // Byte-array seed helper works identically (used by annotated screenshots).
+            val seededB = seedUploadedAttachmentCacheBytes(root, "host-a", attB, payload)
+            assertNotNull(seededB)
+            assertEquals(seededB!!.absolutePath, findUploadedAttachmentCache(root, "host-a", attB)?.absolutePath)
+            assertTrue(uploadedAttachmentCacheDir(root, "host-a", attA.path).name.startsWith("up-"))
+            assertTrue(uploadedAttachmentCacheDir(root, "host-a", attB.path).name.startsWith("up-"))
+
+            // Each uploaded image is an independent LRU dir, so pruning evicts only the older one.
+            touchAttachmentPreviewEntry(seededA.parentFile!!, seededA, nowMs = 1_000L)
+            touchAttachmentPreviewEntry(seededB.parentFile!!, seededB, nowMs = 2_000L)
+            pruneAttachmentPreviewCache(root, maxBytes = 20L * 1024L)
+            assertNull("Older uploaded entry A must be evicted", findUploadedAttachmentCache(root, "host-a", attA))
+            assertNotNull("Newer uploaded entry B must survive LRU prune", findUploadedAttachmentCache(root, "host-a", attB))
+        } finally {
+            source.delete()
+            root.deleteRecursively()
+        }
+    }
 }

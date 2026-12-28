@@ -1,5 +1,7 @@
 package dev.modex
 
+import androidx.core.content.edit
+
 import android.app.Application
 import android.content.Context
 import androidx.compose.runtime.getValue
@@ -10,6 +12,7 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Job
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.security.MessageDigest
@@ -27,6 +30,12 @@ internal fun followUpQueuesPrefsName(storageName: String): String {
 }
 
 private const val FOLLOW_UP_QUEUES_KEY = "queues_json"
+
+internal val SNIPPET_RPC_METHODS = setOf(
+    "snippets/list",
+    "snippets/upsert",
+    "snippets/delete",
+)
 
 // State survives rotations, but not process death. No automatic command retries.
 class ModexViewModel(application: Application, internal val storageName: String = "host") : AndroidViewModel(application) {
@@ -149,8 +158,11 @@ class ModexViewModel(application: Application, internal val storageName: String 
     internal val messages: List<ChatEntry> get() = sessions.messages
     internal val displayedMessages: List<ChatEntry>
         get() = if (selected.isNotBlank() || messages.isNotEmpty()) messages
-        else (offlineViewingThread.takeIf { !connected && it.isNotBlank() } ?: reconnectThread.takeIf(String::isNotBlank))
-            ?.let { historyCache.get(it)?.entries }.orEmpty()
+        else (
+            pendingSelectedThread.takeIf { connected && it.isNotBlank() }
+                ?: offlineViewingThread.takeIf { !connected && it.isNotBlank() }
+                ?: reconnectThread.takeIf(String::isNotBlank)
+            )?.let { historyCache.get(it)?.entries }.orEmpty()
     val runningThreads: Set<String> get() = sessions.runningThreads
     var decisions by mutableStateOf(listOf<JSONObject>()); internal set
     var handledPlans by mutableStateOf(setOf<String>()); internal set
@@ -321,6 +333,7 @@ class ModexViewModel(application: Application, internal val storageName: String 
             sendOrchestratorFollowUp = { runId, message, replan ->
                 orchestratorState.sendFollowUp(runId = runId, message = message, replan = replan)
             },
+            previewCacheDir = { java.io.File(getApplication<Application>().cacheDir, "attachment-preview") },
             sendOrchestratorAnnotationFollowUp = { params ->
                 orchestratorState.enqueuePreviewAnnotationFollowUp(params)
             },
@@ -392,6 +405,11 @@ class ModexViewModel(application: Application, internal val storageName: String 
     val gitActionError: String get() = gitState.actionError
     val gitActionSuccess: String get() = gitState.actionSuccess
     val gitCommitSuccessNonce: Int get() = gitState.commitSuccessNonce
+    internal data class SnippetRequest(val method: String, val seq: Long)
+    var hostSnippetsSupported by mutableStateOf(true); internal set
+    var hostSnippetsError by mutableStateOf(""); internal set
+    internal var snippetSyncSeq: Long = 0L
+    internal val snippetRequests = mutableMapOf<Long, SnippetRequest>()
     internal val previewTargets: List<PreviewTarget> get() = previewState.targets
     val previewTargetsLoading: Boolean get() = previewState.targetsLoading
     val previewTargetsError: String get() = previewState.targetsError
@@ -434,8 +452,9 @@ class ModexViewModel(application: Application, internal val storageName: String 
     internal var pendingAutoSend by mutableStateOf<PendingAutoSend?>(null); internal set
     val autoStartingSession: Boolean get() = pendingAutoSend != null
     internal var chatAgents by mutableStateOf(listOf(ChatAgent(CODEX_AGENT, "Codex", true))); internal set
-    internal var agentsLoading = false
-    internal var agentsDiscovered = false
+    var agentsLoading by mutableStateOf(false); internal set
+    internal var agentsDiscovered by mutableStateOf(false)
+    internal var agentsDiscoverAttempted by mutableStateOf(false)
     internal var threadAgents by mutableStateOf(emptyMap<String, String>()); internal set
     internal var agyOptions by mutableStateOf(emptyList<AntigravityOption>()); internal set
     var agyOptionsError by mutableStateOf(""); internal set
@@ -447,7 +466,7 @@ class ModexViewModel(application: Application, internal val storageName: String 
     val agyPendingMode: String get() = agyOptionRequest?.takeIf { it.option == "mode" }?.value.orEmpty()
     var agyOptionsUncertain by mutableStateOf(false); internal set
     var agyModeRestoreRequired by mutableStateOf(false); internal set
-    internal val effectiveSelectedThread: String get() = selected.ifBlank { if (reconnecting) reconnectThread else "" }
+    internal val effectiveSelectedThread: String get() = selected.ifBlank { if (reconnecting || connecting) reconnectThread else "" }
     val sessionAgent: String get() = threadAgents[effectiveSelectedThread] ?: legacyInferAgentFromThreadId(effectiveSelectedThread, defaultChatAgent(backendCapabilities))
     internal val sessionCapabilities: BackendCapabilities get() = runtimeCapabilities(backendCapabilities, chatAgents, sessionAgent)
     internal fun runtimeDefaultModel(agent: String) = runtimeDefaultModelImpl(agent)
@@ -459,6 +478,7 @@ class ModexViewModel(application: Application, internal val storageName: String 
     internal val workspaceFiles = WorkspaceFilesState()
     internal var models by mutableStateOf(emptyList<ModelOption>()); internal set
     var modelCatalogStatus by mutableStateOf(""); internal set
+    var modelsLoading by mutableStateOf(false); internal set
     internal var newChatModels by mutableStateOf(emptyList<ModelOption>()); internal set
     var newChatModelCatalogStatus by mutableStateOf(""); internal set
     internal var newChatModelsScope by mutableStateOf<RuntimeScope?>(null); internal set
@@ -507,15 +527,19 @@ class ModexViewModel(application: Application, internal val storageName: String 
     private fun persistFollowUpQueues(next: Map<String, ThreadFollowUpQueue>) {
         followUpQueues = next
         runCatching {
-            followUpPrefs.edit().putString(FOLLOW_UP_QUEUES_KEY, encodeFollowUpQueuesJson(next)).apply()
+            followUpPrefs.edit { putString(FOLLOW_UP_QUEUES_KEY, encodeFollowUpQueuesJson(next)) }
         }
     }
 
-    internal fun enqueueFollowUpFor(threadId: String, rawText: String): Boolean {
+    internal fun enqueueFollowUpFor(
+        threadId: String,
+        rawText: String,
+        attachments: List<Attachment> = emptyList(),
+    ): Boolean {
         val cleanId = threadId.trim()
         if (cleanId.isEmpty()) return false
         val cur = followUpQueues[cleanId] ?: ThreadFollowUpQueue()
-        val next = enqueueFollowUp(cur, rawText) ?: return false
+        val next = enqueueFollowUp(cur, rawText, attachments = attachments) ?: return false
         persistFollowUpQueues(followUpQueues + (cleanId to next))
         return true
     }
@@ -676,6 +700,15 @@ class ModexViewModel(application: Application, internal val storageName: String 
     private fun refreshAgentsCatalogue() = refreshAgentsCatalogueImpl()
     internal fun send(text: String, model: String, effort: String = "", references: List<PromptReference> = emptyList()): Boolean =
         sendImpl(text, model, effort, references)
+    internal fun sendQueuedFollowUp(item: QueuedFollowUp, model: String, effort: String = ""): Boolean =
+        sendImpl(
+            text = item.text,
+            model = model,
+            effort = effort,
+            references = emptyList(),
+            explicitAttachments = item.attachments,
+            returnTrueOnSent = true,
+        )
     fun stop() = stopImpl()
     fun refreshSessionStatus(force: Boolean = false, silent: Boolean = false) = refreshSessionStatusImpl(force, silent)
     fun refreshGoal() = refreshGoalImpl()
@@ -707,7 +740,72 @@ class ModexViewModel(application: Application, internal val storageName: String 
     fun refreshGitStashes(silent: Boolean = false) = gitState.refreshStashes(silent)
     fun stageGitFiles(paths: List<String> = emptyList(), all: Boolean = false, unstage: Boolean = false) =
         gitState.stageFiles(paths, all, unstage)
+    fun stageGitHunk(path: String, hunkIndex: Int, unstage: Boolean) =
+        gitState.stageHunk(path, hunkIndex, unstage)
+    fun discardGitHunk(path: String, hunkIndex: Int) =
+        gitState.discardHunk(path, hunkIndex)
     fun discardGitFile(path: String, untracked: Boolean) = gitState.discardFile(path, untracked)
+    fun clearHostSnippetsError() { hostSnippetsError = "" }
+    fun refreshHostSnippets() {
+        if (!connected || !hostSnippetsSupported) return
+        val seq = snippetSyncSeq
+        hostSnippetsError = ""
+        request("snippets/list", JSONObject())?.let { id ->
+            snippetRequests[id] = SnippetRequest("snippets/list", seq)
+        }
+    }
+    internal fun upsertHostSnippet(snippet: PromptSnippet) {
+        if (!connected || !hostSnippetsSupported) return
+        val seq = ++snippetSyncSeq
+        hostSnippetsError = ""
+        val params = JSONObject()
+            .put("name", snippet.name)
+            .put("body", snippet.body)
+            .apply {
+                if (snippet.title.isNotEmpty()) put("title", snippet.title)
+                if (snippet.description.isNotEmpty()) put("description", snippet.description)
+                if (snippet.tags.isNotEmpty()) put("tags", JSONArray(snippet.tags))
+            }
+        request("snippets/upsert", params, snippet.name)?.let { id ->
+            snippetRequests[id] = SnippetRequest("snippets/upsert", seq)
+        }
+    }
+    fun deleteHostSnippet(name: String) {
+        val clean = normalizeSnippetName(name)
+        if (!connected || !hostSnippetsSupported || clean.isEmpty()) return
+        val seq = ++snippetSyncSeq
+        hostSnippetsError = ""
+        request("snippets/delete", JSONObject().put("name", clean), clean)?.let { id ->
+            snippetRequests[id] = SnippetRequest("snippets/delete", seq)
+        }
+    }
+    internal fun applyHostSnippetResponse(id: Long, method: String, frame: JSONObject) {
+        val tracked = snippetRequests.remove(id) ?: return
+        if (!connected || tracked.method != method || method !in SNIPPET_RPC_METHODS) return
+        val errObj = frame.optJSONObject("error")
+        if (frame.has("error") || errObj != null) {
+            val errMsg = errObj?.optString("message").orEmpty()
+            if (isHostSnippetsUnsupportedError(errMsg)) {
+                hostSnippetsSupported = false
+                hostSnippetsError = ""
+            } else {
+                val fallback = errMsg.ifBlank { "unknown error" }
+                hostSnippetsError = trNow(
+                    "Host snippet sync failed: $fallback",
+                    "Đồng bộ mẫu prompt với host thất bại: $fallback",
+                    ModexI18n.current(),
+                )
+            }
+            return
+        }
+        if (tracked.seq != snippetSyncSeq) return
+        val result = frame.optJSONObject("result") ?: return
+        if (result.optJSONArray("snippets") == null) return
+        hostSnippetsError = ""
+        val hostItems = parseHostSnippetsResponse(result)
+        val store = (getApplication<Application>() as? ModexApplication)?.promptSnippets ?: return
+        store.replaceAll(mergeHostSnippetsWithLocal(hostItems, store.snippets))
+    }
     fun checkoutGitBranch(branch: String, create: Boolean = false) = gitState.checkoutBranch(branch, create)
     fun stashGitAction(
         action: String,

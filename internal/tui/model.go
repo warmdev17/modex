@@ -205,6 +205,9 @@ type Model struct {
 	globalSearchHits         []GlobalSearchHit
 	threadMessagesCache      map[string][]ChatMessage
 	bookmarksByHost          map[string][]BookmarkEntry
+	bookmarksLoadedByHost    map[string]bool
+	pendingJumpThreadID      string
+	pendingJumpMsgID         string
 	promptAnchor             *PromptAnchor
 	jumpingPrompt            bool
 	jumpedActive             bool
@@ -483,8 +486,9 @@ func NewModel(ctx context.Context, opts Options) *Model {
 		linkHitRows:          make(map[int][]transcriptLinkHit),
 		orchExpandedSteps:    make(map[string]bool),
 		localDeletingThreads: make(map[string]bool),
-		threadMessagesCache:  make(map[string][]ChatMessage),
-		bookmarksByHost:      make(map[string][]BookmarkEntry),
+		threadMessagesCache:   make(map[string][]ChatMessage),
+		bookmarksByHost:       make(map[string][]BookmarkEntry),
+		bookmarksLoadedByHost: make(map[string]bool),
 	}
 	if reqHost := strings.TrimSpace(opts.HostID); reqHost != "" && !strings.EqualFold(reqHost, remotehub.LocalProfileID) {
 		prof, isRemote, rerr := ResolveHostProfile(hostStore, reqHost)
@@ -899,6 +903,8 @@ func (m *Model) isActiveOverlayLoading() bool {
 
 func (m *Model) beginThreadLoading(agentID, threadID, title string) {
 	m.forking = false
+	m.pendingJumpThreadID = ""
+	m.pendingJumpMsgID = ""
 	m.loadingAgent = agentID
 	m.loadingThread = threadID
 	m.loadingTitle = title
@@ -1394,6 +1400,8 @@ func (m *Model) resetToHomeInternal(remember bool) tea.Cmd {
 	m.forking = false
 	m.modeReqGen++
 	m.optionReqGen++
+	m.pendingJumpThreadID = ""
+	m.pendingJumpMsgID = ""
 	m.clearThreadLoading()
 	m.clearNotice()
 	m.hasOpenedThread = false

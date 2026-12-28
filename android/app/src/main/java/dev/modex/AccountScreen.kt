@@ -1,7 +1,7 @@
 package dev.modex
 
 import android.content.Intent
-import android.net.Uri
+import androidx.core.net.toUri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -38,12 +38,22 @@ internal fun AccountScreen(
     onPrepareOAuth: (serverUrl: String) -> String?,
     onRefresh: () -> Unit,
     onSignOut: () -> Unit,
+    sshKeys: List<CloudSshKeyInfo> = emptyList(),
+    revokingKeys: Boolean = false,
+    onRevokeKey: (String) -> Unit = {},
+    onRevokeOtherKeys: () -> Unit = {},
+    networkStatus: DeviceNetworkStatus = DeviceNetworkStatus.ONLINE,
+    contentPadding: PaddingValues = PaddingValues(0.dp),
 ) {
+    val hasInternet = networkStatus.hasValidatedInternet
     val context = LocalContext.current
     val palette = LocalModexPalette.current
     val glassy = LocalModexUiStyle.current == ModexUiStyle.GLASSY
+    val enhanced = LocalModexEnhancedEffects.current
     val cardBase = if (glassy && palette.isDark) palette.surface else palette.mantle
     val iconTileBase = if (glassy) (if (palette.isDark) palette.mantle else palette.base) else palette.surface
+    val imeBottom = WindowInsets.ime.asPaddingValues().calculateBottomPadding()
+    val effectiveBottomPadding = maxOf(contentPadding.calculateBottomPadding(), imeBottom) + 24.dp
     if (session == null) {
         var creating by rememberSaveable { mutableStateOf(false) }
         var email by rememberSaveable { mutableStateOf("") }
@@ -59,17 +69,22 @@ internal fun AccountScreen(
             if (!providers.password || !providers.passwordRegistration) creating = false
         }
 
-        Column(
-            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            ModexGlassCard(
+        Box(Modifier.fillMaxSize()) {
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .modexSymmetricCutoutHorizontalPadding(16.dp)
+                    .padding(top = contentPadding.calculateTopPadding(), bottom = effectiveBottomPadding),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                ModexGlassCard(
                 shape = RoundedCornerShape(16.dp),
                 baseColor = cardBase,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    val oauthEnabled = !loading && validCloudServerUrl(serverUrl)
+                    val oauthEnabled = !loading && hasInternet && validCloudServerUrl(serverUrl)
                     if (providers.password) {
                         if (providers.passwordRegistration) {
                             ModexSegmentedControl(
@@ -96,9 +111,6 @@ internal fun AccountScreen(
                             color = palette.subtext,
                             style = MaterialTheme.typography.bodySmall,
                         )
-                        if (error.isNotBlank()) {
-                            Text(error, color = palette.danger, style = MaterialTheme.typography.bodySmall)
-                        }
                         if (creating) {
                             OutlinedTextField(
                                 value = displayName,
@@ -146,7 +158,7 @@ internal fun AccountScreen(
                             onToggleShowServer = { showServer = !showServer },
                             enabled = !loading,
                         )
-                        val canSubmit = !loading && email.contains('@') && password.length >= 8 && validCloudServerUrl(serverUrl)
+                        val canSubmit = !loading && hasInternet && email.contains('@') && password.length >= 8 && validCloudServerUrl(serverUrl)
                         Button(
                             onClick = {
                                 if (creating) onRegister(serverUrl, email, password, displayName)
@@ -174,7 +186,7 @@ internal fun AccountScreen(
                                 OutlinedButton(
                                     onClick = {
                                         onPrepareOAuth(serverUrl)?.let { base ->
-                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("$base/v1/auth/oauth/github/start?mobile=1")))
+                                            context.startActivity(Intent(Intent.ACTION_VIEW, "$base/v1/auth/oauth/github/start?mobile=1".toUri()))
                                         }
                                     },
                                     enabled = oauthEnabled,
@@ -185,7 +197,7 @@ internal fun AccountScreen(
                                 OutlinedButton(
                                     onClick = {
                                         onPrepareOAuth(serverUrl)?.let { base ->
-                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("$base/v1/auth/oauth/google/start?mobile=1")))
+                                            context.startActivity(Intent(Intent.ACTION_VIEW, "$base/v1/auth/oauth/google/start?mobile=1".toUri()))
                                         }
                                     },
                                     enabled = oauthEnabled,
@@ -203,14 +215,11 @@ internal fun AccountScreen(
                             color = palette.subtext,
                             style = MaterialTheme.typography.bodySmall,
                         )
-                        if (error.isNotBlank()) {
-                            Text(error, color = palette.danger, style = MaterialTheme.typography.bodySmall)
-                        }
                         if (providers.github) {
                             Button(
                                 onClick = {
                                     onPrepareOAuth(serverUrl)?.let { base ->
-                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("$base/v1/auth/oauth/github/start?mobile=1")))
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, "$base/v1/auth/oauth/github/start?mobile=1".toUri()))
                                     }
                                 },
                                 enabled = oauthEnabled,
@@ -226,7 +235,7 @@ internal fun AccountScreen(
                         if (providers.google) {
                             val onGoogle = {
                                 onPrepareOAuth(serverUrl)?.let { base ->
-                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("$base/v1/auth/oauth/google/start?mobile=1")))
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, "$base/v1/auth/oauth/google/start?mobile=1".toUri()))
                                 }
                                 Unit
                             }
@@ -263,20 +272,41 @@ internal fun AccountScreen(
             }
             ZeroTrustOverviewCard()
         }
+            HomeFloatingNoticePill(
+                notice = if (error.isNotBlank()) HomeFloatingNotice(
+                    key = "account-error",
+                    tone = HomeFloatingNoticeTone.DANGER,
+                    title = "",
+                    message = error,
+                    retryable = false,
+                    dismissible = false,
+                ) else null,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .modexSymmetricCutoutHorizontalPadding(16.dp)
+                    .padding(bottom = maxOf(contentPadding.calculateBottomPadding(), imeBottom) + 10.dp),
+            )
+        }
         return
     }
 
     val profile = session.profile
+    val otherKeys = staleAuthorizedSshKeys(sshKeys, session.deviceKeyId, session.deviceKeyFingerprint)
     var confirmSignOut by remember { mutableStateOf(false) }
+    var confirmRevokeKey by remember { mutableStateOf<CloudSshKeyInfo?>(null) }
+    var confirmRevokeOtherKeys by remember { mutableStateOf(false) }
 
-    Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        if (error.isNotBlank()) {
-            Text(error, color = palette.danger, style = MaterialTheme.typography.bodySmall)
-        }
-        ModexGlassCard(
+    Box(Modifier.fillMaxSize()) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .modexSymmetricCutoutHorizontalPadding(16.dp)
+                .padding(top = contentPadding.calculateTopPadding(), bottom = effectiveBottomPadding),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            ModexGlassCard(
             shape = RoundedCornerShape(16.dp),
             baseColor = cardBase,
             modifier = Modifier.fillMaxWidth(),
@@ -305,9 +335,9 @@ internal fun AccountScreen(
                         Text(profile.email.ifBlank { profile.ownerId }, color = palette.subtext, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     Surface(
-                        color = if (glassy) palette.accent.copy(alpha = if (palette.isDark) 0.18f else 0.14f) else MaterialTheme.colorScheme.primaryContainer,
+                        color = if (glassy) modexLiquidGlassSecondaryFill(palette, enhanced) else MaterialTheme.colorScheme.primaryContainer,
                         shape = if (glassy) CircleShape else RoundedCornerShape(8.dp),
-                        border = if (glassy) modexGlassBorder(palette, accent = palette.accent.copy(alpha = 0.55f)) else BorderStroke(0.5.dp, palette.accent.copy(alpha = 0.45f)),
+                        border = if (glassy) null else BorderStroke(0.5.dp, palette.accent.copy(alpha = 0.45f)),
                     ) {
                         Box(
                             Modifier.modexGlassSheen(if (glassy) CircleShape else RoundedCornerShape(8.dp), palette, strong = false),
@@ -363,10 +393,103 @@ internal fun AccountScreen(
                     color = palette.subtext,
                     style = MaterialTheme.typography.labelSmall,
                 )
+                if (sshKeys.size > 1 || otherKeys.isNotEmpty()) {
+                    HorizontalDivider(
+                        color = softHairline(palette),
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        for (item in sshKeys) {
+                            val isCurrent = (session.deviceKeyId.isNotBlank() && item.id == session.deviceKeyId) ||
+                                (session.deviceKeyFingerprint.isNotBlank() && item.fingerprint == session.deviceKeyFingerprint)
+                            val shortFp = if (item.fingerprint.length > 26) {
+                                "${item.fingerprint.take(18)}…${item.fingerprint.takeLast(6)}"
+                            } else {
+                                item.fingerprint
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Text(
+                                            item.label,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false),
+                                        )
+                                        if (isCurrent) {
+                                            Text(
+                                                tr("This device", "Thiết bị này"),
+                                                color = palette.accent,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Medium,
+                                            )
+                                        }
+                                    }
+                                    if (shortFp.isNotBlank()) {
+                                        Text(
+                                            shortFp,
+                                            color = palette.subtext,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontFamily = FontFamily.Monospace,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                                if (!isCurrent) {
+                                    IconButton(
+                                        onClick = { confirmRevokeKey = item },
+                                        enabled = !revokingKeys && hasInternet,
+                                        modifier = Modifier.size(48.dp),
+                                    ) {
+                                        ChatGlyph(
+                                            ChatIcon.Delete,
+                                            description = tr("Revoke key", "Thu hồi khóa"),
+                                            color = palette.danger,
+                                            glyphSize = 18.dp,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (otherKeys.isNotEmpty()) {
+                        FilledTonalButton(
+                            onClick = { confirmRevokeOtherKeys = true },
+                            enabled = !revokingKeys && hasInternet,
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                        ) {
+                            Box(Modifier.size(16.dp), contentAlignment = Alignment.Center) {
+                                if (revokingKeys) {
+                                    CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = palette.danger)
+                                } else {
+                                    ChatGlyph(ChatIcon.Delete, color = palette.danger, glyphSize = 15.dp)
+                                }
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                tr(
+                                    "Clean up ${otherKeys.size} old key${if (otherKeys.size == 1) "" else "s"}",
+                                    "Dọn ${otherKeys.size} khóa cũ",
+                                ),
+                                color = palette.danger,
+                            )
+                        }
+                    }
+                }
                 Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
                         onClick = onRefresh,
-                        enabled = !syncing,
+                        enabled = !syncing && hasInternet,
                         modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                     ) {
                         if (syncing) {
@@ -382,27 +505,110 @@ internal fun AccountScreen(
                 }
             }
         }
+        }
+        HomeFloatingNoticePill(
+            notice = if (error.isNotBlank()) HomeFloatingNotice(
+                key = "account-error",
+                tone = HomeFloatingNoticeTone.DANGER,
+                title = "",
+                message = error,
+                retryable = hasInternet,
+                dismissible = false,
+            ) else null,
+            onRetry = if (hasInternet) onRefresh else null,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .modexSymmetricCutoutHorizontalPadding(16.dp)
+                .padding(bottom = maxOf(contentPadding.calculateBottomPadding(), imeBottom) + 10.dp),
+        )
     }
 
     if (confirmSignOut) {
+        if (!hasInternet) {
+            ModexAlertDialog(
+                onDismissRequest = { confirmSignOut = false },
+                title = { Text(tr("No internet connection", "Không có kết nối Internet")) },
+                text = {
+                    Text(
+                        tr(
+                            "Signing out requires an internet connection so Modex can revoke this phone's SSH device key and push token on Modex Cloud. Restore your mobile data or Wi-Fi and try again.",
+                            "Cần có kết nối Internet để đăng xuất an toàn nhằm thu hồi khóa SSH thiết bị và push token trên Modex Cloud. Hãy khôi phục gói cước 4G/5G hoặc Wi-Fi rồi thử lại.",
+                        ),
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = { confirmSignOut = false }) {
+                        Text(tr("OK", "Đã hiểu"))
+                    }
+                },
+            )
+        } else {
+            ModexAlertDialog(
+                onDismissRequest = { confirmSignOut = false },
+                title = { Text(tr("Sign out of Modex Cloud?", "Đăng xuất khỏi Modex Cloud?")) },
+                text = {
+                    Text(
+                        tr(
+                            "This revokes this phone's cloud session and device key. Manually added SSH hosts stay on this device.",
+                            "Thao tác này sẽ thu hồi phiên đám mây và khóa thiết bị của điện thoại. Các máy chủ SSH thêm thủ công vẫn được giữ lại.",
+                        ),
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = { confirmSignOut = false; onSignOut() }) {
+                        Text(tr("Sign out", "Đăng xuất"), color = palette.danger)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { confirmSignOut = false }) { Text(tr("Cancel", "Hủy"), color = palette.subtext) }
+                },
+            )
+        }
+    }
+
+    confirmRevokeKey?.let { target ->
         ModexAlertDialog(
-            onDismissRequest = { confirmSignOut = false },
-            title = { Text(tr("Sign out of Modex Cloud?", "Đăng xuất khỏi Modex Cloud?")) },
+            onDismissRequest = { confirmRevokeKey = null },
+            title = { Text(tr("Revoke authorized key?", "Thu hồi khóa được cấp quyền?")) },
             text = {
                 Text(
                     tr(
-                        "This revokes this phone's cloud session and device key. Manually added SSH hosts stay on this device.",
-                        "Thao tác này sẽ thu hồi phiên đám mây và khóa thiết bị của điện thoại. Các máy chủ SSH thêm thủ công vẫn được giữ lại.",
+                        "Remove \"${target.label}\" (${target.fingerprint}) from Modex Cloud and linked computers.",
+                        "Xóa \"${target.label}\" (${target.fingerprint}) khỏi Modex Cloud và các máy tính đã liên kết.",
                     ),
                 )
             },
             confirmButton = {
-                TextButton(onClick = { confirmSignOut = false; onSignOut() }) {
-                    Text(tr("Sign out", "Đăng xuất"), color = palette.danger)
+                TextButton(onClick = { confirmRevokeKey = null; onRevokeKey(target.id) }) {
+                    Text(tr("Revoke", "Thu hồi"), color = palette.danger)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { confirmSignOut = false }) { Text(tr("Cancel", "Hủy"), color = palette.subtext) }
+                TextButton(onClick = { confirmRevokeKey = null }) { Text(tr("Cancel", "Hủy"), color = palette.subtext) }
+            },
+        )
+    }
+
+    if (confirmRevokeOtherKeys) {
+        ModexAlertDialog(
+            onDismissRequest = { confirmRevokeOtherKeys = false },
+            title = { Text(tr("Clean up old device keys?", "Dọn các khóa thiết bị cũ?")) },
+            text = {
+                Text(
+                    tr(
+                        "Revoke ${otherKeys.size} old authorized key${if (otherKeys.size == 1) "" else "s"} from Modex Cloud and linked computers while keeping this phone's active key.",
+                        "Thu hồi ${otherKeys.size} khóa cũ khỏi Modex Cloud và các máy tính đã liên kết, vẫn giữ khóa đang hoạt động của điện thoại này.",
+                    ),
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { confirmRevokeOtherKeys = false; onRevokeOtherKeys() }) {
+                    Text(tr("Clean up", "Dọn dẹp"), color = palette.danger)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmRevokeOtherKeys = false }) { Text(tr("Cancel", "Hủy"), color = palette.subtext) }
             },
         )
     }

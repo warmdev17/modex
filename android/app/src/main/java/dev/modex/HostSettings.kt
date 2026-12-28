@@ -258,163 +258,303 @@ internal fun HostSettings(
             importError = "The file provider could not open this file. Copy it to Downloads and select it again."
         }
     }
-    Column(Modifier.fillMaxSize().modexScreenContentInsets(extraHorizontal = 16.dp)) {
-        val hostFocus = remember { FocusRequester() }
-        val userFocus = remember { FocusRequester() }
-        val portFocus = remember { FocusRequester() }
-        val pinFocus = remember { FocusRequester() }
-        val keyFocus = remember { FocusRequester() }
-        val relayUrlFocus = remember { FocusRequester() }
-        val relayHostIdFocus = remember { FocusRequester() }
-        val relayTokenFocus = remember { FocusRequester() }
-        val relayTlsPinFocus = remember { FocusRequester() }
-        val binaryFocus = remember { FocusRequester() }
-        val stateFocus = remember { FocusRequester() }
-        val nameFocus = remember { FocusRequester() }
-        val focusManager = LocalFocusManager.current
-        val keyboard = LocalSoftwareKeyboardController.current
-        LaunchedEffect(focusError, advanced) {
-            if (focusError == "key") {
-                focusManager.clearFocus()
-                keyboard?.hide()
-            }
-            when (focusError) {
-                "name" -> nameFocus
-                "host" -> hostFocus
-                "relayUrl" -> relayUrlFocus
-                "relayHostId" -> relayHostIdFocus
-                "relayToken" -> relayTokenFocus
-                "relayTlsPin" -> relayTlsPinFocus
-                "user" -> userFocus
-                "port" -> portFocus
-                "pin" -> pinFocus
-                "key" -> keyFocus
-                "binary" -> binaryFocus
-                "state" -> stateFocus
-                else -> null
-            }?.requestFocus()
-            focusError = null
+    val glassy = LocalModexUiStyle.current == ModexUiStyle.GLASSY
+    val hostFocus = remember { FocusRequester() }
+    val userFocus = remember { FocusRequester() }
+    val portFocus = remember { FocusRequester() }
+    val pinFocus = remember { FocusRequester() }
+    val keyFocus = remember { FocusRequester() }
+    val relayUrlFocus = remember { FocusRequester() }
+    val relayHostIdFocus = remember { FocusRequester() }
+    val relayTokenFocus = remember { FocusRequester() }
+    val relayTlsPinFocus = remember { FocusRequester() }
+    val binaryFocus = remember { FocusRequester() }
+    val stateFocus = remember { FocusRequester() }
+    val nameFocus = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    LaunchedEffect(focusError, advanced) {
+        if (focusError == "key") {
+            focusManager.clearFocus()
+            keyboard?.hide()
         }
-        val toolbarDesc = tr("Host settings toolbar", "Thanh công cụ cài đặt máy chủ")
-        Row(
+        when (focusError) {
+            "name" -> nameFocus
+            "host" -> hostFocus
+            "relayUrl" -> relayUrlFocus
+            "relayHostId" -> relayHostIdFocus
+            "relayToken" -> relayTokenFocus
+            "relayTlsPin" -> relayTlsPinFocus
+            "user" -> userFocus
+            "port" -> portFocus
+            "pin" -> pinFocus
+            "key" -> keyFocus
+            "binary" -> binaryFocus
+            "state" -> stateFocus
+            else -> null
+        }?.requestFocus()
+        focusError = null
+    }
+    val toolbarDesc = tr("Host settings toolbar", "Thanh công cụ cài đặt máy chủ")
+    val issue = saveError.ifBlank { connectionError }
+    val canSave = !connecting
+    if (showConnectionError && issue.isNotBlank()) {
+        ConnectionIssueDialog(issue, onClose = { showConnectionError = false })
+    }
+    val savedCrashLog = crashLog
+    if (showCrashLog && savedCrashLog != null) {
+        CrashLogDialog(
+            log = savedCrashLog,
+            onCopy = { copyCrashLog(context, savedCrashLog) },
+            onClear = {
+                CrashLog.clear(context)
+                crashLog = null
+                showCrashLog = false
+            },
+            onDismiss = { showCrashLog = false },
+        )
+    }
+    if (showQrPair && newHost && onPairComplete != null) {
+        QrPairFlow(
+            onDismiss = { showQrPair = false },
+            onPrefill = { payload, chosenName ->
+                if (chosenName.isNotBlank()) {
+                    displayName = chosenName.take(80)
+                    nameError = ""
+                }
+                modeName = ConnectionMode.DIRECT.id
+                platformName = payload.platform.id
+                host = payload.host
+                port = payload.port.toString()
+                user = payload.user
+                pin = payload.sshPin
+                binary = payload.binary
+                state = payload.state
+                if (payload.binary.isNotBlank() || payload.state.isNotBlank()) {
+                    advanced = true
+                }
+                fieldErrors = HostFormErrors()
+                saveError = ""
+                showQrPair = false
+            },
+            onPairComplete = { name, conn, key, connectNow ->
+                val err = onPairComplete(name, conn, key, connectNow)
+                if (err.isNullOrBlank()) showQrPair = false
+                err
+            },
+        )
+    }
+    val nameChanged = displayName.trim() != hostName.trim()
+    val connectionChanged = hasHostConnectionFormChanges(
+        saved = saved,
+        mode = mode,
+        platform = platform,
+        host = host,
+        port = port,
+        user = user,
+        pin = pin,
+        binary = binary,
+        state = state,
+        relayUrl = relayUrl,
+        relayTlsPin = relayTlsPin,
+        relayHostId = relayHostId,
+        relayToken = relayToken,
+    )
+    val bottomMode = resolveHostSettingsBottomMode(
+        newHost = newHost,
+        connected = connected,
+        connecting = connecting,
+        nameChanged = nameChanged,
+        connectionChanged = connectionChanged,
+    )
+    val hasHostOpsSnapshot = hostReloadState.status != null ||
+        hostUpdateState.checkResult != null ||
+        hostStorageState.status != null ||
+        hostDoctorState.report != null ||
+        hostExtensionsState.snapshot != null
+    val showHostOpsCards = !newHost && (connected || hostOpsRefreshing || (connecting && hasHostOpsSnapshot))
+    val effectiveReloadState = if (hostOpsRefreshing || (connecting && !connected)) {
+        hostReloadState.copy(loading = true)
+    } else hostReloadState
+    val effectiveUpdateState = if (hostOpsRefreshing || (connecting && !connected)) {
+        hostUpdateState.copy(checking = true)
+    } else hostUpdateState
+    val effectiveStorageState = if (hostOpsRefreshing || (connecting && !connected)) {
+        hostStorageState.copy(loading = true)
+    } else hostStorageState
+    ModexLiquidGlassScaffold(
+        defaultTopClearance = 88.dp,
+        defaultBottomClearance = 72.dp,
+        topBar = {
+            ModexGlassTopBar(applyStatusBarPadding = true, applyHorizontalCutoutPadding = true, showDivider = !glassy) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 56.dp)
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                        .semantics { contentDescription = toolbarDesc },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    ModexHeaderCircleButton(
+                        icon = ChatIcon.Back,
+                        description = tr("Back", "Quay lại"),
+                        onClick = { leave(onBack) },
+                    )
+                    Text(
+                        if (newHost) tr("Add host", "Thêm máy chủ") else tr("Host settings", "Cài đặt máy chủ"),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (newHost && onPairComplete != null) {
+                        QrScanTopBarButton(onClick = { showQrPair = true })
+                    }
+                    ModexHeaderCircleButton(
+                        icon = ChatIcon.Computer,
+                        description = tr("All hosts", "Tất cả máy chủ"),
+                        onClick = { leave(onHome) },
+                    )
+                }
+            }
+        },
+        bottomBar = {
+            ModexGlassBottomBar(
+                applyNavigationBarPadding = true,
+                applyImePadding = true,
+                applyHorizontalCutoutPadding = true,
+                showDivider = !glassy,
+            ) {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp),
+                ) {
+                    if (issue.isNotBlank()) TextButton(onClick = { showConnectionError = true }) {
+                        Text(issue, maxLines = 2, overflow = TextOverflow.Ellipsis, color = palette.danger, style = MaterialTheme.typography.bodySmall)
+                    }
+                    Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val pillPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                        val dangerOutlineColors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = cardControlSurfaceColor(palette),
+                            contentColor = palette.danger,
+                        )
+                        val dangerOutlineBorder = androidx.compose.foundation.BorderStroke(0.5.dp, palette.danger.copy(alpha = 0.45f))
+                        when (bottomMode) {
+                            HostSettingsBottomMode.DISCONNECTED -> {
+                                OutlinedButton(
+                                    onClick = { submit(false) },
+                                    enabled = canSave,
+                                    contentPadding = pillPadding,
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                                ) {
+                                    Text(tr("Save host", "Lưu máy chủ"), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                }
+                                Button(
+                                    onClick = { submit(true) },
+                                    enabled = canSave,
+                                    contentPadding = pillPadding,
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                                ) {
+                                    Text(tr("Connect", "Kết nối"), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                            HostSettingsBottomMode.CONNECTING -> {
+                                if (onDisconnect != null) {
+                                    OutlinedButton(
+                                        onClick = onDisconnect,
+                                        colors = dangerOutlineColors,
+                                        border = if (LocalModexUiStyle.current == ModexUiStyle.BASIC) dangerOutlineBorder else null,
+                                        contentPadding = pillPadding,
+                                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                                    ) {
+                                        Text(tr("Cancel", "Hủy"), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                                Button(
+                                    onClick = {},
+                                    enabled = false,
+                                    contentPadding = pillPadding,
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                                ) {
+                                    Text(tr("Connecting…", "Đang kết nối…"), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                            HostSettingsBottomMode.CONNECTED_CLEAN -> {
+                                if (onDisconnect != null) {
+                                    OutlinedButton(
+                                        onClick = onDisconnect,
+                                        colors = dangerOutlineColors,
+                                        border = if (LocalModexUiStyle.current == ModexUiStyle.BASIC) dangerOutlineBorder else null,
+                                        contentPadding = pillPadding,
+                                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                                    ) {
+                                        Text(tr("Disconnect", "Ngắt kết nối"), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                                OutlinedButton(
+                                    onClick = { leave(onBack) },
+                                    contentPadding = pillPadding,
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                                ) {
+                                    Text(tr("Done", "Xong"), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                            HostSettingsBottomMode.CONNECTED_NAME_ONLY -> {
+                                if (onDisconnect != null) {
+                                    OutlinedButton(
+                                        onClick = onDisconnect,
+                                        colors = dangerOutlineColors,
+                                        border = if (LocalModexUiStyle.current == ModexUiStyle.BASIC) dangerOutlineBorder else null,
+                                        contentPadding = pillPadding,
+                                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                                    ) {
+                                        Text(tr("Disconnect", "Ngắt kết nối"), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                                Button(
+                                    onClick = { submit(false) },
+                                    contentPadding = pillPadding,
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                                ) {
+                                    Text(tr("Save", "Lưu"), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                            HostSettingsBottomMode.CONNECTED_DIRTY_CONN -> {
+                                OutlinedButton(
+                                    onClick = { submit(false) },
+                                    contentPadding = pillPadding,
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                                ) {
+                                    Text(tr("Save", "Lưu"), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                }
+                                Button(
+                                    onClick = { submit(true) },
+                                    contentPadding = pillPadding,
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                                ) {
+                                    Text(tr("Save & reconnect", "Lưu & nối lại"), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+    ) { scaffoldPadding ->
+        Column(
             Modifier
-                .fillMaxWidth()
-                .heightIn(min = 56.dp)
-                .padding(horizontal = 8.dp, vertical = 4.dp)
-                .semantics { contentDescription = toolbarDesc },
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .modexSymmetricCutoutHorizontalPadding(16.dp)
+                .padding(
+                    top = scaffoldPadding.calculateTopPadding() + 10.dp,
+                    bottom = scaffoldPadding.calculateBottomPadding() + 16.dp,
+                ),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            ModexHeaderCircleButton(
-                icon = ChatIcon.Back,
-                description = tr("Back", "Quay lại"),
-                onClick = { leave(onBack) },
-            )
-            Text(
-                if (newHost) tr("Add host", "Thêm máy chủ") else tr("Host settings", "Cài đặt máy chủ"),
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            if (newHost && onPairComplete != null) {
-                QrScanTopBarButton(onClick = { showQrPair = true })
-            }
-            ModexHeaderCircleButton(
-                icon = ChatIcon.Computer,
-                description = tr("All hosts", "Tất cả máy chủ"),
-                onClick = { leave(onHome) },
-            )
-        }
-        HorizontalDivider(color = palette.hairline)
-        val issue = saveError.ifBlank { connectionError }
-        val canSave = !connecting
-        if (showConnectionError && issue.isNotBlank()) {
-            ConnectionIssueDialog(issue, onClose = { showConnectionError = false })
-        }
-        val savedCrashLog = crashLog
-        if (showCrashLog && savedCrashLog != null) {
-            CrashLogDialog(
-                log = savedCrashLog,
-                onCopy = { copyCrashLog(context, savedCrashLog) },
-                onClear = {
-                    CrashLog.clear(context)
-                    crashLog = null
-                    showCrashLog = false
-                },
-                onDismiss = { showCrashLog = false },
-            )
-        }
-        if (showQrPair && newHost && onPairComplete != null) {
-            QrPairFlow(
-                onDismiss = { showQrPair = false },
-                onPrefill = { payload, chosenName ->
-                    if (chosenName.isNotBlank()) {
-                        displayName = chosenName.take(80)
-                        nameError = ""
-                    }
-                    modeName = ConnectionMode.DIRECT.id
-                    platformName = payload.platform.id
-                    host = payload.host
-                    port = payload.port.toString()
-                    user = payload.user
-                    pin = payload.sshPin
-                    binary = payload.binary
-                    state = payload.state
-                    if (payload.binary.isNotBlank() || payload.state.isNotBlank()) {
-                        advanced = true
-                    }
-                    fieldErrors = HostFormErrors()
-                    saveError = ""
-                    showQrPair = false
-                },
-                onPairComplete = { name, conn, key, connectNow ->
-                    val err = onPairComplete(name, conn, key, connectNow)
-                    if (err.isNullOrBlank()) showQrPair = false
-                    err
-                },
-            )
-        }
-        val nameChanged = displayName.trim() != hostName.trim()
-        val connectionChanged = hasHostConnectionFormChanges(
-            saved = saved,
-            mode = mode,
-            platform = platform,
-            host = host,
-            port = port,
-            user = user,
-            pin = pin,
-            binary = binary,
-            state = state,
-            relayUrl = relayUrl,
-            relayTlsPin = relayTlsPin,
-            relayHostId = relayHostId,
-            relayToken = relayToken,
-        )
-        val bottomMode = resolveHostSettingsBottomMode(
-            newHost = newHost,
-            connected = connected,
-            connecting = connecting,
-            nameChanged = nameChanged,
-            connectionChanged = connectionChanged,
-        )
-        val hasHostOpsSnapshot = hostReloadState.status != null ||
-            hostUpdateState.checkResult != null ||
-            hostStorageState.status != null ||
-            hostDoctorState.report != null ||
-            hostExtensionsState.snapshot != null
-        val showHostOpsCards = !newHost && (connected || hostOpsRefreshing || (connecting && hasHostOpsSnapshot))
-        val effectiveReloadState = if (hostOpsRefreshing || (connecting && !connected)) {
-            hostReloadState.copy(loading = true)
-        } else hostReloadState
-        val effectiveUpdateState = if (hostOpsRefreshing || (connecting && !connected)) {
-            hostUpdateState.copy(checking = true)
-        } else hostUpdateState
-        val effectiveStorageState = if (hostOpsRefreshing || (connecting && !connected)) {
-            hostStorageState.copy(loading = true)
-        } else hostStorageState
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (showHostOpsCards && onRefreshHostReload != null && onStartHostReload != null && onCancelHostReload != null) {
                 LaunchedEffect(connected) {
                     if (connected && !hostReloadState.loading && !hostReloadState.acting && !hostReloadState.unsupported) {
@@ -616,114 +756,6 @@ internal fun HostSettings(
             }
             if (onDisconnect != null && bottomMode == HostSettingsBottomMode.CONNECTED_DIRTY_CONN) {
                 TextButton(onClick = onDisconnect) { Text(tr("Disconnect", "Ngắt kết nối"), color = palette.danger) }
-            }
-        }
-        if (issue.isNotBlank()) TextButton(onClick = { showConnectionError = true }) {
-            Text(issue, maxLines = 2, overflow = TextOverflow.Ellipsis, color = palette.danger, style = MaterialTheme.typography.bodySmall)
-        }
-        Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            val pillPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-            val dangerOutlineColors = ButtonDefaults.outlinedButtonColors(
-                containerColor = cardControlSurfaceColor(palette),
-                contentColor = palette.danger,
-            )
-            val dangerOutlineBorder = androidx.compose.foundation.BorderStroke(0.5.dp, palette.danger.copy(alpha = 0.45f))
-            when (bottomMode) {
-                HostSettingsBottomMode.DISCONNECTED -> {
-                    OutlinedButton(
-                        onClick = { submit(false) },
-                        enabled = canSave,
-                        contentPadding = pillPadding,
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                    ) {
-                        Text(tr("Save host", "Lưu máy chủ"), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
-                    }
-                    Button(
-                        onClick = { submit(true) },
-                        enabled = canSave,
-                        contentPadding = pillPadding,
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                    ) {
-                        Text(tr("Connect", "Kết nối"), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
-                    }
-                }
-                HostSettingsBottomMode.CONNECTING -> {
-                    if (onDisconnect != null) {
-                        OutlinedButton(
-                            onClick = onDisconnect,
-                            colors = dangerOutlineColors,
-                            border = dangerOutlineBorder,
-                            contentPadding = pillPadding,
-                            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                        ) {
-                            Text(tr("Cancel", "Hủy"), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
-                    Button(
-                        onClick = {},
-                        enabled = false,
-                        contentPadding = pillPadding,
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                    ) {
-                        Text(tr("Connecting…", "Đang kết nối…"), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
-                    }
-                }
-                HostSettingsBottomMode.CONNECTED_CLEAN -> {
-                    if (onDisconnect != null) {
-                        OutlinedButton(
-                            onClick = onDisconnect,
-                            colors = dangerOutlineColors,
-                            border = dangerOutlineBorder,
-                            contentPadding = pillPadding,
-                            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                        ) {
-                            Text(tr("Disconnect", "Ngắt kết nối"), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
-                    OutlinedButton(
-                        onClick = { leave(onBack) },
-                        contentPadding = pillPadding,
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                    ) {
-                        Text(tr("Done", "Xong"), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
-                    }
-                }
-                HostSettingsBottomMode.CONNECTED_NAME_ONLY -> {
-                    if (onDisconnect != null) {
-                        OutlinedButton(
-                            onClick = onDisconnect,
-                            colors = dangerOutlineColors,
-                            border = dangerOutlineBorder,
-                            contentPadding = pillPadding,
-                            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                        ) {
-                            Text(tr("Disconnect", "Ngắt kết nối"), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
-                    Button(
-                        onClick = { submit(false) },
-                        contentPadding = pillPadding,
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                    ) {
-                        Text(tr("Save", "Lưu"), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
-                    }
-                }
-                HostSettingsBottomMode.CONNECTED_DIRTY_CONN -> {
-                    OutlinedButton(
-                        onClick = { submit(false) },
-                        contentPadding = pillPadding,
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                    ) {
-                        Text(tr("Save", "Lưu"), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
-                    }
-                    Button(
-                        onClick = { submit(true) },
-                        contentPadding = pillPadding,
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                    ) {
-                        Text(tr("Save & reconnect", "Lưu & nối lại"), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
-                    }
-                }
             }
         }
     }

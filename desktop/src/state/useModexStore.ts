@@ -238,7 +238,7 @@ export function useModexStore() {
   pendingTurnRef.current = pendingTurn;
   const hubConnectedRef = useRef(false);
   hubConnectedRef.current = hubStatus.connected;
-  const sendPromptRef = useRef<(textOverride?: string) => Promise<unknown>>(async () => undefined);
+  const sendPromptRef = useRef<(textOverride?: string, attachmentsOverride?: AttachmentItem[]) => Promise<unknown>>(async () => undefined);
   const handleTurnSettledRef = useRef<(threadId: string, status: string) => void>(() => {});
   const pruneFollowUpQueuesRef = useRef<(ids: string[]) => void>(() => {});
   const resetFollowUpQueuesRef = useRef<() => void>(() => {});
@@ -312,6 +312,7 @@ export function useModexStore() {
   const {
     pruneCachedMessages,
     clearCachedMessages,
+    getCachedMessages,
     getMessagesSnapshot,
   } = useMessagesSearchCache(hostsCtrl.activeHostId, activeThreadId, messages);
 
@@ -447,6 +448,16 @@ export function useModexStore() {
           return a.id.localeCompare(b.id);
         });
         setSessions(sorted);
+        setRunningThreadIds((prev) => {
+          let next: Set<string> | null = null;
+          for (const s of sorted) {
+            if (s.active === true && !prev.has(s.id)) {
+              if (!next) next = new Set(prev);
+              next.add(s.id);
+            }
+          }
+          return next ?? prev;
+        });
         bootstrapSyncedRef.current = true;
         const pendingNav = pendingCrossHostNavRef.current;
         if (pendingNav && (!pendingNav.host_id || pendingNav.host_id === hostsCtrl.activeHostRef.current)) {
@@ -592,7 +603,8 @@ export function useModexStore() {
       setActiveThreadId(threadId);
       setActiveAgent(agent);
       setActiveWorkspace(ws);
-      setMessages([]);
+      const cachedMsgs = getCachedMessages(threadId);
+      setMessages(cachedMsgs && cachedMsgs.length > 0 ? cachedMsgs : []);
       setSubagents([]);
       setHistoryCursor(null);
       notifCtrl.dismissNotificationsForTarget(threadId);
@@ -1491,8 +1503,24 @@ export function useModexStore() {
     openThread,
   });
 
-  const restoreFollowUpDraft = useCallback((tid: string, text: string) => {
-    setDrafts((prev) => ({ ...prev, [tid]: text }));
+  const restoreFollowUpDraft = useCallback((tid: string, text: string, restoredAttachments?: AttachmentItem[]) => {
+    if (text) {
+      setDrafts((prev) => ({ ...prev, [tid]: text }));
+    }
+    if (restoredAttachments && restoredAttachments.length > 0) {
+      setAttachments((prev) => {
+        const seen = new Set(prev.map((a) => a.path));
+        const merged = [...prev];
+        for (const item of restoredAttachments) {
+          if (merged.length >= 8) break;
+          if (!seen.has(item.path)) {
+            seen.add(item.path);
+            merged.push(item);
+          }
+        }
+        return merged;
+      });
+    }
   }, []);
 
   const followUpCtrl = useFollowUpQueue({
@@ -1731,6 +1759,7 @@ export function useModexStore() {
     removeQueuedFollowUp: followUpCtrl.removeQueuedFollowUp,
     moveQueuedFollowUp: followUpCtrl.moveQueuedFollowUp,
     editQueuedFollowUp: followUpCtrl.editQueuedFollowUp,
+    toggleFollowUpPaused: followUpCtrl.toggleFollowUpPaused,
     clearQueuedFollowUps: followUpCtrl.clearQueuedFollowUps,
     dispatchNextFollowUp: () => followUpCtrl.dispatchNextFollowUp(),
     markAllRead,

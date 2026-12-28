@@ -505,4 +505,27 @@ describe('Modex Protocol Parsers & State Synchronisation', () => {
     // Repeating an identical older page does not duplicate messages
     expect(mergeOlderHistoryMessages(page1, page1)).toBe(page1);
   });
+
+  it('populates active status in parseThreadsList across running, in_progress, active_turn, idle, and completed', () => {
+    const list = parseThreadsList(
+      {
+        data: [
+          { id: 't-run', title: 'Running', updated_at: 6, status: { type: 'running' } },
+          { id: 't-inp', title: 'InProgress', updated_at: 5, status: 'in_progress' },
+          { id: 't-turn', title: 'ActiveTurn', updated_at: 4, active_turn: 'turn-7' },
+          { id: 't-idle', title: 'Idle', updated_at: 3, status: 'idle' },
+          { id: 't-done', title: 'Done', updated_at: 2, status: { type: 'completed' } },
+          { id: 't-unk', title: 'Unknown', updated_at: 1 },
+        ],
+      },
+      'codex',
+    );
+    const byId = new Map(list.map((s) => [s.id, s.active]));
+    expect(byId.get('t-run')).toBe(true);
+    expect(byId.get('t-inp')).toBe(true);
+    expect(byId.get('t-turn')).toBe(true);
+    expect(byId.get('t-idle')).toBe(false);
+    expect(byId.get('t-done')).toBe(false);
+    expect(byId.get('t-unk')).toBeUndefined();
+  });
 });

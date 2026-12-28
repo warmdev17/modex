@@ -33,6 +33,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -63,7 +64,6 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -180,7 +180,6 @@ private fun ComposerModePill(
         palette.surface
     }
     val bg = modexGlassInnerControlColor(baseFill, palette, accent = accentTint)
-    val border = modexGlassBorder(palette, accent = accentTint?.copy(alpha = 0.45f))
     val iconColor = when {
         !enabled -> palette.subtext.copy(alpha = 0.65f)
         isError -> palette.danger
@@ -210,8 +209,7 @@ private fun ComposerModePill(
                 .size(40.dp)
                 .clip(CircleShape)
                 .background(activeBg, CircleShape)
-                .modexGlassSheen(CircleShape, palette, strong = false)
-                .border(border, CircleShape),
+                .modexGlassSheen(CircleShape, palette, strong = false),
             contentAlignment = Alignment.Center,
         ) {
             when {
@@ -227,6 +225,8 @@ private fun ComposerModePill(
 @Composable
 internal fun PromptComposer(
     prompt: String, onChange: (String, PromptReference?) -> Unit, busy: Boolean, model: String, modelEnabled: Boolean, onModel: () -> Unit, enabled: Boolean,
+    modifier: Modifier = Modifier,
+    modelLoading: Boolean = false,
     attachments: List<Attachment>, attachmentWorking: Boolean, attachmentProgress: String, attachmentError: String,
     attachmentProgressFraction: Float? = null,
     onCancelUpload: (() -> Unit)? = null,
@@ -272,7 +272,6 @@ internal fun PromptComposer(
     onEditQueuedFollowUp: ((String) -> Unit)? = null,
     onClearQueuedFollowUps: (() -> Unit)? = null,
     onDispatchNextFollowUp: (() -> Unit)? = null,
-    modifier: Modifier = Modifier,
     onDockedHeightChanged: ((Int) -> Unit)? = null,
     dockedBannerSlot: (@Composable () -> Unit)? = null,
     onSend: (String) -> Boolean,
@@ -489,11 +488,11 @@ internal fun PromptComposer(
     val haptic = LocalHapticFeedback.current
     val textToolbar = LocalTextToolbar.current
     val hasContent = currentText.isNotBlank() || prompt.isNotBlank() || attachments.isNotEmpty()
-    val hasQueueableText = currentText.trim().isNotEmpty() && attachments.isEmpty()
-    val queueMode = busy && !enabled && canQueueFollowUp && onEnqueueFollowUp != null && hasQueueableText
+    val hasQueueableContent = currentText.trim().isNotEmpty() || attachments.isNotEmpty()
+    val queueMode = busy && !enabled && canQueueFollowUp && onEnqueueFollowUp != null && hasQueueableContent
     callbacks.queueMode = queueMode
     val sendEnabled = if (queueMode) queueEnabled else (enabled && hasContent)
-    val showQueueInPopover = busy && !queueMode && canQueueFollowUp && onEnqueueFollowUp != null && hasQueueableText
+    val showQueueInPopover = busy && !queueMode && canQueueFollowUp && onEnqueueFollowUp != null && hasQueueableContent
     val showInlineQueueButton = showQueueInPopover && queueEnabled
     val density = LocalDensity.current
     val imeInsets = WindowInsets.ime
@@ -670,8 +669,8 @@ internal fun PromptComposer(
         )
     }
 
-    val config = LocalConfiguration.current
-    val compactLandscape = isCompactLandscapeHeight(config.screenHeightDp, config.screenWidthDp)
+    val containerSize = rememberContainerDpSize()
+    val compactLandscape = isCompactLandscapeHeight(containerSize.height.value.toInt(), containerSize.width.value.toInt())
     val modeAvailable = modeEnabled && control.enabled
     val modeStateDesc = if (mode == "plan") {
         tr("Plan mode enabled", "Đã bật chế độ Plan")
@@ -819,13 +818,25 @@ internal fun PromptComposer(
             }
         }
 
-        // Measured docked bottom area: transparent in GLASSY so scrolled messages glide beneath the
-        // floating pill; opaque base slab in BASIC so no text peeks through rounded corners/gutters.
+        // Measured docked bottom area: progressive Liquid Glass blur curtain in GLASSY when native
+        // backdrop blur is active; opaque base slab in BASIC so no text peeks through rounded corners.
+        val liquidGlassActive = uiStyle == ModexUiStyle.GLASSY && LocalLiquidGlassBackdrop.current?.active == true
         Column(
             Modifier
                 .fillMaxWidth()
                 .onSizeChanged { onDockedHeightChanged?.invoke(it.height) }
-                .then(if (uiStyle == ModexUiStyle.BASIC) Modifier.background(palette.base) else Modifier)
+                .then(
+                    when {
+                        uiStyle == ModexUiStyle.BASIC -> Modifier.background(palette.base)
+                        liquidGlassActive -> Modifier.modexLiquidGlassEdgeCurtain(
+                            fromTop = false,
+                            blurRadius = 18.dp,
+                            subtle = true,
+                            edgeBleed = 14.dp,
+                        )
+                        else -> Modifier
+                    },
+                )
                 .padding(bottom = if (compactLandscape) 4.dp else 10.dp),
         ) {
             dockedBannerSlot?.invoke()
@@ -878,8 +889,19 @@ internal fun PromptComposer(
         // 2-state pill composer with ONE persistent BasicTextField (never unmounted on expand)
         // and a single compact circular right action button (Send / Stop / Voice).
         val composerShape = remember(expanded) { RoundedCornerShape(if (expanded) 18.dp else 26.dp) }
+        val composerCornerRadius = if (expanded) 18.dp else 26.dp
         val isPlanMode = mode.equals("plan", ignoreCase = true)
         val composerBg = modexGlassComposerColor(isPlanMode = isPlanMode, expanded = expanded, palette = palette)
+        val composerLensTint = if (liquidGlassActive) {
+            modexLiquidGlassLensTintColor(
+                palette = palette,
+                role = LiquidGlassRole.COMPOSER,
+                isPlanMode = isPlanMode,
+                expanded = expanded,
+            )
+        } else {
+            Color.Transparent
+        }
         val composerBorder = when {
             isPlanMode && fieldFocused -> BorderStroke(1.dp, palette.planAccent.copy(alpha = 0.78f))
             isPlanMode -> BorderStroke(1.dp, palette.planAccent.copy(alpha = 0.62f))
@@ -889,14 +911,33 @@ internal fun PromptComposer(
         val inputContainerDesc = tr("Message input container", "Khung nhập tin nhắn")
         Surface(
             shape = composerShape,
-            color = composerBg,
-            border = composerBorder,
-            modifier = Modifier.fillMaxWidth().blockSidebarSwipe().semantics { contentDescription = inputContainerDesc },
+            color = if (liquidGlassActive) Color.Transparent else composerBg,
+            border = if (liquidGlassActive && !isPlanMode && !fieldFocused) null else composerBorder,
+            modifier = Modifier
+                .fillMaxWidth()
+                .blockSidebarSwipe()
+                .then(
+                    if (liquidGlassActive) {
+                        Modifier.modexLiquidGlassLens(
+                            shape = composerShape,
+                            cornerRadius = composerCornerRadius,
+                            tintColor = composerLensTint,
+                            fallbackBase = palette.base,
+                            blurRadius = if (expanded) 20.dp else 18.dp,
+                            refractStrength = 12.dp,
+                            bevelWidth = 14.dp,
+                            rimIntensity = 1.0f,
+                        )
+                    } else {
+                        Modifier
+                    },
+                )
+                .semantics { contentDescription = inputContainerDesc },
         ) {
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .modexGlassSheen(composerShape, palette, strong = false)
+                    .then(if (liquidGlassActive) Modifier else Modifier.modexGlassSheen(composerShape, palette, strong = false))
                     .padding(
                         start = 6.dp,
                         end = 6.dp,
@@ -1144,61 +1185,92 @@ internal fun PromptComposer(
                                     .size(40.dp)
                                     .clip(CircleShape)
                                     .background(attachBg, CircleShape)
-                                    .modexGlassSheen(CircleShape, palette, strong = false)
-                                    .border(modexGlassBorder(palette), CircleShape),
+                                    .modexGlassSheen(CircleShape, palette, strong = false),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 ChatGlyph(ChatIcon.Attach, color = palette.text)
                             }
                         }
-                        Spacer(Modifier.width(2.dp))
-                        Row(
+                        Spacer(Modifier.width(4.dp))
+                        Box(
                             Modifier.weight(1f),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            contentAlignment = Alignment.CenterStart,
                         ) {
-                            val modelActionEnabled = expanded && modelEnabled
+                            val modelActionEnabled = expanded && modelEnabled && !modelLoading
                             val modelInteraction = remember { MutableInteractionSource() }
                             val modelPressed by modelInteraction.collectModexPressedAsState(modelActionEnabled)
                             val modelRestBg = modexGlassInnerControlColor(palette.surface, palette)
                             val modelBg = if (modelPressed && modelActionEnabled) pressedContainerColor(modelRestBg, palette) else modelRestBg
-                            Box(
-                                Modifier.weight(1f, fill = false)
-                                    .heightIn(min = 48.dp)
-                                    .clickable(
-                                        interactionSource = modelInteraction,
-                                        indication = null,
-                                        enabled = modelActionEnabled,
-                                        role = Role.Button,
-                                        onClick = onModel,
-                                    )
-                                    .semantics { contentDescription = chooseModelDesc },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Row(
+                            if (modelLoading) {
+                                val pulse = rememberSkeletonPulse("composerModelSkeleton")
+                                val loadingModelDesc = tr("Loading model…", "Đang tải mô hình…")
+                                Box(
                                     Modifier
-                                        .heightIn(min = 40.dp)
-                                        .clip(CircleShape)
-                                        .background(modelBg, CircleShape)
-                                        .modexGlassSheen(CircleShape, palette, strong = false)
-                                        .border(modexGlassBorder(palette), CircleShape)
-                                        .padding(horizontal = 9.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        .heightIn(min = 48.dp)
+                                        .semantics { contentDescription = loadingModelDesc },
+                                    contentAlignment = Alignment.Center,
                                 ) {
-                                    ModelLogo(modelBrand, size = 16.dp)
-                                    Text(
-                                        model,
-                                        color = modelColor,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        overflow = TextOverflow.Ellipsis,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        modifier = Modifier.weight(1f, fill = false),
-                                    )
-                                    ChatGlyph(ChatIcon.ChevronDown, color = palette.subtext, glyphSize = 14.dp)
+                                    Row(
+                                        Modifier
+                                            .heightIn(min = 40.dp)
+                                            .widthIn(min = 116.dp)
+                                            .clip(CircleShape)
+                                            .background(modelRestBg, CircleShape)
+                                            .modexGlassSheen(CircleShape, palette, strong = false)
+                                            .padding(horizontal = 9.dp, vertical = 6.dp)
+                                            .graphicsLayer { alpha = pulse.value },
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        SkeletonBox(Modifier.size(16.dp), height = 16.dp, shape = CircleShape)
+                                        SkeletonBox(Modifier.width(66.dp), height = 12.dp, shape = CircleShape)
+                                        SkeletonBox(Modifier.size(12.dp), height = 12.dp, shape = CircleShape)
+                                    }
+                                }
+                            } else {
+                                Box(
+                                    Modifier
+                                        .heightIn(min = 48.dp)
+                                        .clickable(
+                                            interactionSource = modelInteraction,
+                                            indication = null,
+                                            enabled = modelActionEnabled,
+                                            role = Role.Button,
+                                            onClick = onModel,
+                                        )
+                                        .semantics { contentDescription = chooseModelDesc },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Row(
+                                        Modifier
+                                            .heightIn(min = 40.dp)
+                                            .clip(CircleShape)
+                                            .background(modelBg, CircleShape)
+                                            .modexGlassSheen(CircleShape, palette, strong = false)
+                                            .padding(horizontal = 9.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        ModelLogo(modelBrand, size = 16.dp)
+                                        Text(
+                                            model,
+                                            color = modelColor,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            modifier = Modifier.weight(1f, fill = false),
+                                        )
+                                        ChatGlyph(ChatIcon.ChevronDown, color = palette.subtext, glyphSize = 14.dp)
+                                    }
                                 }
                             }
+                        }
+                        Spacer(Modifier.width(4.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(0.dp),
+                        ) {
                             if (agyModeControl != null) {
                                 agyModeControl(expanded)
                             } else if (showMode) {
@@ -1213,15 +1285,7 @@ internal fun PromptComposer(
                                     onClick = { if (control.refresh) onModeRefresh() else onMode(control.target) },
                                 )
                             }
-                        }
-                        if (agyModeControl == null && !showMode) {
-                            Spacer(Modifier.width(2.dp))
-                        }
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(0.dp),
-                        ) {
-                            val showMicHere = (hasContent || busy) && (!showInlineQueueButton || config.screenWidthDp >= 420)
+                            val showMicHere = (hasContent || busy) && (!showInlineQueueButton || containerSize.width >= 420.dp)
                             if (showMicHere) {
                                 val micInteraction = remember { MutableInteractionSource() }
                                 val micPressed by micInteraction.collectModexPressedAsState(expanded)
@@ -1245,8 +1309,7 @@ internal fun PromptComposer(
                                             .size(40.dp)
                                             .clip(CircleShape)
                                             .background(micContainer, CircleShape)
-                                            .modexGlassSheen(CircleShape, palette, strong = false)
-                                            .border(modexGlassBorder(palette), CircleShape),
+                                            .modexGlassSheen(CircleShape, palette, strong = false),
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         ChatGlyph(ChatIcon.Mic, color = palette.text)
@@ -1380,11 +1443,9 @@ private fun ComposerPrimaryCircleButton(
     val isFilledAction = ((queueMode || hasContent) && sendEnabled) || (!hasContent && busy)
     val restContainer = if (isFilledAction) resolvedContainer else modexGlassInnerControlColor(resolvedContainer, palette)
     val activeContainer = if (pressed && resolvedEnabled) pressedContainerColor(restContainer, palette) else restContainer
-    val circleBorder = if (isFilledAction) {
-        modexGlassActionButtonBorder(restContainer, palette)
-    } else {
-        modexGlassBorder(palette)
-    }
+    val uiStyle = LocalModexUiStyle.current
+    val enhanced = LocalModexEnhancedEffects.current
+    val useSculptedAccent = uiStyle == ModexUiStyle.GLASSY && enhanced && isFilledAction && resolvedEnabled
     @Suppress("UNCHECKED_CAST")
     Box(
         Modifier.size(48.dp)
@@ -1403,9 +1464,20 @@ private fun ComposerPrimaryCircleButton(
                 modifier = Modifier
                     .size(40.dp)
                     .clip(CircleShape)
-                    .background(activeContainer, CircleShape)
-                    .modexGlassSheen(CircleShape, palette, strong = isFilledAction)
-                    .then(if (circleBorder != null) Modifier.border(circleBorder, CircleShape) else Modifier),
+                    .background(if (useSculptedAccent) Color.Transparent else activeContainer, CircleShape)
+                    .then(
+                        if (uiStyle == ModexUiStyle.GLASSY && isFilledAction && resolvedEnabled) {
+                            Modifier.modexLiquidGlassButtonLook(
+                                shape = CircleShape,
+                                fill = activeContainer,
+                                contentColor = contentColor as Color,
+                                isAccent = true,
+                                enabled = resolvedEnabled,
+                            )
+                        } else {
+                            Modifier.modexGlassSheen(CircleShape, palette, strong = isFilledAction)
+                        },
+                    ),
                 contentAlignment = Alignment.Center,
             ) {
                 when {
@@ -1447,7 +1519,6 @@ private fun ComposerQueueActionButton(
     val pressed by interaction.collectModexPressedAsState(enabled)
     val baseFill = modexGlassInnerControlColor(palette.surface, palette, accent = accent)
     val activeFill = if (pressed && enabled) pressedContainerColor(baseFill, palette) else baseFill
-    val border = modexGlassBorder(palette, accent = accent.copy(alpha = 0.45f))
     val queueDesc = tr("Queue after turn", "Xếp hàng sau lượt này")
     Box(
         Modifier
@@ -1467,8 +1538,7 @@ private fun ComposerQueueActionButton(
                 .size(40.dp)
                 .clip(CircleShape)
                 .background(activeFill, CircleShape)
-                .modexGlassSheen(CircleShape, palette, strong = false)
-                .border(border, CircleShape),
+                .modexGlassSheen(CircleShape, palette, strong = false),
             contentAlignment = Alignment.Center,
         ) {
             ChatGlyph(

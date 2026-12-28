@@ -13,11 +13,22 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+
+@Composable
+internal fun rememberContainerDpSize(): DpSize {
+    val sizePx = LocalWindowInfo.current.containerSize
+    val density = LocalDensity.current
+    return remember(sizePx, density) {
+        with(density) { DpSize(sizePx.width.toDp(), sizePx.height.toDp()) }
+    }
+}
 
 internal fun computeSymmetricHorizontalInsetPx(
     left: Int,
@@ -80,8 +91,8 @@ private class SymmetricHorizontalWindowInsets(
  */
 @Composable
 internal fun Modifier.modexSymmetricCutoutHorizontalPadding(extra: Dp = 0.dp): Modifier {
-    val config = LocalConfiguration.current
-    val isLandscape = config.screenWidthDp > config.screenHeightDp
+    val container = LocalWindowInfo.current.containerSize
+    val isLandscape = container.width > container.height
     val safe = WindowInsets.safeDrawing
     val insets = remember(safe, isLandscape, extra) {
         SymmetricHorizontalWindowInsets(safe, isLandscape, extra)
@@ -98,8 +109,8 @@ internal fun Modifier.modexScreenContentInsets(
     extraHorizontal: Dp = 0.dp,
     includeIme: Boolean = true,
 ): Modifier {
-    val config = LocalConfiguration.current
-    val isLandscape = config.screenWidthDp > config.screenHeightDp
+    val container = LocalWindowInfo.current.containerSize
+    val isLandscape = container.width > container.height
     val safe = WindowInsets.safeDrawing
     val verticalBase = if (includeIme) {
         safe.union(WindowInsets.ime)
@@ -115,8 +126,8 @@ internal fun Modifier.modexScreenContentInsets(
 
 @Composable
 internal fun Modifier.modexTopBarInsets(extraHorizontal: Dp = 0.dp): Modifier {
-    val config = LocalConfiguration.current
-    val isLandscape = config.screenWidthDp > config.screenHeightDp
+    val container = LocalWindowInfo.current.containerSize
+    val isLandscape = container.width > container.height
     val safe = WindowInsets.safeDrawing
     val status = WindowInsets.statusBars
     val combined = remember(safe, status, isLandscape, extraHorizontal) {

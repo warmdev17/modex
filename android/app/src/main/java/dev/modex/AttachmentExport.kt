@@ -4,6 +4,8 @@ import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
+import androidx.core.content.edit
+import androidx.core.net.toUri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
@@ -189,7 +191,7 @@ private fun contextDownloadLedger(context: Context): SavedDownloadLedger {
     return SavedDownloadLedger(
         loadEntries = { parseSavedDownloadRecords(prefs.getString(ATTACHMENT_DOWNLOADS_KEY, "").orEmpty()) },
         saveEntries = { entries ->
-            prefs.edit().putString(ATTACHMENT_DOWNLOADS_KEY, encodeSavedDownloadRecords(entries)).apply()
+            prefs.edit { putString(ATTACHMENT_DOWNLOADS_KEY, encodeSavedDownloadRecords(entries)) }
         },
     )
 }
@@ -306,12 +308,12 @@ internal suspend fun saveOrReuseAttachmentInDownloads(
     val ledger = contextDownloadLedger(context)
     val resolver = context.contentResolver
     val cached = ledger.findMatching(sanitizedName, expectedSize, hash) { entry ->
-        runCatching { Uri.parse(entry.uriString) }.getOrNull()?.let { uri ->
+        runCatching { entry.uriString.toUri() }.getOrNull()?.let { uri ->
             isDownloadUriLive(context, uri, expectedSize)
         } ?: false
     }
     if (cached != null) {
-        val uri = Uri.parse(cached.uriString)
+        val uri = cached.uriString.toUri()
         val mime = resolver.getType(uri) ?: cached.mime.ifBlank { fallbackMime }
         return@withContext AttachmentDownloadResult(uri, mime, AttachmentDownloadStatus.ALREADY_SAVED)
     }

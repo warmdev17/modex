@@ -157,7 +157,7 @@ internal fun MessageActions(
 }
 
 @Composable
-internal fun WorkTimer(entry: ChatEntry, action: String? = null, modifier: Modifier = Modifier) {
+internal fun WorkTimer(entry: ChatEntry, modifier: Modifier = Modifier, action: String? = null) {
     var now by remember(entry.id, entry.startedAtMs) { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(entry.id, entry.status, entry.startedAtMs) {
         while (entry.status == "inProgress" && entry.startedAtMs != null) {

@@ -1,9 +1,7 @@
 package dev.modex
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -165,12 +163,15 @@ internal fun SessionsScreen(
     val sessionsScreenDesc = tr("Sessions screen", "Màn hình phiên trò chuyện")
     val hostFallback = tr("Host", "Máy chủ")
 
+    val sessionsBackdrop = rememberLiquidGlassBackdropState()
+    val liquidGlassActive = glassy && sessionsBackdrop.active
+
     Surface(
         color = if (glassy) Color.Transparent else palette.base,
         contentColor = palette.text,
         modifier = Modifier
             .fillMaxSize()
-            .modexAmbientGlassBackdrop()
+            .then(if (!liquidGlassActive) Modifier.modexAmbientGlassBackdrop() else Modifier)
             .let { base ->
                 if (glassy) {
                     val topEdge = if (enhanced) {
@@ -202,7 +203,21 @@ internal fun SessionsScreen(
         var bottomDockHeightPx by remember { mutableIntStateOf(0) }
         val topClearance = if (topOverlayHeightPx > 0) with(density) { topOverlayHeightPx.toDp() } else 56.dp
         val bottomClearance = if (bottomDockHeightPx > 0) with(density) { bottomDockHeightPx.toDp() } else 128.dp
+        CompositionLocalProvider(LocalLiquidGlassBackdrop provides sessionsBackdrop) {
         Box(Modifier.fillMaxSize()) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .then(
+                        if (liquidGlassActive) {
+                            Modifier
+                                .liquidGlassBackdropSource(sessionsBackdrop)
+                                .modexAmbientGlassBackdrop()
+                        } else {
+                            Modifier
+                        },
+                    ),
+            ) {
             LazyColumn(
                 Modifier
                     .fillMaxSize()
@@ -466,6 +481,7 @@ internal fun SessionsScreen(
                     }
                 }
             }
+            }
 
             // Layer 2: Full-bleed frosted glass top bar + status strip overlay
             Column(
@@ -544,7 +560,11 @@ internal fun SessionsScreen(
                         val refreshPressed by refreshInteraction.collectModexPressedAsState(refreshEnabled)
                         val refreshBaseFill = modexGlassInnerControlColor(palette.surface, palette)
                         val refreshFill = if (refreshPressed && refreshEnabled) pressedContainerColor(refreshBaseFill, palette) else refreshBaseFill
-                        val refreshBorder = if (glassy) modexGlassBorder(palette) else null
+                        val refreshLensTint = if (liquidGlassActive) {
+                            modexLiquidGlassLensTintColor(palette, LiquidGlassRole.HEADER_CIRCLE, pressed = refreshPressed && refreshEnabled)
+                        } else {
+                            Color.Transparent
+                        }
                         val refreshDesc = tr("Refresh", "Làm mới")
                         Box(
                             Modifier
@@ -563,10 +583,25 @@ internal fun SessionsScreen(
                             Box(
                                 Modifier
                                     .size(36.dp)
-                                    .clip(CircleShape)
-                                    .background(refreshFill, CircleShape)
-                                    .modexGlassSheen(CircleShape, palette, strong = false)
-                                    .then(if (refreshBorder != null) Modifier.border(refreshBorder, CircleShape) else Modifier),
+                                    .let { base ->
+                                        if (liquidGlassActive) {
+                                            base.modexLiquidGlassLens(
+                                                shape = CircleShape,
+                                                cornerRadius = 18.dp,
+                                                tintColor = refreshLensTint,
+                                                fallbackBase = palette.base,
+                                                blurRadius = 14.dp,
+                                                refractStrength = 9.dp,
+                                                bevelWidth = 10.dp,
+                                                rimIntensity = 0.90f,
+                                            )
+                                        } else {
+                                            base
+                                                .clip(CircleShape)
+                                                .background(refreshFill, CircleShape)
+                                                .modexGlassSheen(CircleShape, palette, strong = false)
+                                        }
+                                    },
                                 contentAlignment = Alignment.Center,
                             ) {
                                 if (threadListLoading) {
@@ -607,40 +642,33 @@ internal fun SessionsScreen(
             val dockHairline = softHairline(palette)
             val innerDividerColor = if (glassy) dockHairline.copy(alpha = 0.42f) else palette.hairline
             val canDisconnectHost = onDisconnect != null && (connected || connecting)
-            Surface(
-                color = if (glassy) Color.Transparent else palette.base,
-                contentColor = palette.text,
-                tonalElevation = 0.dp,
-                shadowElevation = 0.dp,
-                modifier = Modifier
+            Box(
+                Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .onSizeChanged { bottomDockHeightPx = it.height },
+                    .onSizeChanged { bottomDockHeightPx = it.height }
+                    .let { if (liquidGlassActive) it.modexLiquidGlassEdgeCurtain(fromTop = false) else it },
             ) {
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .let {
-                            if (glassy) it.background(modexGlassEdgeBarBrush(palette, uiStyle, enhanced, fromTop = false))
-                            else it
-                        },
+                Surface(
+                    color = if (glassy) Color.Transparent else palette.base,
+                    contentColor = palette.text,
+                    tonalElevation = 0.dp,
+                    shadowElevation = 0.dp,
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
-                    if (glassy && enhanced) {
-                        val centerAlpha = if (palette.isDark) 0.08f else 0.36f
-                        Box(
-                            Modifier
-                                .fillMaxWidth()
-                                .height(0.75.dp)
-                                .background(
-                                    Brush.horizontalGradient(
-                                        0f to Color.Transparent,
-                                        0.5f to Color.White.copy(alpha = centerAlpha),
-                                        1f to Color.Transparent,
-                                    ),
-                                ),
-                        )
-                    } else {
-                        HorizontalDivider(thickness = 0.5.dp, color = if (glassy) dockHairline else palette.hairline)
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .let {
+                                if (glassy && !liquidGlassActive) {
+                                    it.background(modexGlassEdgeBarBrush(palette, uiStyle, enhanced, fromTop = false))
+                                } else {
+                                    it
+                                }
+                            },
+                    ) {
+                    if (!glassy) {
+                        HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
                     }
                     Column(
                         Modifier
@@ -712,7 +740,6 @@ internal fun SessionsScreen(
                                                 .clip(CircleShape)
                                                 .background(hostsBtnFill, CircleShape)
                                                 .modexGlassSheen(CircleShape, palette, strong = false)
-                                                .border(modexGlassBorder(palette), CircleShape)
                                                 .padding(horizontal = 14.dp, vertical = 6.dp),
                                         ) {
                                             Text(
@@ -805,11 +832,6 @@ internal fun SessionsScreen(
                             val filterInteraction = remember { MutableInteractionSource() }
                             val filterPressed by filterInteraction.collectModexPressedAsState()
                             val filterFill = if (filterPressed) pressedContainerColor(filterBase, palette) else filterBase
-                            val filterBorder = if (glassy) {
-                                modexGlassBorder(palette, accent = if (filterActive) palette.accent.copy(alpha = 0.65f) else null)
-                            } else {
-                                BorderStroke(0.5.dp, if (filterActive) palette.accent else palette.hairline)
-                            }
                             Box {
                                 Row(
                                     Modifier
@@ -817,7 +839,6 @@ internal fun SessionsScreen(
                                         .clip(CircleShape)
                                         .background(filterFill, CircleShape)
                                         .modexGlassSheen(CircleShape, palette, strong = false)
-                                        .border(filterBorder, CircleShape)
                                         .clickable(
                                             interactionSource = filterInteraction,
                                             indication = null,
@@ -945,11 +966,6 @@ internal fun SessionsScreen(
                             val searchInteraction = remember { MutableInteractionSource() }
                             val searchPressed by searchInteraction.collectModexPressedAsState()
                             val searchFill = if (searchPressed) pressedContainerColor(dockPillBase, palette) else dockPillBase
-                            val searchBorder = if (glassy) {
-                                modexGlassBorder(palette, accent = if (searchOpen || search.isNotBlank()) palette.accent.copy(alpha = 0.65f) else null)
-                            } else {
-                                BorderStroke(0.5.dp, if (searchOpen || search.isNotBlank()) palette.accent else palette.hairline)
-                            }
                             Row(
                                 Modifier
                                     .weight(1f)
@@ -957,7 +973,6 @@ internal fun SessionsScreen(
                                     .clip(CircleShape)
                                     .background(searchFill, CircleShape)
                                     .modexGlassSheen(CircleShape, palette, strong = false)
-                                    .border(searchBorder, CircleShape)
                                     .clickable(
                                         interactionSource = searchInteraction,
                                         indication = null,
@@ -1029,6 +1044,8 @@ internal fun SessionsScreen(
                     }
                 }
             }
+            }
+        }
         }
     }
     if (confirmDisconnect && onDisconnect != null) {

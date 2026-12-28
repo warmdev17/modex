@@ -580,6 +580,8 @@ func (m *Model) jumpToThreadMessage(threadID, messageID string) tea.Cmd {
 		ag.ID = agID
 	}
 	m.beginThreadLoading(ag.ID, tid, title)
+	m.pendingJumpThreadID = tid
+	m.pendingJumpMsgID = strings.TrimSpace(messageID)
 	return tea.Batch(m.ensureSpinnerCmd(), m.openThreadCmd(ag, tid, ws, false))
 }
 

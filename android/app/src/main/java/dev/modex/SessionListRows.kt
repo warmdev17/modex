@@ -44,7 +44,7 @@ internal fun OrchestratorRunRow(
     onDeleteRequest: () -> Unit,
 ) {
     val palette = LocalModexPalette.current
-    val haptic = LocalHapticFeedbackCompat()
+    val haptic = localHapticFeedbackCompat()
     val runShape = RoundedCornerShape(10.dp)
     val baseColor = when {
         isCurrent -> palette.accent.copy(alpha = if (glassy) (if (palette.isDark) 0.16f else 0.12f) else 0.14f)
@@ -263,7 +263,7 @@ internal fun ProjectFolderRow(
     onDeleteProject: () -> Unit,
 ) {
     val palette = LocalModexPalette.current
-    val haptic = LocalHapticFeedbackCompat()
+    val haptic = localHapticFeedbackCompat()
     val toggleLabel = if (expanded) {
         tr("Collapse project ${project.name}", "Thu gọn dự án ${project.name}")
     } else {
@@ -391,9 +391,9 @@ internal fun FullSessionRow(
     selected: Boolean,
     enabled: Boolean,
     running: Boolean,
+    modifier: Modifier = Modifier,
     unread: Boolean = false,
     queuedCount: Int = 0,
-    modifier: Modifier = Modifier,
     pinned: Boolean = false,
     onTogglePin: (() -> Unit)? = null,
     archived: Boolean = false,
@@ -410,7 +410,7 @@ internal fun FullSessionRow(
     val rowShape = RoundedCornerShape(10.dp)
     var menu by remember(id, archived) { mutableStateOf(false) }
     var touchOffset by remember(id, archived) { mutableStateOf<Offset?>(null) }
-    val haptic = LocalHapticFeedbackCompat()
+    val haptic = localHapticFeedbackCompat()
     val hasMenu = actionsEnabled || renameEnabled || (!archived && onTogglePin != null)
     val openActions: () -> Unit = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); menu = true }
     val actionLabel = tr("Actions for ${title ?: id}", "Tác vụ cho ${title ?: id}")
@@ -616,4 +616,4 @@ internal fun FullSessionRow(
 }
 
 @Composable
-private fun LocalHapticFeedbackCompat() = androidx.compose.ui.platform.LocalHapticFeedback.current
+private fun localHapticFeedbackCompat() = androidx.compose.ui.platform.LocalHapticFeedback.current

@@ -674,6 +674,7 @@ export function OrchestratorPanel({
             <label style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 12, cursor: 'pointer' }}>
               <input
                 type="checkbox"
+                className="mx-checkbox"
                 checked={policyDraft.worktreeIsolation}
                 onChange={(e) => setPolicyDraft((p) => ({ ...p, worktreeIsolation: e.target.checked }))}
               />
@@ -682,6 +683,7 @@ export function OrchestratorPanel({
             <label style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 12, cursor: 'pointer' }}>
               <input
                 type="checkbox"
+                className="mx-checkbox"
                 checked={policyDraft.requirePlanApproval}
                 onChange={(e) => setPolicyDraft((p) => ({ ...p, requirePlanApproval: e.target.checked }))}
               />
@@ -690,6 +692,7 @@ export function OrchestratorPanel({
             <label style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 12, cursor: 'pointer' }}>
               <input
                 type="checkbox"
+                className="mx-checkbox"
                 checked={policyDraft.requireDeployApproval}
                 onChange={(e) => setPolicyDraft((p) => ({ ...p, requireDeployApproval: e.target.checked }))}
               />
@@ -698,6 +701,7 @@ export function OrchestratorPanel({
             <label style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 12, cursor: 'pointer' }}>
               <input
                 type="checkbox"
+                className="mx-checkbox"
                 checked={policyDraft.reuseRoleThreads}
                 onChange={(e) => setPolicyDraft((p) => ({ ...p, reuseRoleThreads: e.target.checked }))}
               />
@@ -926,6 +930,7 @@ export function OrchestratorPanel({
                         <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11.5, color: 'var(--mx-subtext)', cursor: 'pointer' }}>
                           <input
                             type="checkbox"
+                            className="mx-checkbox"
                             checked={fu.replan}
                             onChange={(e) =>
                               setFollowUpDrafts((prev) => ({

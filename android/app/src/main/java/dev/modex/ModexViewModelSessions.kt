@@ -476,7 +476,7 @@ internal fun ModexViewModel.invalidateSessionRequestsImpl() {
     listGeneration++; listRequests.clear(); lifecycleRequests.clear(); actionThreads = emptySet(); actionProjects = emptySet()
     projectsListGeneration++; projectListRequests.clear()
     sharedThreadPages.cancelPending(); catalogueRequests.invalidate(); pendingProjects = null
-    catalogueCursors.clear(); pendingCatalogueEntries.clear(); catalogueBackgroundRefresh.clear(); newChatModelsLoading = false
+    catalogueCursors.clear(); pendingCatalogueEntries.clear(); catalogueBackgroundRefresh.clear(); modelsLoading = false; newChatModelsLoading = false
     observationRequests.clear(); observationAgain.clear(); threadListLoading = false
     orchestratorState.invalidatePendingRequests()
 }

@@ -28,6 +28,21 @@ type Store struct {
 	dir string
 }
 
+var storeDirMutexes sync.Map
+
+func dirMutex(dir string) *sync.Mutex {
+	clean := strings.TrimSpace(dir)
+	if clean == "" {
+		return &sync.Mutex{}
+	}
+	clean = filepath.Clean(clean)
+	if abs, err := filepath.Abs(clean); err == nil {
+		clean = abs
+	}
+	mu, _ := storeDirMutexes.LoadOrStore(clean, &sync.Mutex{})
+	return mu.(*sync.Mutex)
+}
+
 // NewStore opens a config store backed by dir. An empty dir creates an isolated
 // in-memory fallback store whose Load calls return defaults and Save calls no-op.
 func NewStore(dir string) *Store {

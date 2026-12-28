@@ -90,7 +90,10 @@ internal fun Instrumentation.agentActivitySmoke() {
         fun viewport(): android.graphics.Bitmap {
             val bounds = Rect().also(list()::getBoundsInScreen)
             val screen = checkNotNull(uiAutomation.takeScreenshot())
-            bounds.intersect(0, 0, screen.width, screen.height)
+            if (!bounds.intersect(0, 0, screen.width, screen.height)) {
+                screen.recycle()
+                error("Conversation history bounds $bounds do not intersect screenshot ${screen.width}x${screen.height}")
+            }
             return android.graphics.Bitmap.createBitmap(screen, bounds.left, bounds.top, bounds.width(), bounds.height()).also { screen.recycle() }
         }
         fun tap(target: AccessibilityNodeInfo): Rect {

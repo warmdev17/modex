@@ -204,6 +204,11 @@ export function useMessagesSearchCache(activeHostId: string, activeThreadId: str
     cacheRef.current.clear();
   }, []);
 
+  const getCachedMessages = useCallback(
+    (threadId: string): ChatMessage[] | undefined => cacheRef.current.get(threadId),
+    [],
+  );
+
   const getMessagesSnapshot = useCallback((): Record<string, ChatMessage[] | undefined> => {
     const out: Record<string, ChatMessage[] | undefined> = {};
     cacheRef.current.forEach((msgs, id) => {
@@ -215,6 +220,7 @@ export function useMessagesSearchCache(activeHostId: string, activeThreadId: str
   return {
     pruneCachedMessages,
     clearCachedMessages,
+    getCachedMessages,
     getMessagesSnapshot,
   };
 }

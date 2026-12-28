@@ -106,7 +106,12 @@ internal fun shouldKickCloudHostReconnect(
 ): Boolean = !connected && reconnecting && !connecting
 
 // Classify locally; never display raw SSH errors, stderr, keys or endpoint tokens.
-internal fun connectionFailure(stage: String, error: Exception, stderr: String = ""): ConnectionFailure {
+internal fun connectionFailure(
+    stage: String,
+    error: Exception,
+    stderr: String = "",
+    networkStatus: DeviceNetworkStatus = NetworkStatusSnapshot.current,
+): ConnectionFailure {
     val detail = (stderr + "\n" + error.message.orEmpty()).lowercase()
     val recoverJournal = stage == "attach" && stderr.lineSequence().any {
         it.trim() in setOf(
@@ -116,15 +121,41 @@ internal fun connectionFailure(stage: String, error: Exception, stderr: String =
         )
     }
     val relayCause = (error as? RelayConnectException) ?: (error.cause as? RelayConnectException)
+    val offlineRelay = stage == "relay" &&
+        relayCause?.code != "config" &&
+        (relayCause?.code == "offline_network" || !networkStatus.hasValidatedInternet)
     val message = when {
         "frame limit exceeded" in detail -> "Host sent more history than this app supports. Update Modex and modex-host, then reconnect."
-        stage == "relay" && relayCause?.code == "tls" -> "Relay TLS verification failed. Check the Relay URL and optional SHA256 TLS fingerprint."
+        offlineRelay && networkStatus == DeviceNetworkStatus.CAPTIVE_PORTAL ->
+            trNow(
+                "Your mobile data plan may be out or Wi-Fi requires a login page. Restore internet access and try again.",
+                "Gói cước 4G/5G có thể đã hết hoặc Wi-Fi yêu cầu trang đăng nhập. Hãy khôi phục Internet rồi thử lại.",
+            )
+        offlineRelay ->
+            trNow(
+                "No internet access. Check your mobile data plan or Wi-Fi, then try again.",
+                "Không có truy cập Internet. Kiểm tra gói cước 4G/5G hoặc Wi-Fi rồi thử lại.",
+            )
+        stage == "relay" && relayCause?.code == "timeout" ->
+            trNow(
+                "Connection to Modex Cloud Relay timed out. Check your internet connection and try again.",
+                "Kết nối tới Modex Cloud Relay bị quá thời gian. Kiểm tra lại mạng rồi thử lại.",
+            )
+        stage == "relay" && relayCause?.code == "tls" ->
+            trNow(
+                "Relay TLS verification failed. If your mobile data plan ran out or Wi-Fi needs sign-in, restore internet first; otherwise verify the Relay URL and TLS fingerprint.",
+                "Xác minh TLS của Relay thất bại. Nếu gói cước 4G/5G đã hết hoặc Wi-Fi cần đăng nhập, hãy khôi phục mạng trước; nếu không hãy kiểm tra URL Relay và dấu vân tay TLS.",
+            )
         stage == "relay" && relayCause?.code == "auth" -> "Relay authentication failed. Check the Modex Cloud client token."
         stage == "relay" && relayCause?.code == "forbidden" -> "This relay token cannot access the configured Host ID."
         stage == "relay" && relayCause?.code == "offline" -> "Remote host is offline on Modex Cloud Relay. Check that modex-host --relay is running on the computer."
         stage == "relay" && relayCause?.code == "target" -> "Relay reached your computer, but its local SSH service did not respond on loopback."
         stage == "relay" && relayCause?.code == "limit" -> "Relay stream limit reached for this host. Disconnect unused sessions and try again."
-        stage == "relay" -> "Could not reach Modex Cloud Relay. Check the Relay URL, network connection, and relay server status."
+        stage == "relay" ->
+            trNow(
+                "Could not reach Modex Cloud Relay. Check your internet connection and relay server status.",
+                "Không thể kết nối tới Modex Cloud Relay. Kiểm tra kết nối Internet và trạng thái máy chủ Relay.",
+            )
         stage == "fingerprint" -> "SSH host fingerprint does not match. Verify the negotiated host key on the target."
         stage == "key" -> "SSH key could not be loaded. Import a supported unencrypted private key."
         stage == "config" -> "Invalid connection settings. Check hostname, port, SHA256 fingerprint and absolute host/state paths."
@@ -163,7 +194,13 @@ internal fun connectionFailure(stage: String, error: Exception, stderr: String =
                 "truncated frame" in detail ||
                 error is java.io.IOException ||
                 error is com.jcraft.jsch.JSchException
-        stage == "relay" -> relayCause == null || relayCause.code == "connect" || relayCause.code == "target"
+        stage == "relay" ->
+            offlineRelay ||
+                relayCause == null ||
+                relayCause.code == "connect" ||
+                relayCause.code == "target" ||
+                relayCause.code == "timeout" ||
+                relayCause.code == "offline_network"
         stage == "ssh" -> "auth fail" !in detail && "authentication" !in detail
         else -> false
     }

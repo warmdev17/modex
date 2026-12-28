@@ -57,6 +57,10 @@ internal fun ModexViewModel.applyResponseFrame(
         gitState.applyResponse(operation.first, gitState.takeRequest(id), frame)
         return
     }
+    if (operation.first in SNIPPET_RPC_METHODS) {
+        applyHostSnippetResponse(id, operation.first, frame)
+        return
+    }
     if (operation.first in setOf("storage/status", "storage/cleanup")) {
         hostOps.applyHostStorageResponse(id, operation.first, frame)
         return
@@ -373,7 +377,7 @@ private fun ModexViewModel.applyResponseError(
         )
         return
     }
-    if (operation.first == "agents/list") { agentsLoading = false; return }
+    if (operation.first == "agents/list") { agentsLoading = false; agentsDiscoverAttempted = true; return }
     if (operation.first == "turn/interrupt") {
         val target = runCatching { JSONObject(operation.second) }.getOrNull()
         val threadId = target?.optString("thread_id").orEmpty()
@@ -496,6 +500,7 @@ private fun ModexViewModel.applyResponseSuccess(
         }
         "agents/list" -> {
             agentsLoading = false
+            agentsDiscoverAttempted = true
             val reported = readChatAgents(result)
             agentsDiscovered = reported.isNotEmpty() && reported.all { it.ready }
             val default = defaultChatAgent(backendCapabilities)
@@ -704,6 +709,33 @@ private fun ModexViewModel.applyResponseSuccess(
                 if (!threadListStatus.contains(warning)) {
                     threadListStatus = listOf(threadListStatus, warning).filter(String::isNotBlank).joinToString(" ")
                 }
+            }
+            val prevRunning = runningThreads
+            page.activeIds.forEach { tid ->
+                if (!legacyIsSubagentThreadId(tid) && tid !in knownSubagentIds && !orchestratorState.isStepThread(tid)) {
+                    sessions.reconcileActivity(
+                        id = tid,
+                        active = true,
+                        turn = "",
+                        expected = sessions.activityVersion(tid),
+                    )
+                    if (!(tid == selected && historyLoading)) {
+                        observeImpl(tid)
+                    }
+                }
+            }
+            page.idleIds.forEach { tid ->
+                if (tid != selected &&
+                    tid in runningThreads &&
+                    !legacyIsSubagentThreadId(tid) &&
+                    tid !in knownSubagentIds &&
+                    !orchestratorState.isStepThread(tid)
+                ) {
+                    observeImpl(tid)
+                }
+            }
+            if (runningThreads != prevRunning) {
+                refreshLiveConnectionNotification()
             }
         }
         "threads/start", "threads/resume", "threads/takeover", "threads/fork" -> {

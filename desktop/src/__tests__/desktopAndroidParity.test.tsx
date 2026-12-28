@@ -92,7 +92,7 @@ describe('Wave 3 Desktop Android Parity & Full Settings', () => {
     expect(svgs.length).toBe(45);
     for (const svg of Array.from(svgs)) {
       expect(svg.getAttribute('viewBox')).toBe('0 0 24 24');
-      expect(svg.querySelectorAll('path, circle, rect').length).toBeGreaterThan(0);
+      expect(svg.querySelectorAll('path, circle, rect, line, polyline, polygon').length).toBeGreaterThan(0);
     }
   });
 

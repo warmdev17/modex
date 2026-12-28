@@ -55,3 +55,21 @@ class ReleaseAPKTest(unittest.TestCase):
         ):
             with self.assertRaises(ValueError):
                 validate(data, bad_sig, '0.1.0-dev.118-preview.3', 1033, cert)
+
+    def test_require_adaptive_icon(self):
+        base = "package: name='dev.modex' versionCode='1077' versionName='0.1.0-dev.126-preview.6'"
+        cert = 'ab'*32
+        signatures = 'Signer #1 certificate SHA-256 digest: '+cert
+        good_badging = (
+            base + "\n"
+            "application-icon-160:'res/9w.png'\n"
+            "application-icon-65534:'res/ab.xml'\n"
+        )
+        validate(good_badging, signatures, '0.1.0-dev.126-preview.6', 1077, cert, require_adaptive_icon=True)
+        for bad_badging in (
+            base,
+            base + "\napplication-icon-160:'res/9w.png'\napplication-icon-640:'res/o-.png'\n",
+            base + "\napplication-icon-65534:'res/ab.png'\n",
+        ):
+            with self.assertRaises(ValueError):
+                validate(bad_badging, signatures, '0.1.0-dev.126-preview.6', 1077, cert, require_adaptive_icon=True)

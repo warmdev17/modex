@@ -1,5 +1,7 @@
 package dev.modex
 
+import androidx.core.graphics.scale
+
 import android.graphics.Bitmap
 import android.graphics.Canvas as AndroidCanvas
 import android.graphics.Paint
@@ -1559,7 +1561,7 @@ internal fun composeAnnotatedBitmapBytes(
     val outW = (srcW * scale).roundToInt().coerceAtLeast(1)
     val outH = (srcH * scale).roundToInt().coerceAtLeast(1)
     val canvasBitmap = if (scale < 1f) {
-        Bitmap.createScaledBitmap(source, outW, outH, true).let { scaled ->
+        source.scale(outW, outH).let { scaled ->
             if (scaled.isMutable) scaled else scaled.copy(Bitmap.Config.ARGB_8888, true).also { scaled.recycle() }
         }
     } else {

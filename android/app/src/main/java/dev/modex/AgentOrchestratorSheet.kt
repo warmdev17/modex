@@ -855,7 +855,6 @@ private fun AgentAccountSwitcherSheet(
                         showCreateDialog = true
                     },
                     enabled = connected && !mutating,
-                    border = modexGlassBorder(palette),
                     colors = ButtonDefaults.outlinedButtonColors(
                         containerColor = cardControlSurfaceColor(palette),
                         contentColor = palette.text,
@@ -868,7 +867,6 @@ private fun AgentAccountSwitcherSheet(
                 OutlinedButton(
                     onClick = { onStartLogin("") },
                     enabled = connected && !mutating,
-                    border = modexGlassBorder(palette),
                     colors = ButtonDefaults.outlinedButtonColors(
                         containerColor = cardControlSurfaceColor(palette),
                         contentColor = palette.text,
@@ -1032,7 +1030,6 @@ private fun AccountLoginCard(
                         if (prompt.userCode.isNotBlank()) {
                             OutlinedButton(
                                 onClick = { copyToClipboard(context, "Modex code", prompt.userCode, copiedMsg) },
-                                border = modexGlassBorder(palette),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                                 modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                             ) {
@@ -1098,7 +1095,6 @@ private fun AccountLoginCard(
                         if (prompt.command.isNotBlank()) {
                             OutlinedButton(
                                 onClick = { copyToClipboard(context, "Modex CLI command", prompt.command, copiedMsg) },
-                                border = modexGlassBorder(palette),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                                 modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                             ) {

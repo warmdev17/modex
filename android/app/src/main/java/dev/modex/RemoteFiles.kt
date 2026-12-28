@@ -231,6 +231,98 @@ internal fun pruneAttachmentPreviewCache(
         }
 }
 
+internal fun uploadedAttachmentCacheDir(
+    cache: java.io.File,
+    host: String,
+    remotePath: String,
+): java.io.File {
+    val digest = java.security.MessageDigest.getInstance("SHA-256")
+        .digest(("uploaded\n$host\n$remotePath").toByteArray(Charsets.UTF_8))
+        .joinToString("") { "%02x".format(it) }
+    // Direct child directory with `up-` prefix so pruneAttachmentPreviewCache evicts each entry independently.
+    return java.io.File(cache, "up-$digest")
+}
+
+internal fun findUploadedAttachmentCache(
+    cache: java.io.File,
+    host: String,
+    file: Attachment,
+): java.io.File? {
+    if (host.isBlank() || file.path.isBlank()) return null
+    val directory = uploadedAttachmentCacheDir(cache, host, file.path)
+    val target = java.io.File(directory, attachmentName(file.name))
+    if (!target.isFile) return null
+    if (file.size > 0L && target.length() != file.size) return null
+    touchAttachmentPreviewEntry(directory, target)
+    return target
+}
+
+internal fun seedUploadedAttachmentCache(
+    cache: java.io.File,
+    host: String,
+    file: Attachment,
+    sourceFile: java.io.File,
+): java.io.File? {
+    if (host.isBlank() || file.path.isBlank() || !sourceFile.isFile) return null
+    val length = sourceFile.length()
+    if (length <= 0L || length > MAX_PREVIEW_DOWNLOAD_BYTES) return null
+    if (file.size > 0L && length != file.size) return null
+    val directory = uploadedAttachmentCacheDir(cache, host, file.path).apply { mkdirs() }
+    val target = java.io.File(directory, attachmentName(file.name))
+    val partial = java.io.File(directory, ".seed-${UUID.randomUUID()}")
+    return try {
+        sourceFile.inputStream().use { input ->
+            partial.outputStream().use { output ->
+                copyAttachment(input, output, limit = MAX_PREVIEW_DOWNLOAD_BYTES)
+            }
+        }
+        if (partial.length() != length) {
+            partial.delete()
+            return null
+        }
+        if (target.exists()) target.delete()
+        if (!partial.renameTo(target)) {
+            partial.delete()
+            return null
+        }
+        touchAttachmentPreviewEntry(directory, target)
+        pruneAttachmentPreviewCache(cache, keepDir = directory)
+        target
+    } catch (_: Exception) {
+        partial.delete()
+        null
+    }
+}
+
+internal fun seedUploadedAttachmentCacheBytes(
+    cache: java.io.File,
+    host: String,
+    file: Attachment,
+    bytes: ByteArray,
+): java.io.File? {
+    if (host.isBlank() || file.path.isBlank() || bytes.isEmpty()) return null
+    val length = bytes.size.toLong()
+    if (length > MAX_PREVIEW_DOWNLOAD_BYTES) return null
+    if (file.size > 0L && length != file.size) return null
+    val directory = uploadedAttachmentCacheDir(cache, host, file.path).apply { mkdirs() }
+    val target = java.io.File(directory, attachmentName(file.name))
+    val partial = java.io.File(directory, ".seed-${UUID.randomUUID()}")
+    return try {
+        partial.writeBytes(bytes)
+        if (target.exists()) target.delete()
+        if (!partial.renameTo(target)) {
+            partial.delete()
+            return null
+        }
+        touchAttachmentPreviewEntry(directory, target)
+        pruneAttachmentPreviewCache(cache, keepDir = directory)
+        target
+    } catch (_: Exception) {
+        partial.delete()
+        null
+    }
+}
+
 internal fun SshTransport.downloadAttachment(file: Attachment, cache: java.io.File, host: String, checkCancelled: () -> Unit = {}): java.io.File = withFiles { sftp ->
     checkCancelled()
     val path = literalSftpPath(toSftpPath(file.path))
@@ -241,6 +333,9 @@ internal fun SshTransport.downloadAttachment(file: Attachment, cache: java.io.Fi
     val target = java.io.File(directory, attachmentName(file.name))
     if (target.isFile && target.length() == attrs.size) {
         touchAttachmentPreviewEntry(directory, target)
+        if (file.path.contains("/attachments/")) {
+            runCatching { seedUploadedAttachmentCache(cache, host, file.copy(size = attrs.size), target) }
+        }
         return@withFiles target
     }
     val partial = java.io.File(directory, ".download")
@@ -248,6 +343,9 @@ internal fun SshTransport.downloadAttachment(file: Attachment, cache: java.io.Fi
         sftp.get(path).use { input -> partial.outputStream().use { copyAttachment(input, it, limit = MAX_PREVIEW_DOWNLOAD_BYTES, progress = { checkCancelled() }) } }
         check(partial.length() == attrs.size && partial.renameTo(target))
         touchAttachmentPreviewEntry(directory, target)
+        if (file.path.contains("/attachments/")) {
+            runCatching { seedUploadedAttachmentCache(cache, host, file.copy(size = attrs.size), target) }
+        }
         pruneAttachmentPreviewCache(cache, keepDir = directory)
         target
     } catch (e: Exception) { partial.delete(); throw e }

@@ -18,9 +18,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -31,8 +34,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -82,10 +83,10 @@ internal fun SettingsOverlayScreen(
     onBack: () -> Unit,
 ) {
     val palette = LocalModexPalette.current
-    Box(
-        Modifier
-            .fillMaxSize()
-            .modexAmbientGlassBackdrop()
+    val glassy = LocalModexUiStyle.current == ModexUiStyle.GLASSY
+    val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    ModexLiquidGlassScaffold(
+        modifier = Modifier
             // Block sibling hit-testing into HostWorkspace without consuming child Main-pass scroll/tap events.
             .pointerInput(Unit) {
                 awaitPointerEventScope {
@@ -95,36 +96,39 @@ internal fun SettingsOverlayScreen(
                 }
             }
             .semantics { contentDescription = "App settings screen" },
-    ) {
-    Column(
-        Modifier
-            .fillMaxSize()
-            .modexScreenContentInsets(includeIme = false),
-    ) {
-        Row(
+        defaultTopClearance = 88.dp,
+        topBar = {
+            ModexGlassTopBar(applyStatusBarPadding = true, applyHorizontalCutoutPadding = true, showDivider = !glassy) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 56.dp)
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    val backDesc = tr("Back", "Quay lại")
+                    ModexHeaderCircleButton(
+                        icon = ChatIcon.Back,
+                        description = backDesc,
+                        onClick = onBack,
+                    )
+                    Text(
+                        tr("Settings", "Cài đặt"),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.text,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        },
+    ) { scaffoldPadding ->
+        Box(
             Modifier
-                .fillMaxWidth()
-                .heightIn(min = 56.dp)
-                .padding(horizontal = 8.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                .fillMaxSize()
+                .modexSymmetricCutoutHorizontalPadding(16.dp),
         ) {
-            val backDesc = tr("Back", "Quay lại")
-            ModexHeaderCircleButton(
-                icon = ChatIcon.Back,
-                description = backDesc,
-                onClick = onBack,
-            )
-            Text(
-                tr("Settings", "Cài đặt"),
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = palette.text,
-                modifier = Modifier.weight(1f),
-            )
-        }
-        HorizontalDivider(thickness = 0.5.dp, color = softHairline(palette))
-        Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
             SettingsContent(
                 notificationAllowed = notificationAllowed,
                 notificationEnabled = notificationEnabled,
@@ -133,9 +137,12 @@ internal fun SettingsOverlayScreen(
                 onRequestNotificationPermission = onRequestNotificationPermission,
                 onOpenNotificationSettings = onOpenNotificationSettings,
                 onReplayOnboarding = onReplayOnboarding,
+                contentPadding = PaddingValues(
+                    top = scaffoldPadding.calculateTopPadding() + 10.dp,
+                    bottom = navBarBottom + 20.dp,
+                ),
             )
         }
-    }
     }
 }
 
@@ -148,6 +155,7 @@ internal fun SettingsContent(
     onRequestNotificationPermission: () -> Unit,
     onOpenNotificationSettings: () -> Unit,
     onReplayOnboarding: () -> Unit = {},
+    contentPadding: PaddingValues = PaddingValues(0.dp),
 ) {
     val context = LocalContext.current
     val app = context.applicationContext as ModexApplication
@@ -158,6 +166,7 @@ internal fun SettingsContent(
     val pushStatus = app.pushManager.pushStatus
     val palette = LocalModexPalette.current
     val glassy = LocalModexUiStyle.current == ModexUiStyle.GLASSY
+    val enhanced = LocalModexEnhancedEffects.current
     val cardBase = if (glassy && palette.isDark) palette.surface else palette.mantle
     val scope = rememberCoroutineScope()
     var snippetsSheetOpen by remember { mutableStateOf(false) }
@@ -198,7 +207,10 @@ internal fun SettingsContent(
         Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(bottom = 20.dp),
+            .padding(
+                top = contentPadding.calculateTopPadding(),
+                bottom = contentPadding.calculateBottomPadding() + 20.dp,
+            ),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         // 0. Connected Host section (Host-scoped Agents & Orchestrator)
@@ -387,14 +399,14 @@ internal fun SettingsContent(
                     )
                     if (appPrefs.themeMode == ThemeMode.SYSTEM) {
                         val badgeFill = if (glassy) {
-                            modexGlassSurfaceColor(if (palette.isDark) palette.mantle else palette.base, palette, strong = false)
+                            modexLiquidGlassSecondaryFill(palette, enhanced)
                         } else {
                             controlTrackColor(palette)
                         }
                         Surface(
                             color = badgeFill,
                             shape = CircleShape,
-                            border = if (glassy) modexGlassBorder(palette, accent = palette.accent.copy(alpha = 0.45f)) else null,
+                            border = null,
                             modifier = Modifier.heightIn(min = 24.dp),
                         ) {
                             Box(
@@ -1038,12 +1050,19 @@ private fun SettingsToggleRow(
     onCheckedChange: (Boolean) -> Unit,
 ) {
     val palette = LocalModexPalette.current
+    val interaction = remember { MutableInteractionSource() }
     Row(
         Modifier
             .fillMaxWidth()
             .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(8.dp))
-            .toggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange)
+            .toggleable(
+                value = checked,
+                role = Role.Switch,
+                interactionSource = interaction,
+                indication = null,
+                onValueChange = onCheckedChange,
+            )
             .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1051,16 +1070,10 @@ private fun SettingsToggleRow(
             Text(title, style = MaterialTheme.typography.bodyMedium, color = palette.text)
             Text(subtitle, color = palette.subtext, style = MaterialTheme.typography.bodySmall)
         }
-        Switch(
+        ModexSwitch(
             checked = checked,
             onCheckedChange = null,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = palette.onAccent,
-                checkedTrackColor = palette.accent,
-                uncheckedThumbColor = palette.subtext,
-                uncheckedTrackColor = controlTrackColor(palette),
-                uncheckedBorderColor = softHairline(palette),
-            ),
+            interactionSource = interaction,
         )
     }
 }

@@ -430,6 +430,11 @@ internal class PendingNotificationActionStore(private val maxEntries: Int = 128)
         byToken.entries.removeIf { it.value.hostKey == hostKey && it.value.threadId == threadId }
     }
 
+    fun purgeHost(hostKey: String) {
+        if (hostKey.isBlank()) return
+        byToken.entries.removeIf { it.value.hostKey == hostKey }
+    }
+
     fun clear() {
         byToken.clear()
     }

@@ -51,6 +51,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -248,6 +249,11 @@ internal fun orderedOnboardingStarters(selectedKeys: Set<OnboardingGoalKey>): Li
     return ordered.take(3)
 }
 
+private val StringListStateSaver: Saver<List<String>, ArrayList<String>> = Saver(
+    save = { ArrayList(it) },
+    restore = { it.toList() },
+)
+
 @Composable
 internal fun OnboardingScreen(
     appPrefs: AppPreferences,
@@ -263,7 +269,9 @@ internal fun OnboardingScreen(
     val context = LocalContext.current
 
     var step by rememberSaveable { mutableIntStateOf(0) }
-    var draftGoals by rememberSaveable { mutableStateOf(ArrayList(sanitizeUserGoals(appPrefs.userGoals))) }
+    var draftGoals by rememberSaveable(stateSaver = StringListStateSaver) {
+        mutableStateOf(sanitizeUserGoals(appPrefs.userGoals))
+    }
     var customGoal by rememberSaveable { mutableStateOf("") }
     var copiedId by remember { mutableStateOf<String?>(null) }
     var savedNoticeSlug by remember { mutableStateOf<String?>(null) }
@@ -292,14 +300,12 @@ internal fun OnboardingScreen(
     val selectedKeys = remember(draftGoals) { selectedOnboardingGoalKeys(draftGoals) }
     val glassy = uiStyle == ModexUiStyle.GLASSY
 
-    Box(
-        Modifier
-            .fillMaxSize()
-            .modexAmbientGlassBackdrop(),
-    ) {
-        Column(Modifier.fillMaxSize()) {
+    ModexLiquidGlassScaffold(
+        defaultTopClearance = 88.dp,
+        defaultBottomClearance = 76.dp,
+        topBar = {
             // Compact 56dp header matching DESIGN.md
-            ModexGlassTopBar(applyStatusBarPadding = true, applyHorizontalCutoutPadding = true) {
+            ModexGlassTopBar(applyStatusBarPadding = true, applyHorizontalCutoutPadding = true, showDivider = !glassy) {
                 Row(
                     Modifier
                         .fillMaxWidth()
@@ -336,160 +342,138 @@ internal fun OnboardingScreen(
                     }
                 }
             }
-
-            // Scrollable step body
-            Box(
-                Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .modexSymmetricCutoutHorizontalPadding(),
+        },
+        bottomBar = {
+            ModexGlassBottomBar(
+                applyNavigationBarPadding = true,
+                applyImePadding = true,
+                applyHorizontalCutoutPadding = true,
+                showDivider = !glassy,
             ) {
-                AnimatedContent(
-                    targetState = step,
-                    transitionSpec = {
-                        if (!enhanced) {
-                            EnterTransition.None togetherWith ExitTransition.None
-                        } else {
-                            val dir = if (targetState > initialState) 1 else -1
-                            (fadeIn(tween(180)) + slideInHorizontally(tween(220)) { (it / 8) * dir }) togetherWith
-                                (fadeOut(tween(120)) + slideOutHorizontally(tween(160)) { -(it / 10) * dir })
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    if (step > 0) {
+                        OutlinedButton(
+                            onClick = { step = stepOnboarding(step, -1) },
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) {
+                            Text(tr("Back", "Quay lại"), maxLines = 1, softWrap = false)
                         }
-                    },
-                    label = "onboardingStep",
-                ) { activeStep ->
-                    Column(
-                        Modifier
-                            .fillMaxSize()
-                            .verticalScroll(rememberScrollState())
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                    } else {
+                        Spacer(Modifier.width(4.dp))
+                    }
+
+                    Row(
+                        Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        when (activeStep) {
-                            0 -> OnboardingGoalsStep(
-                                draftGoals = draftGoals,
-                                customGoal = customGoal,
-                                lang = lang,
-                                onTogglePreset = { preset ->
-                                    draftGoals = ArrayList(toggleOnboardingGoal(draftGoals, preset, lang))
-                                },
-                                onCustomGoalChange = { customGoal = truncateCodePoints(it, MAX_USER_GOAL_CHARS) },
-                                onAddCustomGoal = {
-                                    val next = addCustomOnboardingGoal(draftGoals, customGoal)
-                                    if (next.size != draftGoals.size || next != draftGoals) {
-                                        draftGoals = ArrayList(next)
-                                        customGoal = ""
-                                    }
-                                },
-                                onRemoveGoal = { target ->
-                                    draftGoals = ArrayList(draftGoals.filterNot { it == target })
-                                },
+                        repeat(ONBOARDING_TOTAL_STEPS) { idx ->
+                            val active = idx == step
+                            Box(
+                                Modifier
+                                    .width(if (active) 20.dp else 8.dp)
+                                    .height(8.dp)
+                                    .clip(CircleShape)
+                                    .background(if (active) palette.accent else palette.overlay),
                             )
-                            1 -> OnboardingLookAndFeelStep(
-                                appPrefs = appPrefs,
-                                onOpenThemePicker = { slot -> themePickerSlot = slot },
-                            )
-                            else -> OnboardingReadyStep(
-                                selectedKeys = selectedKeys,
-                                savedSnippetNames = snippetStore.snippets.map { it.name }.toSet(),
-                                copiedId = copiedId,
-                                savedNoticeSlug = savedNoticeSlug,
-                                onCopyPrompt = { card, body ->
-                                    val clip = context.getSystemService(ClipboardManager::class.java)
-                                    clip?.setPrimaryClip(ClipData.newPlainText(card.slug, body))
-                                    copiedId = card.id
-                                },
-                                onSaveSnippet = { card, title, body ->
-                                    snippetStore.upsert(card.slug, title, body)
-                                    savedNoticeSlug = card.slug
-                                },
-                            )
+                        }
+                    }
+
+                    if (step < ONBOARDING_TOTAL_STEPS - 1) {
+                        Button(
+                            onClick = { step = stepOnboarding(step, 1) },
+                            modifier = Modifier.heightIn(min = 48.dp),
+                            contentPadding = PaddingValues(horizontal = 20.dp),
+                        ) {
+                            Text(tr("Next", "Tiếp tục"), maxLines = 1, softWrap = false)
+                        }
+                    } else {
+                        Button(
+                            onClick = { onComplete(sanitizeUserGoals(draftGoals)) },
+                            modifier = Modifier.heightIn(min = 48.dp),
+                            contentPadding = PaddingValues(horizontal = 20.dp),
+                        ) {
+                            Text(tr("Get started", "Bắt đầu ngay"), maxLines = 1, softWrap = false)
                         }
                     }
                 }
             }
-
-            // Bottom navigation chrome
-            val footerBg = modexGlassSurfaceColor(palette.mantle, palette, strong = true)
-            Surface(color = footerBg, contentColor = palette.text, tonalElevation = 0.dp) {
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .modexGlassSheen(RoundedCornerShape(0.dp), palette, strong = false)
-                        .navigationBarsPadding()
-                        .imePadding()
-                        .modexSymmetricCutoutHorizontalPadding(),
-                ) {
-                    if (glassy && enhanced) {
-                        val edgeAlpha = if (palette.isDark) 0.10f else 0.45f
-                        val centerAlpha = if (palette.isDark) 0.24f else 0.88f
-                        Box(
-                            Modifier
-                                .fillMaxWidth()
-                                .height(0.75.dp)
-                                .background(
-                                    Brush.horizontalGradient(
-                                        0f to Color.White.copy(alpha = edgeAlpha),
-                                        0.5f to Color.White.copy(alpha = centerAlpha),
-                                        1f to Color.White.copy(alpha = edgeAlpha),
-                                    ),
-                                ),
-                        )
-                    } else {
-                        HorizontalDivider(thickness = 0.5.dp, color = softHairline(palette))
-                    }
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        if (step > 0) {
-                            OutlinedButton(
-                                onClick = { step = stepOnboarding(step, -1) },
-                                modifier = Modifier.heightIn(min = 48.dp),
-                            ) {
-                                Text(tr("Back", "Quay lại"), maxLines = 1, softWrap = false)
+        },
+    ) { scaffoldPadding ->
+        // Scrollable step body gliding behind top and bottom glass chrome
+        AnimatedContent(
+            targetState = step,
+            transitionSpec = {
+                if (!enhanced) {
+                    EnterTransition.None togetherWith ExitTransition.None
+                } else {
+                    val dir = if (targetState > initialState) 1 else -1
+                    (fadeIn(tween(180)) + slideInHorizontally(tween(220)) { (it / 8) * dir }) togetherWith
+                        (fadeOut(tween(120)) + slideOutHorizontally(tween(160)) { -(it / 10) * dir })
+                }
+            },
+            label = "onboardingStep",
+            modifier = Modifier
+                .fillMaxSize()
+                .modexSymmetricCutoutHorizontalPadding(),
+        ) { activeStep ->
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(
+                        start = 16.dp,
+                        end = 16.dp,
+                        top = scaffoldPadding.calculateTopPadding() + 14.dp,
+                        bottom = scaffoldPadding.calculateBottomPadding() + 18.dp,
+                    ),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                when (activeStep) {
+                    0 -> OnboardingGoalsStep(
+                        draftGoals = draftGoals,
+                        customGoal = customGoal,
+                        lang = lang,
+                        onTogglePreset = { preset ->
+                            draftGoals = toggleOnboardingGoal(draftGoals, preset, lang)
+                        },
+                        onCustomGoalChange = { customGoal = truncateCodePoints(it, MAX_USER_GOAL_CHARS) },
+                        onAddCustomGoal = {
+                            val next = addCustomOnboardingGoal(draftGoals, customGoal)
+                            if (next.size != draftGoals.size || next != draftGoals) {
+                                draftGoals = next
+                                customGoal = ""
                             }
-                        } else {
-                            Spacer(Modifier.width(4.dp))
-                        }
-
-                        Row(
-                            Modifier.weight(1f),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            repeat(ONBOARDING_TOTAL_STEPS) { idx ->
-                                val active = idx == step
-                                Box(
-                                    Modifier
-                                        .width(if (active) 20.dp else 8.dp)
-                                        .height(8.dp)
-                                        .clip(CircleShape)
-                                        .background(if (active) palette.accent else palette.overlay),
-                                )
-                            }
-                        }
-
-                        if (step < ONBOARDING_TOTAL_STEPS - 1) {
-                            Button(
-                                onClick = { step = stepOnboarding(step, 1) },
-                                modifier = Modifier.heightIn(min = 48.dp),
-                                contentPadding = PaddingValues(horizontal = 20.dp),
-                            ) {
-                                Text(tr("Next", "Tiếp tục"), maxLines = 1, softWrap = false)
-                            }
-                        } else {
-                            Button(
-                                onClick = { onComplete(sanitizeUserGoals(draftGoals)) },
-                                modifier = Modifier.heightIn(min = 48.dp),
-                                contentPadding = PaddingValues(horizontal = 20.dp),
-                            ) {
-                                Text(tr("Get started", "Bắt đầu ngay"), maxLines = 1, softWrap = false)
-                            }
-                        }
-                    }
+                        },
+                        onRemoveGoal = { target ->
+                            draftGoals = draftGoals.filterNot { it == target }
+                        },
+                    )
+                    1 -> OnboardingLookAndFeelStep(
+                        appPrefs = appPrefs,
+                        onOpenThemePicker = { slot -> themePickerSlot = slot },
+                    )
+                    else -> OnboardingReadyStep(
+                        selectedKeys = selectedKeys,
+                        savedSnippetNames = snippetStore.snippets.map { it.name }.toSet(),
+                        copiedId = copiedId,
+                        savedNoticeSlug = savedNoticeSlug,
+                        onCopyPrompt = { card, body ->
+                            val clip = context.getSystemService(ClipboardManager::class.java)
+                            clip?.setPrimaryClip(ClipData.newPlainText(card.slug, body))
+                            copiedId = card.id
+                        },
+                        onSaveSnippet = { card, title, body ->
+                            snippetStore.upsert(card.slug, title, body)
+                            savedNoticeSlug = card.slug
+                        },
+                    )
                 }
             }
         }

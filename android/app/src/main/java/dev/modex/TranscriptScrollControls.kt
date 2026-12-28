@@ -21,13 +21,72 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+
+internal fun computeReversedTopAlignScrollOffset(
+    viewportHeightPx: Int,
+    beforeContentPaddingPx: Int,
+    afterContentPaddingPx: Int,
+    itemSizePx: Int,
+    topGapPx: Int = 0,
+): Int {
+    val usableHeight = (viewportHeightPx - beforeContentPaddingPx - afterContentPaddingPx).coerceAtLeast(0)
+    return itemSizePx + topGapPx - usableHeight
+}
+
+internal suspend fun LazyListState.scrollToItemAtTop(
+    reversedIndex: Int,
+    topGapPx: Int = 0,
+) {
+    val initialLayout = layoutInfo
+    if (initialLayout.totalItemsCount == 0) return
+    val targetIdx = reversedIndex.coerceIn(0, initialLayout.totalItemsCount - 1)
+    if (!initialLayout.reverseLayout) {
+        scrollToItem(targetIdx, -topGapPx)
+        return
+    }
+    val usableHeight = (
+        initialLayout.viewportSize.height -
+            initialLayout.beforeContentPadding -
+            initialLayout.afterContentPadding
+        ).coerceAtLeast(0)
+    val initialSize = initialLayout.visibleItemsInfo.firstOrNull { it.index == targetIdx }?.size
+    if (initialSize != null) {
+        scrollToItem(
+            targetIdx,
+            computeReversedTopAlignScrollOffset(
+                viewportHeightPx = initialLayout.viewportSize.height,
+                beforeContentPaddingPx = initialLayout.beforeContentPadding,
+                afterContentPaddingPx = initialLayout.afterContentPadding,
+                itemSizePx = initialSize,
+                topGapPx = topGapPx,
+            ),
+        )
+        return
+    }
+    scrollToItem(targetIdx, -(usableHeight * 3 / 4))
+    withFrameNanos {}
+    val updatedLayout = layoutInfo
+    val measuredSize = updatedLayout.visibleItemsInfo.firstOrNull { it.index == targetIdx }?.size ?: return
+    scrollToItem(
+        targetIdx,
+        computeReversedTopAlignScrollOffset(
+            viewportHeightPx = updatedLayout.viewportSize.height,
+            beforeContentPaddingPx = updatedLayout.beforeContentPadding,
+            afterContentPaddingPx = updatedLayout.afterContentPadding,
+            itemSizePx = measuredSize,
+            topGapPx = topGapPx,
+        ),
+    )
+}
 
 internal suspend fun LazyListState.returnToLatest() {
     val layout = layoutInfo
@@ -81,12 +140,18 @@ internal fun ScrollToLatestButtonPill(
         modifier = modifier,
     ) {
         val palette = LocalModexPalette.current
+        val liquidGlassActive = LocalLiquidGlassBackdrop.current?.active == true
         val interaction = remember { MutableInteractionSource() }
         val pressed by interaction.collectModexPressedAsState()
         val scrollDesc = tr("Scroll to latest", "Cuộn xuống mới nhất")
-        val baseBg = if (palette.isDark) palette.surface else palette.base
+        val baseBg = palette.surface
         val restBg = modexFloatingGlassOverlayColor(baseBg, palette)
         val containerBg = if (pressed) pressedContainerColor(restBg, palette) else restBg
+        val lensTint = if (liquidGlassActive) {
+            modexLiquidGlassLensTintColor(palette, LiquidGlassRole.FLOATING_PILL, pressed = pressed)
+        } else {
+            Color.Transparent
+        }
         Box(
             modifier = Modifier
                 .size(48.dp)
@@ -101,13 +166,29 @@ internal fun ScrollToLatestButtonPill(
             contentAlignment = Alignment.Center,
         ) {
             Surface(
-                color = containerBg,
+                color = if (liquidGlassActive) Color.Transparent else containerBg,
                 shape = CircleShape,
-                border = modexGlassBorder(palette),
-                modifier = Modifier.size(38.dp),
+                modifier = Modifier
+                    .size(38.dp)
+                    .then(
+                        if (liquidGlassActive) {
+                            Modifier.modexLiquidGlassLens(
+                                shape = CircleShape,
+                                cornerRadius = 19.dp,
+                                tintColor = lensTint,
+                                fallbackBase = palette.base,
+                                blurRadius = 14.dp,
+                                refractStrength = 10.dp,
+                                bevelWidth = 10.dp,
+                                rimIntensity = 0.95f,
+                            )
+                        } else {
+                            Modifier
+                        },
+                    ),
             ) {
                 Box(
-                    modifier = Modifier.modexGlassSheen(CircleShape, palette, strong = true),
+                    modifier = if (liquidGlassActive) Modifier else Modifier.modexGlassSheen(CircleShape, palette, strong = true),
                     contentAlignment = Alignment.Center,
                 ) {
                     ChatGlyph(ChatIcon.Down, null, color = palette.text, glyphSize = 18.dp)

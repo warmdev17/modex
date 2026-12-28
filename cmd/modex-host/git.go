@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -22,6 +23,22 @@ type gitHandlerDeps struct {
 	hasPending   func(string) bool
 	opencodeBusy func(string) bool
 	ao           *accountsOrchestratorHost
+}
+
+func parseNonNegativeIntParam(p map[string]json.RawMessage, key string) (int, error) {
+	raw, ok := p[key]
+	if !ok {
+		return 0, errors.New(key + " is required")
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return 0, errors.New(key + " must be a non-negative integer")
+	}
+	var val int
+	if err := json.Unmarshal(trimmed, &val); err != nil || val < 0 {
+		return 0, errors.New(key + " must be a non-negative integer")
+	}
+	return val, nil
 }
 
 func resolveGitBusyReason(deps gitHandlerDeps, threadID, orchRunID, workspace, repoRoot string, checkCoord bool) string {
@@ -77,9 +94,17 @@ func handleGitCommandWithDeps(ctx context.Context, deps gitHandlerDeps, cmd brid
 		allowed["paths"] = true
 		allowed["all"] = true
 		allowed["unstage"] = true
+	case "git/stage_hunk":
+		allowed["path"] = true
+		allowed["hunk_index"] = true
+		allowed["unstage"] = true
 	case "git/discard":
 		allowed["path"] = true
 		allowed["untracked"] = true
+		allowed["confirm"] = true
+	case "git/discard_hunk":
+		allowed["path"] = true
+		allowed["hunk_index"] = true
 		allowed["confirm"] = true
 	case "git/checkout":
 		allowed["branch"] = true
@@ -283,6 +308,23 @@ func handleGitCommandWithDeps(ctx context.Context, deps gitHandlerDeps, cmd brid
 		}
 		return deps.gitSvc.Stage(ctx, effectiveWorkspace, paths, all, unstage)
 
+	case "git/stage_hunk":
+		var path string
+		if json.Unmarshal(p["path"], &path) != nil || strings.TrimSpace(path) == "" {
+			return nil, errors.New("path is required")
+		}
+		hunkIndex, idxErr := parseNonNegativeIntParam(p, "hunk_index")
+		if idxErr != nil {
+			return nil, idxErr
+		}
+		var unstage bool
+		if raw, ok := p["unstage"]; ok && string(bytes.TrimSpace(raw)) != "null" {
+			if json.Unmarshal(raw, &unstage) != nil {
+				return nil, errors.New("unstage must be a boolean")
+			}
+		}
+		return deps.gitSvc.StageHunk(ctx, effectiveWorkspace, path, hunkIndex, unstage)
+
 	case "git/discard":
 		var path string
 		if json.Unmarshal(p["path"], &path) != nil || strings.TrimSpace(path) == "" {
@@ -300,6 +342,28 @@ func handleGitCommandWithDeps(ctx context.Context, deps gitHandlerDeps, cmd brid
 			}
 		}
 		return deps.gitSvc.Discard(ctx, effectiveWorkspace, path, untracked, confirm)
+
+	case "git/discard_hunk":
+		var path string
+		if json.Unmarshal(p["path"], &path) != nil || strings.TrimSpace(path) == "" {
+			return nil, errors.New("path is required")
+		}
+		hunkIndex, idxErr := parseNonNegativeIntParam(p, "hunk_index")
+		if idxErr != nil {
+			return nil, idxErr
+		}
+		rawConfirm, hasConfirm := p["confirm"]
+		if !hasConfirm || string(bytes.TrimSpace(rawConfirm)) == "null" {
+			return nil, errors.New("confirm=true is required to discard hunk changes")
+		}
+		var confirm bool
+		if json.Unmarshal(rawConfirm, &confirm) != nil {
+			return nil, errors.New("confirm must be a boolean")
+		}
+		if !confirm {
+			return nil, errors.New("confirm=true is required to discard hunk changes")
+		}
+		return deps.gitSvc.DiscardHunk(ctx, effectiveWorkspace, path, hunkIndex, confirm)
 
 	case "git/checkout":
 		var branch string

@@ -12,6 +12,7 @@ import onboardingModalSource from '../components/OnboardingModal.tsx?raw';
 import { SettingsModal } from '../components/SettingsModal';
 import { AppearanceTab } from '../components/settings/AppearanceTab';
 import { onboardingStringsFor } from '../i18n/onboardingStrings';
+import { settingsStringsFor } from '../i18n/settingsStrings';
 import { stringsFor } from '../i18n/strings';
 import { DEFAULT_NOTIFICATION_PREFS } from '../lib/notifications';
 import { defaultDesktopPrefsSlice, type PersistedPrefs } from '../state/prefs';
@@ -273,14 +274,41 @@ describe('OnboardingModal, AppOverlays gating, and AppearanceTab glassy controls
     fireEvent.change(input, { target: { value: 'Overflow goal' } });
     expect((screen.getByRole('button', { name: ot.onboardAddGoal }) as HTMLButtonElement).disabled).toBe(true);
 
-    // Step 2: Look & Feel live preview switches Glassy -> Basic and Enhanced effects ON -> OFF
+    // Step 2: Look & Feel live preview switches Glassy -> Basic, Backdrop intensity, custom accent hex, and Enhanced effects ON -> OFF
+    const st = settingsStringsFor('en');
     fireEvent.click(screen.getByRole('button', { name: ot.onboardNext }));
     const preview = screen.getByTestId('onboarding-live-preview');
     expect(preview.getAttribute('data-preview-style')).toBe('glassy');
+    expect(preview.getAttribute('data-preview-backdrop')).toBe('vivid');
     expect(preview.getAttribute('data-preview-effects')).toBe('on');
+    expect(preview.style.backgroundImage).toContain('radial-gradient');
 
+    // Backdrop intensity segmented control visible in Glassy mode
+    const backdropGroup = screen.getByRole('group', { name: st.backdropIntensityLabel });
+    expect(backdropGroup).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: st.backdropIntensitySubtle }));
+    expect(screen.getByRole('button', { name: st.backdropIntensitySubtle }).getAttribute('aria-pressed')).toBe('true');
+    expect(preview.getAttribute('data-preview-backdrop')).toBe('subtle');
+    fireEvent.click(screen.getByRole('button', { name: st.backdropIntensityOff }));
+    expect(preview.getAttribute('data-preview-backdrop')).toBe('off');
+    expect(preview.style.backgroundImage).not.toContain('radial-gradient');
+    fireEvent.click(screen.getByRole('button', { name: st.backdropIntensityVivid }));
+    expect(preview.getAttribute('data-preview-backdrop')).toBe('vivid');
+    expect(preview.style.backgroundImage).toContain('radial-gradient');
+
+    // Custom #RRGGBB accent input validates & applies
+    const hexInput = screen.getByLabelText(st.customAccentLabel) as HTMLInputElement;
+    fireEvent.change(hexInput, { target: { value: 'zzzzzz' } });
+    expect(hexInput.getAttribute('aria-invalid')).toBe('true');
+    fireEvent.change(hexInput, { target: { value: '#38BDF8' } });
+    expect(hexInput.getAttribute('aria-invalid')).toBeNull();
+
+    // Switching to Basic hides Backdrop intensity and removes aurora
     fireEvent.click(screen.getByRole('button', { name: t.uiStyleBasic }));
     expect(preview.getAttribute('data-preview-style')).toBe('basic');
+    expect(preview.getAttribute('data-preview-backdrop')).toBe('off');
+    expect(screen.queryByRole('group', { name: st.backdropIntensityLabel })).toBeNull();
+    expect(preview.style.backgroundImage).not.toContain('radial-gradient');
 
     const effectsSwitch = screen.getByRole('switch', { name: t.enhancedEffectsLabel });
     fireEvent.click(effectsSwitch);
@@ -297,7 +325,7 @@ describe('OnboardingModal, AppOverlays gating, and AppearanceTab glassy controls
     const savedGoals = onComplete.mock.calls[0][0] as string[];
     expect(savedGoals.length).toBe(MAX_USER_GOALS);
     expect(savedGoals[0]).toBe(ot.onboardGoalReview);
-  });
+  }, 15_000);
 
   it('shows Skip on every step and closes via Skip or Escape without blocking', () => {
     const t = stringsFor('en');

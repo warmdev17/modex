@@ -6,6 +6,31 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [v0.1.0-dev.126] - 2026-12-28
+
+### Added
+- **Branded uncached-history loading screen & instant cached switching (Android & Desktop):** Switching to a session without cached history now overlays a full-pane Modex loading screen (translucent aurora scrim, dimmed shimmering bubbles, breathing Modex mark, and frosted status capsule with Zero-Layout-Shift) across Android (`ChatPane.kt`, `AgentConversationScreen.kt`, `ModexSkeleton.kt`) and Desktop (`ChatTranscript.tsx`, `SplitChatPane.tsx`, `controls.css`, `glassy.css`); revisiting cached sessions renders history immediately while refreshing in the background (`pendingSelectedThread` on Android, `getCachedMessages` on Desktop).
+- **Android Share Target, Quick Settings Tile, diff line comments & orchestrator presets:** Added native Share Target intake, Quick Settings Tile, hunk-level Git stage/unstage/discard controls, diff line comments, orchestrator workflow presets, and host-synced prompt snippets across Android, Desktop, and `modex-host` (`5cea787`, `ccaf44b`, `faad1e7`, `a51afbf`, `f682ddf`).
+- **Desktop Liquid Glass, custom checkboxes & Android parity:** Upgraded Desktop to Gaussian frosted Liquid Glass modals (`0.72/0.78`), pearl switches aligned to accent, custom `.mx-checkbox`, aurora `index.html` backdrop, 45 `lucide-react` icons, Onboarding backdrop/custom-hex parity, queued attachments with Pause/Resume, and reconnect running spinners (`33cdf9d`, `d0aeb2e`).
+- **Cloud SSH key cleanup on Android:** Added in-app authorized key listing with single/bulk cleanup and reliable SSH device key revocation before endpoint unregister and logout (`456e776`, `9227718`).
+
+### Changed
+- **Borderless soft-tonal buttons & unified Liquid Glass UI (`DESIGN.md`):** Adopted borderless soft-tonal buttons, real Android Liquid Glass backdrop blur + AGSL lenses + aurora backdrop capture + aurora launch overlay, single-surface popups, 55 Lucide vector icons, accent-aligned switches without thumb gloss ears, unified composer right-cluster spacing across Codex/Antigravity/OpenCode, and soft edge fade across bars (`96c73e8`, `4affd13`, `4197e9f`, `02afe28`, `d160001`, `6c93f48`, `2ff0e0d`).
+- **Android Zero-Trust hardening, memory hygiene & lint cleanup:** Added Android 12+ `data_extraction_rules.xml` (`fullBackupContent="false"`), `onTrimMemory` cache pruning in `ModexApplication`, and cleared 76 Android lint warnings/hints (down to 18 external/logo warnings, **0 code/security warnings, 0 hints, 0 errors**).
+- **Release Android `versionCode` offset bump:** Updated `.github/workflows/release.yml` `MODEX_VERSION_CODE` offset `+1036 → +1053` (`versionCode 1089` at run `#36`, upgrading cleanly over `v0.1.0-dev.125` `1071` and local `preview.17` `1088`).
+
+### Performance
+- **Desktop hidden-tab timer throttling:** Paused `LiveTurnActivity` and `OrchestratorView` 1s tick intervals while `document.hidden` is true, catching up immediately on `visibilitychange` (`8473e72`).
+
+### Fixed
+- **Android `ChatPane` D8 `>256`-register spiller crash:** Grouped 28 optional `ChatPane` parameters into 3 `@Stable` config data classes and extracted `ChatEmptyStateHero` / `ChatTranscriptFloatingOverlays`, reducing `ChatPane` from 67 → 42 params and `registers` to `241` (`< 256`) so D8 no longer clobbers `promptJump` (`a58daed`).
+- **Android launcher icons, skeletons & security/UX hardening:** Restored `mipmap-anydpi-v26` adaptive launcher icons, added empty-chat agent & model skeletons preventing reconnect fallback flashes, hardened share target/non-destructive snippet sync, and improved Light+Glassy contrast (`35de748`, `8515e38`, `4700320`, `14e0ab5`).
+- **Host/TUI & Desktop safety fixes:** Hardened git hunk CRLF/typechange handling, snippet locking, cross-thread search jump scrolling, cached bookmarks, and Desktop `GitPanel` synchronous diff selection (`d150b3f`, `ded9aec`, `33cdf9d`).
+- **Android offline/captive-portal detection, sign-out guard & error clarity:** Added reactive `DeviceNetworkStatus` detection, hid stale `"Online"` cloud host badges offline, blocked offline Sign out to avoid orphaned Modex Cloud SSH keys, replaced raw `"Read timed out"` / misleading `"Relay TLS verification failed"` messages, and floated offline/Cloud error notices in a swipe-dismissible frosted bottom pill (`HomeFloatingNoticePill` via `ModexLiquidGlassScaffold.floatingOverlay`) so `"Modex Cloud"` and cards never shift (`ConnectionService.kt`, `RelayClient.kt`, `ConnectionFailure.kt`, `CloudAccount.kt`, `AccountScreen.kt`, `ConnectionHome.kt`, `LiquidGlass.kt`, `WorkspaceShell.kt`).
+- **Desktop rounded-card scrollbar corner clipping:** Inset `.mx-steps-list-scroll` inside the clipping `.mx-steps-list` card and switched WebKitGTK scrollbars to floating inset pills with rounded-overlay track margins (`ActivitySteps.tsx`, `app.css`).
+- **Windows Go test env isolation:** Cleared `APPDATA`/`USERPROFILE` in `TestSnippetsDecodeDrainAndHandlers` unavailable-dir test (`cmd/modex-host/snippets_test.go`, `8ed6987`).
+- **`Previous prompt` top-alignment & instant uploaded image preview (Android & Desktop):** Aligned Android `Previous prompt` jumps beneath the app bar in reversed transcripts (`computeReversedTopAlignScrollOffset` / `scrollToItemAtTop`) and seeded local image preview caches on upload (Android disk+8 MiB memory `LruCache` checked before SFTP `lstat`, Desktop bounded Blob LRU cache in `wsClient.ts`) so newly uploaded images open instantaneously without a second fetch or spinner flash.
+
 ## [v0.1.0-dev.125] - 2026-12-27
 
 ### Added

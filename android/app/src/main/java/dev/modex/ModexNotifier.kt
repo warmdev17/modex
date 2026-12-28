@@ -11,6 +11,8 @@ import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.net.Uri
+import androidx.core.content.edit
+import androidx.core.net.toUri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -184,6 +186,12 @@ internal class InAppBannerQueue(private val maxQueued: Int = 4) {
                 (item.threadId == threadId || (item.trackingThreadId.isNotBlank() && item.trackingThreadId == threadId)) &&
                 (turnId.isBlank() || item.turnId.isBlank() || item.turnId == turnId)
         }
+        return current
+    }
+
+    fun dismissForHost(hostKey: String): InAppNotification? {
+        if (hostKey.isBlank()) return current
+        items.removeAll { !it.isTest && it.hostKey == hostKey }
         return current
     }
 
@@ -733,7 +741,7 @@ internal class ModexNotifier(private val app: ModexApplication) {
     private val manager by lazy { NotificationManagerCompat.from(app) }
     private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
     private val dedup = NotificationDeduplicator(
-        onPersist = { snapshot -> store.edit().putString(PREF_DEDUP_CACHE, snapshot).apply() },
+        onPersist = { snapshot -> store.edit { putString(PREF_DEDUP_CACHE, snapshot) } },
     )
 
     init {
@@ -820,16 +828,16 @@ internal class ModexNotifier(private val app: ModexApplication) {
 
     fun updatePrefs(next: NotificationPrefs) {
         prefs = next
-        store.edit()
-            .putBoolean("action_required", next.actionRequired)
-            .putBoolean("turn_updates", next.turnUpdates)
-            .putBoolean("hide_titles_lock", next.hideTitlesOnLockScreen)
-            .putBoolean("in_app_banners", next.inAppBanners)
-            .putBoolean("sound", next.sound)
-            .putString("custom_sound_path", next.customSoundPath)
-            .putString("custom_sound_name", next.customSoundName)
-            .putInt("sound_channel_version", next.soundChannelVersion.coerceAtLeast(0))
-            .apply()
+        store.edit {
+            putBoolean("action_required", next.actionRequired)
+            putBoolean("turn_updates", next.turnUpdates)
+            putBoolean("hide_titles_lock", next.hideTitlesOnLockScreen)
+            putBoolean("in_app_banners", next.inAppBanners)
+            putBoolean("sound", next.sound)
+            putString("custom_sound_path", next.customSoundPath)
+            putString("custom_sound_name", next.customSoundName)
+            putInt("sound_channel_version", next.soundChannelVersion.coerceAtLeast(0))
+        }
     }
 
     private fun notificationSoundsDir(): File = File(app.filesDir, "notification-sounds")
@@ -1237,10 +1245,10 @@ internal class ModexNotifier(private val app: ModexApplication) {
                 }
                 uri
             }.getOrElse {
-                Uri.parse("android.resource://${app.packageName}/${R.raw.modex_notify}")
+                "android.resource://${app.packageName}/${R.raw.modex_notify}".toUri()
             }
         } else {
-            Uri.parse("android.resource://${app.packageName}/${R.raw.modex_notify}")
+            "android.resource://${app.packageName}/${R.raw.modex_notify}".toUri()
         }
         val soundAttrs = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_NOTIFICATION)
@@ -1433,6 +1441,50 @@ internal class ModexNotifier(private val app: ModexApplication) {
             dedup.markResolved(it.dedupKey)
             manager.cancel(it.tag, it.id)
         }
+    }
+
+    fun cancelHostNotifications(hostKey: String, profileId: String = "") {
+        val keys = listOf(hostKey.trim(), profileId.trim()).filter { it.isNotBlank() }.distinct()
+        if (keys.isEmpty()) return
+        val alertsToCancel = mutableListOf<Pair<String, Int>>()
+        synchronized(activeLock) {
+            keys.forEach { key ->
+                bannerQueue.dismissForHost(key)
+                actionStore.purgeHost(key)
+                val decPrefix = "$key|"
+                val hostDecIter = activeDecisionsByHostDec.entries.iterator()
+                while (hostDecIter.hasNext()) {
+                    val entry = hostDecIter.next()
+                    if (entry.key.startsWith(decPrefix)) {
+                        alertsToCancel += entry.value.tag to entry.value.id
+                        actionStore.purgeTag(entry.value.tag)
+                        hostDecIter.remove()
+                    }
+                }
+                val threadDecIter = activeDecisionsByThread.entries.iterator()
+                while (threadDecIter.hasNext()) {
+                    val entry = threadDecIter.next()
+                    if (entry.key.startsWith(decPrefix)) {
+                        entry.value.forEach { alert ->
+                            alertsToCancel += alert.tag to alert.id
+                            actionStore.purgeTag(alert.tag)
+                        }
+                        threadDecIter.remove()
+                    }
+                }
+                val turnIter = activeTurnAlertsByThread.entries.iterator()
+                while (turnIter.hasNext()) {
+                    val entry = turnIter.next()
+                    if (entry.key.startsWith(decPrefix)) {
+                        alertsToCancel += entry.value
+                        actionStore.purgeTag(entry.value.first)
+                        turnIter.remove()
+                    }
+                }
+            }
+        }
+        publishCurrentBanner()
+        alertsToCancel.distinct().forEach { (tag, id) -> manager.cancel(tag, id) }
     }
 
     fun cancelThreadNotifications(hostKey: String, threadId: String) {

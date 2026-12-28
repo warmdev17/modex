@@ -1,6 +1,12 @@
 package dev.modex
 
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.Interaction
 import androidx.compose.foundation.interaction.InteractionSource
@@ -15,6 +21,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.ButtonColors
 import androidx.compose.material3.ButtonDefaults
@@ -30,6 +37,7 @@ import androidx.compose.material3.MenuItemColors
 import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.SelectableChipColors
 import androidx.compose.material3.SelectableChipElevation
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.contentColorFor
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
@@ -42,9 +50,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
@@ -120,18 +135,19 @@ private fun ModexGlassPillButton(
     border: BorderStroke?,
     contentPadding: PaddingValues,
     interactionSource: MutableInteractionSource,
-    strongSheen: Boolean,
+    isAccent: Boolean,
     content: @Composable RowScope.() -> Unit,
 ) {
     val palette = LocalModexPalette.current
     val uiStyle = LocalModexUiStyle.current
     val enhanced = LocalModexEnhancedEffects.current
+    val useSculptedAccent = uiStyle == ModexUiStyle.GLASSY && enhanced && isAccent && enabled
     androidx.compose.material3.Surface(
         onClick = onClick,
         modifier = modifier.semantics { role = Role.Button },
         enabled = enabled,
         shape = shape,
-        color = containerColor,
+        color = if (useSculptedAccent) Color.Transparent else containerColor,
         contentColor = contentColor,
         tonalElevation = 0.dp,
         shadowElevation = 0.dp,
@@ -144,12 +160,24 @@ private fun ModexGlassPillButton(
                     minWidth = ButtonDefaults.MinWidth,
                     minHeight = ButtonDefaults.MinHeight,
                 )
-                .modexGlassSheen(
-                    shape = shape,
-                    palette = palette,
-                    uiStyle = uiStyle,
-                    enhancedEffects = enhanced,
-                    strong = strongSheen,
+                .then(
+                    if (uiStyle == ModexUiStyle.GLASSY && enabled) {
+                        Modifier.modexLiquidGlassButtonLook(
+                            shape = shape,
+                            fill = containerColor,
+                            contentColor = contentColor,
+                            isAccent = isAccent,
+                            enabled = enabled,
+                        )
+                    } else {
+                        Modifier.modexGlassSheen(
+                            shape = shape,
+                            palette = palette,
+                            uiStyle = uiStyle,
+                            enhancedEffects = enhanced,
+                            strong = isAccent,
+                        )
+                    },
                 ),
             contentAlignment = Alignment.Center,
         ) {
@@ -196,11 +224,6 @@ internal fun Button(
         }
         val effectiveBg = if (pressed && enabled && hasFill) pressedContainerColor(glassBg, palette) else glassBg
         val effectiveContent = if (enabled) colors.contentColor else colors.disabledContentColor
-        val effectiveBorder = border ?: when {
-            !enabled || !hasFill -> null
-            isAccentSolid -> modexGlassActionButtonBorder(palette, rawBg, uiStyle, enhanced)
-            else -> modexGlassBorder(palette, uiStyle, enhancedEffects = enhanced)
-        }
         ModexGlassPillButton(
             onClick = onClick,
             modifier = modifier,
@@ -208,10 +231,10 @@ internal fun Button(
             shape = shape,
             containerColor = effectiveBg,
             contentColor = effectiveContent,
-            border = effectiveBorder,
+            border = null,
             contentPadding = contentPadding,
             interactionSource = interaction,
-            strongSheen = enabled && isAccentSolid,
+            isAccent = enabled && isAccentSolid,
             content = content,
         )
         return
@@ -262,12 +285,6 @@ internal fun FilledTonalButton(
         }
         val effectiveBg = if (pressed && enabled && hasFill) pressedContainerColor(glassBg, palette) else glassBg
         val effectiveContent = if (enabled) colors.contentColor else colors.disabledContentColor
-        val effectiveBorder = border ?: when {
-            !enabled -> BorderStroke(0.75.dp, softHairline(palette).copy(alpha = 0.45f))
-            !hasFill -> null
-            isAccentSolid -> modexGlassActionButtonBorder(palette, rawBg, uiStyle, enhanced)
-            else -> modexGlassBorder(palette, uiStyle, enhancedEffects = enhanced)
-        }
         ModexGlassPillButton(
             onClick = onClick,
             modifier = modifier,
@@ -275,10 +292,10 @@ internal fun FilledTonalButton(
             shape = shape,
             containerColor = effectiveBg,
             contentColor = effectiveContent,
-            border = effectiveBorder,
+            border = null,
             contentPadding = contentPadding,
             interactionSource = interaction,
-            strongSheen = enabled && isAccentSolid,
+            isAccent = enabled && isAccentSolid,
             content = content,
         )
         return
@@ -314,8 +331,7 @@ internal fun OutlinedButton(
     ),
     elevation: ButtonElevation? = null,
     border: BorderStroke? = if (LocalModexUiStyle.current == ModexUiStyle.GLASSY) {
-        if (enabled) modexGlassBorder(LocalModexPalette.current)
-        else BorderStroke(0.75.dp, softHairline(LocalModexPalette.current).copy(alpha = 0.45f))
+        null
     } else {
         BorderStroke(
             0.5.dp,
@@ -334,14 +350,17 @@ internal fun OutlinedButton(
     if (uiStyle == ModexUiStyle.GLASSY) {
         val rawBg = if (enabled) colors.containerColor else colors.disabledContainerColor
         val hasFill = rawBg != Color.Unspecified && rawBg.alpha > 0f
-        val glassBg = if (hasFill && rawBg.alpha >= 0.85f) {
-            modexGlassSurfaceColor(rawBg, palette, uiStyle, strong = false, enhancedEffects = enhanced)
-        } else {
-            rawBg
+        val defaultSecondary = cardControlSurfaceColor(palette)
+        val glassBg = when {
+            !enabled && rawBg.alpha < 0.85f -> modexLiquidGlassSecondaryFill(palette, enhanced).copy(alpha = 0.28f)
+            !hasFill || isSolidNeutralSurface(rawBg, palette) && rawBg == defaultSecondary ->
+                modexLiquidGlassSecondaryFill(palette, enhanced)
+            rawBg.alpha >= 0.85f ->
+                modexGlassSurfaceColor(rawBg, palette, uiStyle, strong = false, enhancedEffects = enhanced)
+            else -> rawBg
         }
         val effectiveBg = if (pressed && enabled) {
-            val pressSource = if (hasFill) glassBg else modexGlassSurfaceColor(cardControlSurfaceColor(palette), palette, uiStyle, strong = false, enhancedEffects = enhanced)
-            pressedContainerColor(pressSource, palette)
+            pressedContainerColor(glassBg, palette)
         } else {
             glassBg
         }
@@ -353,10 +372,10 @@ internal fun OutlinedButton(
             shape = shape,
             containerColor = effectiveBg,
             contentColor = effectiveContent,
-            border = border,
+            border = null,
             contentPadding = contentPadding,
             interactionSource = interaction,
-            strongSheen = false,
+            isAccent = false,
             content = content,
         )
         return
@@ -441,11 +460,7 @@ internal fun IconButton(
         }
         val effectiveBg = if (pressed && enabled) pressedContainerColor(glassBg, palette) else glassBg
         val effectiveContent = if (enabled) colors.contentColor else colors.disabledContentColor
-        val effectiveBorder = when {
-            !enabled -> BorderStroke(0.75.dp, softHairline(palette).copy(alpha = 0.45f))
-            isAccentSolid -> modexGlassActionButtonBorder(palette, rawBg, uiStyle, enhanced)
-            else -> modexGlassBorder(palette, uiStyle, enhancedEffects = enhanced)
-        }
+        val useSculptedAccent = enhanced && enabled && isAccentSolid
         androidx.compose.material3.Surface(
             onClick = onClick,
             modifier = modifier
@@ -454,21 +469,24 @@ internal fun IconButton(
                 .size(40.dp),
             enabled = enabled,
             shape = CircleShape,
-            color = effectiveBg,
+            color = if (useSculptedAccent) Color.Transparent else effectiveBg,
             contentColor = effectiveContent,
             tonalElevation = 0.dp,
             shadowElevation = 0.dp,
-            border = effectiveBorder,
             interactionSource = interaction,
         ) {
             Box(
-                modifier = Modifier.modexGlassSheen(
-                    shape = CircleShape,
-                    palette = palette,
-                    uiStyle = uiStyle,
-                    enhancedEffects = enhanced,
-                    strong = isAccentSolid,
-                ),
+                modifier = if (enabled) {
+                    Modifier.modexLiquidGlassButtonLook(
+                        shape = CircleShape,
+                        fill = effectiveBg,
+                        contentColor = effectiveContent,
+                        isAccent = isAccentSolid,
+                        enabled = enabled,
+                    )
+                } else {
+                    Modifier
+                },
                 contentAlignment = Alignment.Center,
             ) {
                 CompositionLocalProvider(LocalContentColor provides effectiveContent, content = content)
@@ -515,11 +533,7 @@ internal fun FilledIconButton(
         }
         val effectiveBg = if (pressed && enabled) pressedContainerColor(glassBg, palette) else glassBg
         val effectiveContent = if (enabled) colors.contentColor else colors.disabledContentColor
-        val effectiveBorder = when {
-            !enabled -> null
-            isAccentSolid -> modexGlassActionButtonBorder(palette, rawBg, uiStyle, enhanced)
-            else -> modexGlassBorder(palette, uiStyle, enhancedEffects = enhanced)
-        }
+        val useSculptedAccent = enhanced && enabled && isAccentSolid
         androidx.compose.material3.Surface(
             onClick = onClick,
             modifier = modifier
@@ -528,21 +542,24 @@ internal fun FilledIconButton(
                 .size(40.dp),
             enabled = enabled,
             shape = shape,
-            color = effectiveBg,
+            color = if (useSculptedAccent) Color.Transparent else effectiveBg,
             contentColor = effectiveContent,
             tonalElevation = 0.dp,
             shadowElevation = 0.dp,
-            border = effectiveBorder,
             interactionSource = interaction,
         ) {
             Box(
-                modifier = Modifier.modexGlassSheen(
-                    shape = shape,
-                    palette = palette,
-                    uiStyle = uiStyle,
-                    enhancedEffects = enhanced,
-                    strong = enabled && isAccentSolid,
-                ),
+                modifier = if (enabled) {
+                    Modifier.modexLiquidGlassButtonLook(
+                        shape = shape,
+                        fill = effectiveBg,
+                        contentColor = effectiveContent,
+                        isAccent = isAccentSolid,
+                        enabled = enabled,
+                    )
+                } else {
+                    Modifier
+                },
                 contentAlignment = Alignment.Center,
             ) {
                 CompositionLocalProvider(LocalContentColor provides effectiveContent, content = content)
@@ -576,16 +593,17 @@ internal fun FilterChip(
     shape: Shape = ModexButtonShape,
     colors: SelectableChipColors = if (LocalModexUiStyle.current == ModexUiStyle.GLASSY) {
         val palette = LocalModexPalette.current
+        val enhanced = LocalModexEnhancedEffects.current
+        val chipBg = modexLiquidGlassSecondaryFill(palette, enhanced)
         FilterChipDefaults.filterChipColors(
-            containerColor = modexGlassSurfaceColor(cardControlSurfaceColor(palette), palette, strong = false),
+            containerColor = chipBg,
             labelColor = palette.text,
             iconColor = palette.subtext,
-            selectedContainerColor = palette.accent.copy(alpha = if (palette.isDark) 0.18f else 0.14f),
+            selectedContainerColor = palette.accent.copy(alpha = if (palette.isDark) 0.22f else 0.16f),
             selectedLabelColor = palette.accent,
             selectedLeadingIconColor = palette.accent,
             selectedTrailingIconColor = palette.subtext,
-            disabledContainerColor = modexGlassSurfaceColor(cardControlSurfaceColor(palette), palette, strong = false)
-                .copy(alpha = 0.50f),
+            disabledContainerColor = chipBg.copy(alpha = 0.50f),
             disabledLabelColor = palette.subtext.copy(alpha = 0.55f),
             disabledLeadingIconColor = palette.subtext.copy(alpha = 0.45f),
             disabledTrailingIconColor = palette.subtext.copy(alpha = 0.45f),
@@ -599,16 +617,7 @@ internal fun FilterChip(
         FilterChipDefaults.filterChipElevation()
     },
     border: BorderStroke? = if (LocalModexUiStyle.current == ModexUiStyle.GLASSY) {
-        if (selected) {
-            modexGlassBorder(
-                LocalModexPalette.current,
-                accent = LocalModexPalette.current.accent.copy(alpha = if (enabled) 0.60f else 0.30f),
-            )
-        } else if (enabled) {
-            modexGlassBorder(LocalModexPalette.current)
-        } else {
-            BorderStroke(0.75.dp, softHairline(LocalModexPalette.current).copy(alpha = 0.45f))
-        }
+        null
     } else {
         BorderStroke(
             0.5.dp,
@@ -668,17 +677,18 @@ internal fun InputChip(
     shape: Shape = ModexButtonShape,
     colors: SelectableChipColors = if (LocalModexUiStyle.current == ModexUiStyle.GLASSY) {
         val palette = LocalModexPalette.current
+        val enhanced = LocalModexEnhancedEffects.current
+        val chipBg = modexLiquidGlassSecondaryFill(palette, enhanced)
         InputChipDefaults.inputChipColors(
-            containerColor = modexGlassSurfaceColor(cardControlSurfaceColor(palette), palette, strong = false),
+            containerColor = chipBg,
             labelColor = palette.text,
             leadingIconColor = palette.subtext,
             trailingIconColor = palette.subtext,
-            selectedContainerColor = palette.accent.copy(alpha = if (palette.isDark) 0.18f else 0.14f),
+            selectedContainerColor = palette.accent.copy(alpha = if (palette.isDark) 0.22f else 0.16f),
             selectedLabelColor = palette.accent,
             selectedLeadingIconColor = palette.accent,
             selectedTrailingIconColor = palette.subtext,
-            disabledContainerColor = modexGlassSurfaceColor(cardControlSurfaceColor(palette), palette, strong = false)
-                .copy(alpha = 0.50f),
+            disabledContainerColor = chipBg.copy(alpha = 0.50f),
             disabledLabelColor = palette.subtext.copy(alpha = 0.55f),
             disabledLeadingIconColor = palette.subtext.copy(alpha = 0.45f),
             disabledTrailingIconColor = palette.subtext.copy(alpha = 0.45f),
@@ -692,16 +702,7 @@ internal fun InputChip(
         InputChipDefaults.inputChipElevation()
     },
     border: BorderStroke? = if (LocalModexUiStyle.current == ModexUiStyle.GLASSY) {
-        if (selected) {
-            modexGlassBorder(
-                LocalModexPalette.current,
-                accent = LocalModexPalette.current.accent.copy(alpha = if (enabled) 0.60f else 0.30f),
-            )
-        } else if (enabled) {
-            modexGlassBorder(LocalModexPalette.current)
-        } else {
-            BorderStroke(0.75.dp, softHairline(LocalModexPalette.current).copy(alpha = 0.45f))
-        }
+        null
     } else {
         BorderStroke(
             0.5.dp,
@@ -813,4 +814,219 @@ internal fun Surface(
         interactionSource = interaction,
         content = content,
     )
+}
+
+@Composable
+internal fun ModexSwitch(
+    checked: Boolean,
+    onCheckedChange: ((Boolean) -> Unit)?,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    interactionSource: MutableInteractionSource? = null,
+) {
+    val palette = LocalModexPalette.current
+    val uiStyle = LocalModexUiStyle.current
+    val enhanced = LocalModexEnhancedEffects.current
+    if (uiStyle == ModexUiStyle.BASIC) {
+        androidx.compose.material3.Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            modifier = modifier,
+            enabled = enabled,
+            interactionSource = interactionSource,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = palette.onAccent,
+                checkedTrackColor = palette.accent,
+                uncheckedThumbColor = palette.subtext,
+                uncheckedTrackColor = controlTrackColor(palette),
+                uncheckedBorderColor = softHairline(palette),
+                disabledCheckedThumbColor = palette.onAccent.copy(alpha = 0.92f),
+                disabledCheckedTrackColor = palette.accent.copy(alpha = 0.46f),
+                disabledUncheckedThumbColor = palette.subtext.copy(alpha = 0.75f),
+                disabledUncheckedTrackColor = controlTrackColor(palette).copy(alpha = 0.72f),
+                disabledUncheckedBorderColor = softHairline(palette).copy(alpha = 0.78f),
+            ),
+        )
+        return
+    }
+
+    val interaction = interactionSource ?: remember { MutableInteractionSource() }
+    val pressed by interaction.collectModexPressedAsState(enabled = enabled)
+    val colors = modexLiquidGlassSwitchColors(palette, enhanced)
+    val progress by animateFloatAsState(
+        targetValue = if (checked) 1f else 0f,
+        animationSpec = if (enhanced) {
+            spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium)
+        } else {
+            snap()
+        },
+        label = "switchProgress",
+    )
+    val thumbWidth by animateDpAsState(
+        targetValue = if (pressed && enabled && enhanced) 31.dp else 26.dp,
+        animationSpec = if (enhanced) {
+            spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow)
+        } else {
+            snap()
+        },
+        label = "switchThumbWidth",
+    )
+
+    val trackWidth = 54.dp
+    val trackHeight = 32.dp
+    val thumbInset = 3.dp
+    val thumbHeight = 26.dp
+
+    val interactiveMod = if (onCheckedChange != null) {
+        Modifier
+            .minimumInteractiveComponentSize()
+            .toggleable(
+                value = checked,
+                enabled = enabled,
+                role = Role.Switch,
+                interactionSource = interaction,
+                indication = null,
+                onValueChange = onCheckedChange,
+            )
+    } else {
+        Modifier
+    }
+
+    Box(
+        modifier = modifier
+            .then(interactiveMod)
+            .alpha(if (enabled) 1f else 0.45f),
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(modifier = Modifier.size(width = trackWidth, height = trackHeight)) {
+            val w = size.width
+            val h = size.height
+            val trackCorner = CornerRadius(h / 2f, h / 2f)
+            val clampedProgress = progress.coerceIn(0f, 1f)
+
+            val trackTop = lerp(colors.uncheckedTrackTop, colors.checkedTrackTop, clampedProgress)
+            val trackBottom = lerp(colors.uncheckedTrackBottom, colors.checkedTrackBottom, clampedProgress)
+            drawRoundRect(
+                brush = Brush.verticalGradient(
+                    0.0f to trackTop,
+                    1.0f to trackBottom,
+                    startY = 0f,
+                    endY = h,
+                ),
+                cornerRadius = trackCorner,
+            )
+
+            val insetPx = thumbInset.toPx()
+            val tHeightPx = thumbHeight.toPx()
+            val tWidthPx = thumbWidth.toPx().coerceAtMost(w - insetPx * 2f)
+            val thumbX = insetPx + (w - tWidthPx - insetPx * 2f) * clampedProgress
+            val thumbY = (h - tHeightPx) / 2f
+            val thumbCenterX = thumbX + tWidthPx / 2f
+            val thumbCenterY = thumbY + tHeightPx / 2f
+
+            if (clampedProgress > 0.01f) {
+                drawRoundRect(
+                    brush = Brush.radialGradient(
+                        0.0f to colors.checkedTrackGlow.copy(alpha = colors.checkedTrackGlow.alpha * clampedProgress),
+                        1.0f to Color.Transparent,
+                        center = Offset(thumbCenterX, thumbCenterY),
+                        radius = h * 0.95f,
+                    ),
+                    cornerRadius = trackCorner,
+                )
+            }
+
+            if (enhanced) {
+                drawRoundRect(
+                    brush = Brush.verticalGradient(
+                        0.0f to Color.White.copy(alpha = if (palette.isDark) 0.14f else 0.20f),
+                        0.52f to Color.Transparent,
+                        startY = 0f,
+                        endY = h,
+                    ),
+                    cornerRadius = trackCorner,
+                )
+            }
+
+            val rimTint = lerp(colors.uncheckedRimTint, colors.checkedRimTint, clampedProgress)
+            val rimTopAlpha = if (palette.isDark) 0.50f else 0.75f
+            val rimStrokePx = 1.dp.toPx()
+            drawRoundRect(
+                brush = Brush.linearGradient(
+                    0.0f to rimTint.copy(alpha = rimTopAlpha),
+                    0.46f to Color.Transparent,
+                    0.66f to Color.Transparent,
+                    1.0f to rimTint.copy(alpha = 0.18f),
+                    start = Offset.Zero,
+                    end = Offset(w, h),
+                ),
+                topLeft = Offset(rimStrokePx / 2f, rimStrokePx / 2f),
+                size = Size((w - rimStrokePx).coerceAtLeast(1f), (h - rimStrokePx).coerceAtLeast(1f)),
+                cornerRadius = CornerRadius((h - rimStrokePx) / 2f, (h - rimStrokePx) / 2f),
+                style = Stroke(width = rimStrokePx),
+            )
+
+            // Soft contact shadow directly underneath the glass droplet.
+            val thumbCorner = CornerRadius(tHeightPx / 2f, tHeightPx / 2f)
+            val shadowOffsetY = 1.dp.toPx()
+            drawRoundRect(
+                color = Color.Black.copy(alpha = if (palette.isDark) 0.28f else 0.15f),
+                topLeft = Offset(thumbX, thumbY + shadowOffsetY),
+                size = Size(tWidthPx, tHeightPx),
+                cornerRadius = thumbCorner,
+            )
+
+            val thumbCenterColor = lerp(colors.uncheckedThumbCenter, colors.checkedThumbCenter, clampedProgress)
+            val thumbEdgeColor = lerp(colors.uncheckedThumbEdge, colors.checkedThumbEdge, clampedProgress)
+            drawRoundRect(
+                brush = Brush.radialGradient(
+                    0.0f to thumbCenterColor,
+                    0.78f to lerp(thumbCenterColor, thumbEdgeColor, 0.55f),
+                    1.0f to thumbEdgeColor,
+                    center = Offset(thumbX + tWidthPx * 0.36f, thumbY + tHeightPx * 0.30f),
+                    radius = maxOf(tWidthPx, tHeightPx) * 0.85f,
+                ),
+                topLeft = Offset(thumbX, thumbY),
+                size = Size(tWidthPx, tHeightPx),
+                cornerRadius = thumbCorner,
+            )
+
+            if (enhanced) {
+                val glossAlpha = if (thumbCenterColor.luminance() < 0.35f) {
+                    0.28f
+                } else if (palette.isDark) {
+                    0.52f
+                } else {
+                    0.72f
+                }
+                drawRoundRect(
+                    brush = Brush.verticalGradient(
+                        0.0f to Color.White.copy(alpha = glossAlpha),
+                        0.42f to Color.Transparent,
+                        startY = thumbY,
+                        endY = thumbY + tHeightPx,
+                    ),
+                    topLeft = Offset(thumbX, thumbY),
+                    size = Size(tWidthPx, tHeightPx),
+                    cornerRadius = thumbCorner,
+                )
+            }
+
+            val thumbRimAlpha = if (thumbCenterColor.luminance() < 0.35f) 0.42f else 0.85f
+            val thumbRimPx = 0.85.dp.toPx()
+            drawRoundRect(
+                brush = Brush.linearGradient(
+                    0.0f to Color.White.copy(alpha = thumbRimAlpha),
+                    0.50f to Color.Transparent,
+                    1.0f to Color.White.copy(alpha = 0.20f),
+                    start = Offset(thumbX, thumbY),
+                    end = Offset(thumbX + tWidthPx, thumbY + tHeightPx),
+                ),
+                topLeft = Offset(thumbX + thumbRimPx / 2f, thumbY + thumbRimPx / 2f),
+                size = Size((tWidthPx - thumbRimPx).coerceAtLeast(1f), (tHeightPx - thumbRimPx).coerceAtLeast(1f)),
+                cornerRadius = CornerRadius((tHeightPx - thumbRimPx) / 2f, (tHeightPx - thumbRimPx) / 2f),
+                style = Stroke(width = thumbRimPx),
+            )
+        }
+    }
 }

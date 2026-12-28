@@ -88,4 +88,50 @@ class LandscapeAndComposerLayoutTest {
             ),
         )
     }
+
+    @Test
+    fun `computeReversedTopAlignScrollOffset pins short and tall prompts to viewport top`() {
+        // Short 1-line prompt (160px) inside 2000px viewport with 220px top + 280px bottom padding -> usable 1500px.
+        // Negative offset lifts prompt top flush beneath top bar, leaving room below for assistant response.
+        assertEquals(
+            -1340,
+            computeReversedTopAlignScrollOffset(
+                viewportHeightPx = 2000,
+                beforeContentPaddingPx = 280,
+                afterContentPaddingPx = 220,
+                itemSizePx = 160,
+            ),
+        )
+        // Tall prompt (2200px) taller than usable viewport (1500px) -> positive offset pins its top edge to top bar.
+        assertEquals(
+            700,
+            computeReversedTopAlignScrollOffset(
+                viewportHeightPx = 2000,
+                beforeContentPaddingPx = 280,
+                afterContentPaddingPx = 220,
+                itemSizePx = 2200,
+            ),
+        )
+        // Top gap offsets downward from the top bar cleanly.
+        assertEquals(
+            -1316,
+            computeReversedTopAlignScrollOffset(
+                viewportHeightPx = 2000,
+                beforeContentPaddingPx = 280,
+                afterContentPaddingPx = 220,
+                itemSizePx = 160,
+                topGapPx = 24,
+            ),
+        )
+        // Unmeasured/zero viewport clamps usable height to 0 without going negative on padding overflow.
+        assertEquals(
+            180,
+            computeReversedTopAlignScrollOffset(
+                viewportHeightPx = 0,
+                beforeContentPaddingPx = 100,
+                afterContentPaddingPx = 100,
+                itemSizePx = 180,
+            ),
+        )
+    }
 }

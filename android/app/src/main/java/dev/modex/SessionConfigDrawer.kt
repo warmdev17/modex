@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
@@ -29,6 +30,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -40,6 +42,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -140,6 +143,7 @@ internal fun SessionConfigDrawer(
     modelLabel: String,
     effortLabel: String,
     modelEnabled: Boolean,
+    modelLoading: Boolean = false,
     onOpenModel: () -> Unit,
     antigravity: Boolean,
     agyMode: AntigravityOption?,
@@ -276,10 +280,12 @@ internal fun SessionConfigDrawer(
     }
     BackHandler(enabled = backEnabled) { onDismiss() }
     val glassyDrawer = LocalModexUiStyle.current == ModexUiStyle.GLASSY
+    val drawerBackdrop = rememberLiquidGlassBackdropState()
+    val liquidGlassActive = glassyDrawer && drawerBackdrop.active
     Box(
         Modifier
             .fillMaxSize()
-            .modexAmbientGlassBackdrop()
+            .then(if (!liquidGlassActive) Modifier.modexAmbientGlassBackdrop() else Modifier)
             .semantics { contentDescription = sessionMenuDesc },
     ) {
         Surface(
@@ -291,7 +297,21 @@ internal fun SessionConfigDrawer(
             val density = LocalDensity.current
             var topBarHeightPx by remember { mutableIntStateOf(0) }
             val topClearance = if (topBarHeightPx > 0) with(density) { topBarHeightPx.toDp() } else 56.dp
+            CompositionLocalProvider(LocalLiquidGlassBackdrop provides drawerBackdrop) {
             Box(Modifier.fillMaxSize()) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .then(
+                            if (liquidGlassActive) {
+                                Modifier
+                                    .liquidGlassBackdropSource(drawerBackdrop)
+                                    .modexAmbientGlassBackdrop()
+                            } else {
+                                Modifier
+                            },
+                        ),
+                ) {
                 Column(
                     Modifier.fillMaxSize()
                         .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Bottom))
@@ -309,12 +329,20 @@ internal fun SessionConfigDrawer(
                             SheetActionRow(
                                 icon = ChatIcon.ModelChoice,
                                 title = tr("Model", "Mô hình"),
-                                value = modelLabel.ifBlank { tr("Default", "Mặc định") },
-                                enabled = modelEnabled,
-                                showChevron = true,
+                                value = if (modelLoading) null else modelLabel.ifBlank { tr("Default", "Mặc định") },
+                                valueContent = if (modelLoading) ({
+                                    val pulse = rememberSkeletonPulse("drawerModelSkeleton")
+                                    SkeletonBox(
+                                        Modifier.width(84.dp).graphicsLayer { alpha = pulse.value },
+                                        height = 12.dp,
+                                        shape = CircleShape,
+                                    )
+                                }) else null,
+                                enabled = modelEnabled && !modelLoading,
+                                showChevron = !modelLoading,
                                 onClick = onOpenModel,
                             )
-                            if (effortLabel.isNotBlank()) {
+                            if (!modelLoading && effortLabel.isNotBlank()) {
                                 HorizontalDivider(thickness = 0.5.dp, color = hairline)
                                 SheetActionRow(
                                     icon = ChatIcon.Activity,
@@ -793,6 +821,7 @@ internal fun SessionConfigDrawer(
                         SessionInsightsCard(insights = sessionInsights)
                     }
                 }
+                }
                 ModexGlassTopBar(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
@@ -820,6 +849,7 @@ internal fun SessionConfigDrawer(
                         }
                     }
                 }
+            }
             }
         }
     }

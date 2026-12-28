@@ -507,15 +507,17 @@ export function useThreadSessionActions({
     ],
   );
 
-  const sendPrompt = useCallback(async (overrideText?: string) => {
+  const sendPrompt = useCallback(async (overrideText?: string, attachmentsOverride?: AttachmentItem[]) => {
     const raw = overrideText !== undefined ? overrideText : draftText;
     const trimmed = raw.trim();
-    if (!trimmed && attachments.length === 0) return;
-    await sendTurnPayload({
+    const isQueuedSend = attachmentsOverride !== undefined;
+    const effectiveAttachments = isQueuedSend ? attachmentsOverride : attachments;
+    if (!trimmed && effectiveAttachments.length === 0) return false;
+    return sendTurnPayload({
       text: trimmed,
       displayText: trimmed,
-      attachments,
-      clearComposer: true,
+      attachments: effectiveAttachments,
+      clearComposer: !isQueuedSend,
     });
   }, [attachments, draftText, sendTurnPayload]);
 

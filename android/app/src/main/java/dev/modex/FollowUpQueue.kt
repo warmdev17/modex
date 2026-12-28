@@ -12,6 +12,7 @@ internal data class QueuedFollowUp(
     val id: String,
     val text: String,
     val createdAtMs: Long,
+    val attachments: List<Attachment> = emptyList(),
 )
 
 internal data class ThreadFollowUpQueue(
@@ -34,15 +35,46 @@ internal data class FollowUpQueueStatus(
     val optionsBlocked: Boolean = false,
 )
 
+internal fun sanitizeFollowUpAttachments(items: List<Attachment>): List<Attachment> {
+    if (items.isEmpty()) return emptyList()
+    val seenPaths = HashSet<String>()
+    val clean = mutableListOf<Attachment>()
+    for (raw in items) {
+        if (clean.size >= MAX_ATTACHMENTS) break
+        val path = raw.path.trim()
+        if (path.isEmpty() || !seenPaths.add(path)) continue
+        val name = attachmentName(raw.name.ifBlank { path })
+        val kind = if (raw.kind == "image" || raw.kind == "file") raw.kind else attachmentKind(name)
+        clean += Attachment(
+            path = path,
+            name = name,
+            kind = kind,
+            size = raw.size.coerceAtLeast(0L),
+            lineStart = raw.lineStart?.takeIf { it > 0 },
+            lineEnd = raw.lineEnd?.takeIf { it > 0 },
+        )
+    }
+    return clean
+}
+
 internal fun enqueueFollowUp(
     queue: ThreadFollowUpQueue,
     rawText: String,
     nowMs: Long = System.currentTimeMillis(),
     id: String = UUID.randomUUID().toString(),
+    attachments: List<Attachment> = emptyList(),
 ): ThreadFollowUpQueue? {
     val text = rawText.trim()
-    if (text.isEmpty() || queue.items.size >= MAX_FOLLOW_UP_QUEUE) return null
-    return queue.copy(items = queue.items + QueuedFollowUp(id = id, text = text, createdAtMs = nowMs))
+    val cleanAttachments = sanitizeFollowUpAttachments(attachments)
+    if ((text.isEmpty() && cleanAttachments.isEmpty()) || queue.items.size >= MAX_FOLLOW_UP_QUEUE) return null
+    return queue.copy(
+        items = queue.items + QueuedFollowUp(
+            id = id,
+            text = text,
+            createdAtMs = nowMs,
+            attachments = cleanAttachments,
+        ),
+    )
 }
 
 internal fun dequeueFollowUp(queue: ThreadFollowUpQueue): Pair<QueuedFollowUp?, ThreadFollowUpQueue> {
@@ -112,8 +144,14 @@ private fun sanitizeFollowUpItems(items: List<QueuedFollowUp>): List<QueuedFollo
         if (clean.size >= MAX_FOLLOW_UP_QUEUE) break
         val id = item.id.trim()
         val text = sanitizeFollowUpText(item.text)
-        if (id.isEmpty() || text.isEmpty() || !seenIds.add(id)) continue
-        clean += QueuedFollowUp(id = id, text = text, createdAtMs = item.createdAtMs.coerceAtLeast(0L))
+        val attachments = sanitizeFollowUpAttachments(item.attachments)
+        if (id.isEmpty() || (text.isEmpty() && attachments.isEmpty()) || !seenIds.add(id)) continue
+        clean += QueuedFollowUp(
+            id = id,
+            text = text,
+            createdAtMs = item.createdAtMs.coerceAtLeast(0L),
+            attachments = attachments,
+        )
     }
     return clean
 }
@@ -137,6 +175,46 @@ private fun capFollowUpQueuesByRecency(
     }
 }
 
+private fun encodeFollowUpAttachments(attachments: List<Attachment>): JSONArray = JSONArray().apply {
+    attachments.forEach { file ->
+        put(
+            JSONObject()
+                .put("path", file.path)
+                .put("name", file.name)
+                .put("kind", file.kind)
+                .put("size", file.size.coerceAtLeast(0L))
+                .apply {
+                    file.lineStart?.takeIf { it > 0 }?.let { put("lineStart", it) }
+                    file.lineEnd?.takeIf { it > 0 }?.let { put("lineEnd", it) }
+                },
+        )
+    }
+}
+
+private fun decodeFollowUpAttachments(arr: JSONArray?): List<Attachment> {
+    if (arr == null || arr.length() == 0) return emptyList()
+    val parsed = mutableListOf<Attachment>()
+    for (i in 0 until arr.length()) {
+        val obj = arr.optJSONObject(i) ?: continue
+        val path = obj.opt("path") as? String ?: continue
+        if (path.isBlank()) continue
+        val rawName = (obj.opt("name") as? String).orEmpty()
+        val rawKind = (obj.opt("kind") as? String).orEmpty()
+        val size = (obj.opt("size") as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L
+        val lineStart = (obj.opt("lineStart") as? Number)?.toInt()?.takeIf { it > 0 }
+        val lineEnd = (obj.opt("lineEnd") as? Number)?.toInt()?.takeIf { it > 0 }
+        parsed += Attachment(
+            path = path,
+            name = rawName,
+            kind = rawKind,
+            size = size,
+            lineStart = lineStart,
+            lineEnd = lineEnd,
+        )
+    }
+    return sanitizeFollowUpAttachments(parsed)
+}
+
 internal fun encodeFollowUpQueuesJson(queues: Map<String, ThreadFollowUpQueue>): String {
     val bounded = capFollowUpQueuesByRecency(queues)
     if (bounded.isEmpty()) return "{}"
@@ -144,12 +222,14 @@ internal fun encodeFollowUpQueuesJson(queues: Map<String, ThreadFollowUpQueue>):
     for ((threadId, queue) in bounded) {
         val arr = JSONArray()
         for (item in queue.items) {
-            arr.put(
-                JSONObject()
-                    .put("id", item.id)
-                    .put("text", item.text)
-                    .put("createdAtMs", item.createdAtMs),
-            )
+            val itemObj = JSONObject()
+                .put("id", item.id)
+                .put("text", item.text)
+                .put("createdAtMs", item.createdAtMs)
+            if (item.attachments.isNotEmpty()) {
+                itemObj.put("attachments", encodeFollowUpAttachments(item.attachments))
+            }
+            arr.put(itemObj)
         }
         root.put(
             threadId,
@@ -183,12 +263,13 @@ internal fun decodeFollowUpQueuesJson(raw: String?): Map<String, ThreadFollowUpQ
             if (items.size >= MAX_FOLLOW_UP_QUEUE) break
             val itemObj = arr.optJSONObject(i) ?: continue
             val rawId = itemObj.opt("id") as? String ?: continue
-            val rawText = itemObj.opt("text") as? String ?: continue
+            val rawText = if (!itemObj.has("text") || itemObj.isNull("text")) "" else (itemObj.opt("text") as? String ?: continue)
             val id = rawId.trim()
             val text = sanitizeFollowUpText(rawText)
-            if (id.isEmpty() || text.isEmpty() || !seenIds.add(id)) continue
+            val attachments = decodeFollowUpAttachments(itemObj.optJSONArray("attachments"))
+            if (id.isEmpty() || (text.isEmpty() && attachments.isEmpty()) || !seenIds.add(id)) continue
             val createdAt = (itemObj.opt("createdAtMs") as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L
-            items += QueuedFollowUp(id = id, text = text, createdAtMs = createdAt)
+            items += QueuedFollowUp(id = id, text = text, createdAtMs = createdAt, attachments = attachments)
         }
         if (items.isNotEmpty()) {
             parsed[threadId] = ThreadFollowUpQueue(items = items, paused = paused)

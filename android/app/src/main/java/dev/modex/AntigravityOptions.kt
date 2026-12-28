@@ -209,7 +209,6 @@ internal fun AntigravityModeButton(
         palette.surface
     }
     val chipColor = modexGlassInnerControlColor(baseChipColor, palette, accent = accentTint)
-    val chipBorder = modexGlassBorder(palette, accent = accentTint?.copy(alpha = 0.45f))
     val iconColor = when {
         needsAttention -> palette.danger
         isPlan -> palette.planAccent
@@ -236,8 +235,7 @@ internal fun AntigravityModeButton(
                 .size(40.dp)
                 .clip(CircleShape)
                 .background(activeChipColor, CircleShape)
-                .modexGlassSheen(CircleShape, palette, strong = false)
-                .border(chipBorder, CircleShape),
+                .modexGlassSheen(CircleShape, palette, strong = false),
             contentAlignment = Alignment.Center,
         ) {
             if (changing) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 1.8.dp, color = palette.subtext)
@@ -504,6 +502,9 @@ internal fun AntigravityOptionsDialog(
             ModelPicker(models, "", displayedModel, enabled = enabled, allowCustom = false, keepVisualEnabled = loading && error.isBlank()) {
                 if (it != model.current) onSelect(model.id, it)
             }
+        } else if (loading && error.isBlank()) {
+            ModelPicker(emptyList(), "", "", enabled = false, allowCustom = false, loading = true) {}
+            ReasoningControl(null, "", loading = true) {}
         } else if (!loading && error.isBlank()) {
             Text(tr("This session uses Antigravity’s default model.", "Phiên này dùng mô hình mặc định của Antigravity."), color = palette.subtext)
         }

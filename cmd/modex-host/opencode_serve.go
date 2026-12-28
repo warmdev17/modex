@@ -228,6 +228,15 @@ func serveOpenCodeBridgeWithBinaryAndReady(ctx context.Context, p *opencode.Proc
 			res, err := handleExtensionsCommand(cwd, cmd, extensionsDeps{})
 			return res, true, err
 		}
+		if bridge.IsSnippetsMethod(cmd.Method) {
+			release, admitErr := dc.Admit(cmd.Method, cmd.Params)
+			if admitErr != nil {
+				return nil, true, admitErr
+			}
+			defer release()
+			res, err := handleSnippetsCommand(cmd, snippetsDeps{})
+			return res, true, err
+		}
 		if bridge.IsTermMethod(cmd.Method) {
 			release, admitErr := dc.Admit(cmd.Method, cmd.Params)
 			if admitErr != nil {

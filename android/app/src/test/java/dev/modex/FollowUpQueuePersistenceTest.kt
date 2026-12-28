@@ -170,4 +170,58 @@ class FollowUpQueuePersistenceTest {
         assertEquals(MAX_FOLLOW_UP_ITEM_CHARS - 1, decoded[1].text.length)
         assertFalse(Character.isHighSurrogate(decoded[1].text.last()))
     }
+
+    @Test
+    fun roundTripsAttachmentsAndHandlesLegacyOrMalformedPayloads() {
+        val img = Attachment("/remote/screen.png", "screen.png", "image", 2048L)
+        val snippet = Attachment("/remote/Main.kt", "Main.kt", "file", 512L, lineStart = 12, lineEnd = 24)
+        val original = mapOf(
+            "t-att" to ThreadFollowUpQueue(
+                items = listOf(
+                    QueuedFollowUp("q-img-only", "", 10L, attachments = listOf(img)),
+                    QueuedFollowUp("q-both", "look here", 20L, attachments = listOf(img, snippet)),
+                    QueuedFollowUp("q-text-only", "no files", 30L),
+                ),
+                paused = false,
+            ),
+        )
+        val encoded = encodeFollowUpQueuesJson(original)
+        val encodedItems = JSONObject(encoded).getJSONObject("t-att").getJSONArray("items")
+        assertTrue(encodedItems.getJSONObject(0).has("attachments"))
+        assertFalse(encodedItems.getJSONObject(2).has("attachments"))
+
+        val decoded = decodeFollowUpQueuesJson(encoded)
+        assertEquals(original, decoded)
+
+        val noisyJson = JSONObject().put(
+            "t-mix",
+            JSONObject().put(
+                "items",
+                JSONArray()
+                    .put(JSONObject().put("id", "legacy").put("text", "old entry").put("createdAtMs", 1L))
+                    .put(
+                        JSONObject()
+                            .put("id", "bad-att-only")
+                            .put("text", "   ")
+                            .put("attachments", JSONArray().put("nope").put(JSONObject().put("path", ""))),
+                    )
+                    .put(
+                        JSONObject()
+                            .put("id", "partial-att")
+                            .put("text", JSONObject.NULL)
+                            .put(
+                                "attachments",
+                                JSONArray()
+                                    .put("bad")
+                                    .put(JSONObject().put("path", "/ok.png").put("name", "ok.png").put("kind", "image").put("size", 99)),
+                            ),
+                    ),
+            ),
+        ).toString()
+        val mixed = decodeFollowUpQueuesJson(noisyJson)["t-mix"]!!.items
+        assertEquals(2, mixed.size)
+        assertEquals(emptyList<Attachment>(), mixed[0].attachments)
+        assertEquals("", mixed[1].text)
+        assertEquals(listOf(Attachment("/ok.png", "ok.png", "image", 99L)), mixed[1].attachments)
+    }
 }

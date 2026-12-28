@@ -562,6 +562,18 @@ describe('Glassy UI contract, 19-theme press & banner contrast, and ModelEffortP
           }
 
           expect(parseRgba(innerRest).a, `${spec.id} inner rest translucent`).toBeLessThan(0.65);
+          if (spec.id === 'catppuccin-latte' || spec.id === 'github-light') {
+            const innerComp = compositeOverHex(innerRest, palette.base);
+            const surfaceComp = compositeOverHex(getVar('--mx-glass-surface-bg'), palette.base);
+            expect(
+              contrastRatio(innerComp, palette.base),
+              `${spec.id} Light+Glassy inner control separation from base`,
+            ).toBeGreaterThanOrEqual(1.08);
+            expect(
+              contrastRatio(surfaceComp, palette.base),
+              `${spec.id} Light+Glassy surface pill separation from base`,
+            ).toBeGreaterThanOrEqual(1.08);
+          }
           expect(
             contrastRatio(
               compositeOverHex(innerRest, compositeOverHex(chromeBg, palette.base)),
@@ -747,6 +759,21 @@ describe('Glassy UI contract, 19-theme press & banner contrast, and ModelEffortP
     expect(controlsCss).toContain('.mx-att-tile-remove:active');
     expect(appCss).toContain('.mx-orch-card-toggle:active');
     expect(appCss).toContain('.mx-switch:active:not(:disabled)');
+
+    // Custom Modex checkbox replaces raw GTK/OS squares in both Basic and Glassy modes
+    expect(appCss).toContain('.mx-checkbox,');
+    expect(appCss).toContain(":where(.mx-shell, .mx-modal-backdrop, .mx-modal-card) input[type='checkbox']");
+    expect(appCss).toMatch(/\.mx-checkbox,[\s\S]*?appearance:\s*none;/);
+    expect(glassyCss).toContain(":root[data-ui-style='glassy'] .mx-checkbox,");
+
+    // Sculpted Liquid Glass pearl-droplet switch thumb & borderless solid danger stop button
+    expect(glassyCss).toContain(":root[data-ui-style='glassy'] .mx-switch-thumb");
+    expect(glassyCss).toMatch(/:root\[data-ui-style='glassy'\]\s*\.mx-switch-thumb\s*\{[^}]*radial-gradient/);
+    expect(controlsCss).toMatch(/\.mx-send-icon-btn\.stop-btn\s*\{[^}]*background:\s*var\(--mx-danger\);[^}]*border-color:\s*transparent;/);
+    expect(controlsCss).toMatch(/\.mx-voice-btn\.listening\s*\{[^}]*border-color:\s*transparent;/);
+    expect(controlsCss).toMatch(/\.mx-voice-stop-btn\s*\{[^}]*border:\s*0\.5px solid transparent;/);
+    expect(glassyCss).toMatch(/:root\[data-ui-style='glassy'\]\s*\.mx-send-icon-btn\.stop-btn\s*\{[^}]*background-color:\s*var\(--mx-danger\);[^}]*border-color:\s*transparent;/);
+    expect(glassyCss).toMatch(/:root\[data-ui-style='glassy'\]\s*\.mx-voice-stop-btn\s*\{[^}]*border-color:\s*transparent;/);
 
     // Glassy CSS strictly gated & honors reduced motion
     expect(glassyCss).toContain(":root[data-ui-style='glassy']");

@@ -4,7 +4,7 @@ import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.MediaPlayer
-import android.net.Uri
+import androidx.core.net.toUri
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -129,7 +129,7 @@ internal class ModexSoundPlayer(private val context: Context) {
                 } else {
                     null
                 } ?: createPlayer(attrs, volume) {
-                    val uri = Uri.parse("android.resource://${context.packageName}/$fallbackResId")
+                    val uri = "android.resource://${context.packageName}/$fallbackResId".toUri()
                     setDataSource(context, uri)
                 }
 

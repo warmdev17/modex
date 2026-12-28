@@ -74,8 +74,7 @@ internal fun rememberWorkspaceFollowUpQueueState(
         !composer.attachmentWorking &&
         agyAttachmentWarning.isEmpty()
     val queueEnabledNow = queueAllowedOnThread &&
-        activeQueue.items.size < MAX_FOLLOW_UP_QUEUE &&
-        (!attachmentsVisible || composer.attachments.isEmpty())
+        activeQueue.items.size < MAX_FOLLOW_UP_QUEUE
     val queueCanDispatchNow = selected.isNotBlank() &&
         activeQueue.items.isNotEmpty() &&
         connected &&
@@ -104,12 +103,13 @@ internal fun rememberWorkspaceFollowUpQueueState(
                 popped
             }
             if (head != null) {
-                val accepted = composer.onSend(
-                    head.text,
-                    if (!turnModelOverride) "" else runtime.sessionModel,
-                    if (!turnModelOverride) "" else runtime.sessionEffort.ifBlank { defaultEffort(runtime.sessionModel) },
-                    emptyList(),
-                )
+                val nextModel = if (!turnModelOverride) "" else runtime.sessionModel
+                val nextEffort = if (!turnModelOverride) "" else runtime.sessionEffort.ifBlank { defaultEffort(runtime.sessionModel) }
+                val accepted = if (viewModel != null) {
+                    viewModel.sendQueuedFollowUp(head, nextModel, nextEffort)
+                } else {
+                    composer.onSend(head.text, nextModel, nextEffort, emptyList())
+                }
                 if (!accepted) {
                     val restored = cur.copy(paused = true)
                     if (viewModel != null) {
@@ -156,16 +156,27 @@ internal fun rememberWorkspaceFollowUpQueueState(
         queueCanDispatchNow = queueCanDispatchNow,
         onEnqueue = { liveText ->
             if (selected.isBlank()) false
-            else if (viewModel != null) {
-                viewModel.enqueueFollowUpFor(selected, liveText)
-            } else {
-                val cur = localFollowUpQueues[selected] ?: ThreadFollowUpQueue()
-                val next = enqueueFollowUp(cur, liveText)
-                if (next == null) false
-                else {
-                    localFollowUpQueues = localFollowUpQueues + (selected to next)
-                    true
+            else {
+                val queuedFiles = if (attachmentsVisible) composer.attachments else emptyList()
+                val enqueued = if (viewModel != null) {
+                    viewModel.enqueueFollowUpFor(selected, liveText, queuedFiles)
+                } else {
+                    val cur = localFollowUpQueues[selected] ?: ThreadFollowUpQueue()
+                    val next = enqueueFollowUp(cur, liveText, attachments = queuedFiles)
+                    if (next == null) false
+                    else {
+                        localFollowUpQueues = localFollowUpQueues + (selected to next)
+                        true
+                    }
                 }
+                if (enqueued && queuedFiles.isNotEmpty()) {
+                    if (viewModel != null) {
+                        viewModel.attachments.sent(selected, queuedFiles.map { it.path }.toSet())
+                    } else {
+                        queuedFiles.forEach { composer.onRemoveAttachment(it.path) }
+                    }
+                }
+                enqueued
             }
         },
         onMove = { id, delta ->
@@ -211,11 +222,20 @@ internal fun rememberWorkspaceFollowUpQueueState(
                 if (item != null) {
                     if (viewModel != null) {
                         viewModel.removeFollowUpFor(selected, id)
+                        if (item.attachments.isNotEmpty()) {
+                            viewModel.attachments.restoreDrafts(selected, item.attachments)
+                        }
                     } else {
                         val next = removeFollowUp(cur, id)
                         localFollowUpQueues = if (next.items.isEmpty()) localFollowUpQueues - selected else localFollowUpQueues + (selected to next)
                     }
-                    val merged = if (prompt.isNotBlank() && prompt != item.text) "$prompt\n${item.text}" else item.text
+                    val merged = if (item.text.isBlank()) {
+                        prompt
+                    } else if (prompt.isNotBlank() && prompt != item.text) {
+                        "$prompt\n${item.text}"
+                    } else {
+                        item.text
+                    }
                     onApplyEdit(merged)
                 }
             }

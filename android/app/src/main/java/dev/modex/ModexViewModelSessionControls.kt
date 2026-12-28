@@ -102,6 +102,7 @@ internal fun ModexViewModel.updateCatalogueImpl(
         "session-models" -> {
             models = value
             modelCatalogStatus = status
+            if (loading != null) modelsLoading = loading
         }
         "orch-role-models" -> {
             orchestratorState.orchestratorRoleModels = value
@@ -123,6 +124,7 @@ internal fun ModexViewModel.invalidateCatalogueRequestsImpl() {
     catalogueCursors.clear()
     pendingCatalogueEntries.clear()
     catalogueBackgroundRefresh.clear()
+    modelsLoading = false
     newChatModelsLoading = false
     orchestratorState.orchestratorRoleModelsLoading = false
 }
@@ -147,6 +149,7 @@ internal fun ModexViewModel.catalogueImpl(key: String): List<ModelOption> = when
 
 internal fun ModexViewModel.clearCatalogueLoadingFlagImpl(key: String) {
     when (key) {
+        "session-models" -> modelsLoading = false
         "new-models" -> newChatModelsLoading = false
         "orch-role-models" -> orchestratorState.orchestratorRoleModelsLoading = false
     }
@@ -234,13 +237,20 @@ internal fun ModexViewModel.refreshAgentsCatalogueImpl() {
         ?: run { agentsLoading = false }
 }
 
-internal fun ModexViewModel.sendImpl(text: String, model: String, effort: String = "", references: List<PromptReference> = emptyList()): Boolean {
+internal fun ModexViewModel.sendImpl(
+    text: String,
+    model: String,
+    effort: String = "",
+    references: List<PromptReference> = emptyList(),
+    explicitAttachments: List<Attachment>? = null,
+    returnTrueOnSent: Boolean = false,
+): Boolean {
     val agent = sessionAgent
     val capabilities = sessionCapabilities
     val usesSessionOptions = capabilities.sessionOptions
     val selectedReferences = if (capabilities.references) referencesInText(text, references) else emptyList()
     if (selectedReferences.size > 8) return false
-    val files = attachments.drafts[selected].orEmpty()
+    val files = explicitAttachments ?: attachments.drafts[selected].orEmpty()
     val choice = resolveModelChoice(ModelChoice(model.ifBlank { sessionModel }, effort.ifBlank { if (model.isBlank() || model == sessionModel) sessionEffort else "" }), null, runtimeDefaultModelImpl(agent), models)
     val target = activeTurnId
     if (!connected || steerSending || (busy && (activeTurnId.isBlank() || stopping || !capabilities.steer)) || modeChanging || permissionsWorking || planResponding || attachments.working || historyLoading || switching() || selected.isEmpty() || ownedThread != selected || (text.isBlank() && files.isEmpty()) || !validModelId(model) || !validEffort(effort)) return false
@@ -262,9 +272,13 @@ internal fun ModexViewModel.sendImpl(text: String, model: String, effort: String
         attachments.clearError()
         promptDrafts.clearError()
         if (jumpedHistory != null) returnToLatestHistoryImpl()
-        steeringDrafts[id] = SteeringDraft(selected, promptDrafts[selected], target)
-        sentAttachmentPaths[id] = selected to files.map { it.path }.toSet()
-        return false // Clear the draft only after the host confirms receipt.
+        if (explicitAttachments == null) {
+            steeringDrafts[id] = SteeringDraft(selected, promptDrafts[selected], target)
+            sentAttachmentPaths[id] = selected to files.map { it.path }.toSet()
+            return false // Clear the draft only after the host confirms receipt.
+        }
+        steeringDrafts[id] = SteeringDraft(selected, null, target)
+        return returnTrueOnSent
     }
     val id = request("turn/start", params, selected) ?: return false
     if (backendCapabilities.runtimeRouting && selected in threads) {
@@ -275,10 +289,12 @@ internal fun ModexViewModel.sendImpl(text: String, model: String, effort: String
     promptDrafts.clearError()
     if (jumpedHistory != null) returnToLatestHistoryImpl()
     sessions.sent(ChatEntry(role = "You", text = text, attachments = files))
-    sentAttachmentPaths[id] = selected to files.map { it.path }.toSet()
+    if (explicitAttachments == null) {
+        sentAttachmentPaths[id] = selected to files.map { it.path }.toSet()
+    }
     if (usesSessionOptions) {
-        steeringDrafts[id] = SteeringDraft(selected, promptDrafts[selected])
-        return false
+        steeringDrafts[id] = SteeringDraft(selected, if (explicitAttachments == null) promptDrafts[selected] else null)
+        return returnTrueOnSent
     }
     return true
 }

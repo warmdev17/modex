@@ -54,6 +54,7 @@ export interface SessionItem {
   projectId: string;
   updatedAt: number;
   archived?: boolean;
+  active?: boolean;
 }
 
 export interface EffortOption {

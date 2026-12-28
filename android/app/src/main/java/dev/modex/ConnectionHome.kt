@@ -1,5 +1,7 @@
 package dev.modex
 
+import androidx.core.content.edit
+
 import android.Manifest
 import android.app.Activity
 import android.content.Context
@@ -10,13 +12,20 @@ import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -35,7 +44,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -79,6 +90,199 @@ internal fun shouldHideSavedHostUnderCloud(
         return normalizeCloudServerUrl(relayUrl) == normalizeCloudServerUrl(cloudSessionServerUrl)
     }
     return false
+}
+
+internal enum class HomeFloatingNoticeTone { WARNING, DANGER }
+
+internal data class HomeFloatingNotice(
+    val key: String,
+    val tone: HomeFloatingNoticeTone,
+    val title: String,
+    val message: String,
+    val retryable: Boolean = false,
+    val dismissible: Boolean = true,
+)
+
+internal fun resolveHomeFloatingNotice(
+    page: String,
+    networkStatus: DeviceNetworkStatus,
+    offlineDismissedForStatus: DeviceNetworkStatus?,
+    cloudError: String,
+    cloudHostError: String,
+    managerError: String,
+): HomeFloatingNotice? {
+    if (!networkStatus.hasValidatedInternet) {
+        if (offlineDismissedForStatus == networkStatus) return null
+        val (title, message) = when (networkStatus) {
+            DeviceNetworkStatus.CAPTIVE_PORTAL -> trNow("Network login required", "Mạng cần đăng nhập") to trNow(
+                "Mobile data may be out or Wi-Fi needs sign-in.",
+                "Gói 4G/5G có thể đã hết hoặc Wi-Fi cần đăng nhập.",
+            )
+            DeviceNetworkStatus.NO_NETWORK -> trNow("No network connection", "Không có kết nối mạng") to trNow(
+                "Turn on Wi-Fi or mobile data to sync and connect.",
+                "Bật Wi-Fi hoặc dữ liệu di động để đồng bộ và kết nối.",
+            )
+            DeviceNetworkStatus.NO_INTERNET, DeviceNetworkStatus.ONLINE -> trNow("No internet access", "Không có truy cập Internet") to trNow(
+                "Connected without internet. Check your data plan or Wi-Fi.",
+                "Đang kết nối mạng nhưng không có Internet. Kiểm tra 4G/5G hoặc Wi-Fi.",
+            )
+        }
+        return HomeFloatingNotice(
+            key = "offline:${networkStatus.name}",
+            tone = HomeFloatingNoticeTone.WARNING,
+            title = title,
+            message = message,
+            retryable = true,
+            dismissible = true,
+        )
+    }
+    return when {
+        page == "Hosts" && managerError.isNotBlank() -> HomeFloatingNotice(
+            key = "manager-error",
+            tone = HomeFloatingNoticeTone.DANGER,
+            title = "",
+            message = managerError,
+            retryable = false,
+            dismissible = false,
+        )
+        page == "Hosts" && cloudHostError.isNotBlank() -> HomeFloatingNotice(
+            key = "cloud-host-error",
+            tone = HomeFloatingNoticeTone.DANGER,
+            title = "",
+            message = cloudHostError,
+            retryable = false,
+            dismissible = true,
+        )
+        (page == "Hosts" || page == "Account") && cloudError.isNotBlank() -> HomeFloatingNotice(
+            key = "cloud-error",
+            tone = HomeFloatingNoticeTone.DANGER,
+            title = "",
+            message = cloudError,
+            retryable = true,
+            dismissible = true,
+        )
+        else -> null
+    }
+}
+
+@Composable
+internal fun HomeFloatingNoticePill(
+    notice: HomeFloatingNotice?,
+    modifier: Modifier = Modifier,
+    onRetry: (() -> Unit)? = null,
+    onDismiss: (() -> Unit)? = null,
+) {
+    val palette = LocalModexPalette.current
+    val dismissSwipeThresholdPx = with(LocalDensity.current) { 24.dp.toPx() }
+    var displayedNotice by remember { mutableStateOf(notice) }
+    if (notice != null) displayedNotice = notice
+
+    AnimatedVisibility(
+        visible = notice != null,
+        enter = fadeIn() + slideInVertically { it / 2 },
+        exit = fadeOut() + slideOutVertically { it / 2 },
+        modifier = modifier,
+    ) {
+        val item = displayedNotice ?: return@AnimatedVisibility
+        val accentColor = if (item.tone == HomeFloatingNoticeTone.WARNING) palette.warning else palette.danger
+        val shape = RoundedCornerShape(16.dp)
+        val containerColor = modexFloatingGlassOverlayColor(
+            if (palette.isDark) palette.surface else palette.mantle,
+            palette,
+        )
+        val canDismiss = item.dismissible && onDismiss != null
+        var dragAccumulated by remember(item.key) { mutableFloatStateOf(0f) }
+        var dismissedThisGesture by remember(item.key) { mutableStateOf(false) }
+
+        Surface(
+            color = containerColor,
+            shape = shape,
+            border = BorderStroke(0.75.dp, accentColor.copy(alpha = if (palette.isDark) 0.55f else 0.45f)),
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(
+                    if (canDismiss) {
+                        Modifier.pointerInput(item.key, dismissSwipeThresholdPx) {
+                            detectVerticalDragGestures(
+                                onDragEnd = {
+                                    dragAccumulated = 0f
+                                    dismissedThisGesture = false
+                                },
+                                onDragCancel = {
+                                    dragAccumulated = 0f
+                                    dismissedThisGesture = false
+                                },
+                                onVerticalDrag = { _, dragAmount ->
+                                    dragAccumulated += dragAmount
+                                    if (!dismissedThisGesture && dragAccumulated > dismissSwipeThresholdPx) {
+                                        dismissedThisGesture = true
+                                        onDismiss?.invoke()
+                                    }
+                                },
+                            )
+                        }
+                    } else {
+                        Modifier
+                    },
+                ),
+        ) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .modexGlassSheen(shape, palette, strong = true)
+                    .padding(start = 14.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                ChatGlyph(ChatIcon.Error, color = accentColor, glyphSize = 18.dp)
+                Column(
+                    Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    if (item.title.isNotBlank()) {
+                        Text(
+                            item.title,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = accentColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Text(
+                        item.message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (item.title.isBlank()) palette.text else palette.subtext,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (item.retryable && onRetry != null) {
+                    TextButton(
+                        onClick = onRetry,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Text(tr("Retry", "Thử lại"), color = palette.accent, maxLines = 1, softWrap = false)
+                    }
+                }
+                if (canDismiss) {
+                    IconButton(
+                        onClick = { onDismiss?.invoke() },
+                        modifier = Modifier.size(48.dp),
+                    ) {
+                        ChatGlyph(
+                            ChatIcon.Close,
+                            description = tr("Dismiss", "Ẩn"),
+                            color = palette.subtext,
+                            glyphSize = 16.dp,
+                        )
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -151,8 +355,10 @@ internal fun ConnectionHome(
         app.pushManager.sync()
     }
     fun requestNotificationPermission() {
-        notificationPreferences.edit().putBoolean("requested", true).apply()
-        notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        notificationPreferences.edit { putBoolean("requested", true) }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
     }
     fun openNotificationSettings() {
         context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
@@ -188,7 +394,7 @@ internal fun ConnectionHome(
             onOpenAgentsOrchestrator = { openHostAgentsOrchestrator(host.id, 0) },
         )
     }
-    var notificationJumpNonce by rememberSaveable { mutableStateOf(0) }
+    var notificationJumpNonce by rememberSaveable { mutableIntStateOf(0) }
     var create by rememberSaveable { mutableStateOf(false) }
     var delete by rememberSaveable { mutableStateOf("") }
     var issue by remember { mutableStateOf<Pair<HostProfile, String>?>(null) }
@@ -246,7 +452,7 @@ internal fun ConnectionHome(
                 if (shouldOfferNotificationPermission(Build.VERSION.SDK_INT,
                         notificationPreferences.getBoolean("seen", false), manual = true,
                         connected = vm.connected, granted = notificationAllowed)) {
-                    notificationPreferences.edit().putBoolean("seen", true).apply()
+                    notificationPreferences.edit { putBoolean("seen", true) }
                     showNotificationPrompt = true
                 }
                 manualConnectHost = ""
@@ -347,6 +553,28 @@ internal fun ConnectionHome(
         }
     }
     val profile = manager.profiles.firstOrNull { it.id == opened }
+    LaunchedEffect(manager.profiles) {
+        val validIds = manager.profiles.map { it.id }.toSet()
+        if (opened.isNotBlank() && opened !in validIds) {
+            editor = false
+            closeHost()
+            page = "Hosts"
+        }
+        if (delete.isNotBlank() && delete !in validIds) {
+            delete = ""
+        }
+        if (manualConnectHost.isNotBlank() && manualConnectHost !in validIds) {
+            manualConnectHost = ""
+        }
+        if (settingsOrchestratorHostId.isNotBlank() && settingsOrchestratorHostId !in validIds) {
+            settingsOrchestratorHostId = ""
+        }
+    }
+    LaunchedEffect(cloud.session, cloud.sessionStoreReadable) {
+        if (cloud.session == null && cloud.sessionStoreReadable) {
+            manager.purgeOrphanedCloudManagedHosts()
+        }
+    }
     Box(Modifier.fillMaxSize()) {
     if (create) {
         val draft: NewHostDraft = viewModel()
@@ -471,86 +699,39 @@ internal fun ConnectionHome(
         val uiStyle = LocalModexUiStyle.current
         val cardBase = modexGlassCardBase(palette, uiStyle)
         val iconTileBase = if (glassy) (if (palette.isDark) palette.mantle else palette.base) else palette.surface
-        Scaffold(
-            containerColor = if (glassy) Color.Transparent else palette.base,
-            contentColor = palette.text,
-            contentWindowInsets = WindowInsets(0, 0, 0, 0),
-            bottomBar = {
-                Surface(color = if (glassy) Color.Transparent else palette.mantle, contentColor = palette.text, tonalElevation = 0.dp, shadowElevation = 0.dp) {
-                    Column(
-                        Modifier
-                            .fillMaxWidth()
-                            .let {
-                                if (glassy) it.background(modexGlassEdgeBarBrush(palette, uiStyle, enhanced, fromTop = false))
-                                else it
-                            },
-                    ) {
-                        if (glassy && enhanced) {
-                            val centerAlpha = if (palette.isDark) 0.08f else 0.36f
-                            Box(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .height(0.75.dp)
-                                    .background(
-                                        Brush.horizontalGradient(
-                                            0f to Color.Transparent,
-                                            0.5f to Color.White.copy(alpha = centerAlpha),
-                                            1f to Color.Transparent,
-                                        ),
-                                    ),
-                            )
-                        } else {
-                            HorizontalDivider(thickness = 0.5.dp, color = softHairline(palette))
-                        }
-                        NavigationBar(
-                            containerColor = if (glassy) Color.Transparent else palette.mantle,
-                            tonalElevation = 0.dp,
-                            windowInsets = WindowInsets(0, 0, 0, 0),
-                            modifier = Modifier
-                                .navigationBarsPadding()
-                                .modexSymmetricCutoutHorizontalPadding(),
-                        ) {
-                            listOf(
-                                Triple("Hosts", tr("Hosts", "Máy chủ"), ChatIcon.Computer),
-                                Triple("Activity", tr("Activity", "Hoạt động"), ChatIcon.Activity),
-                                Triple("Account", tr("Account", "Tài khoản"), ChatIcon.Account),
-                                Triple("Settings", tr("Settings", "Cài đặt"), ChatIcon.Settings),
-                            ).forEach { (key, label, icon) ->
-                                NavigationBarItem(
-                                    selected = page == key,
-                                    onClick = { page = key },
-                                    icon = { BadgedBox(badge = { if (key == "Activity" && liveWaiting > 0) Badge { Text(liveWaiting.toString()) } }) { ChatGlyph(icon, label) } },
-                                    label = { Text(label) },
-                                    colors = NavigationBarItemDefaults.colors(
-                                        indicatorColor = if (glassy) {
-                                            palette.accent.copy(alpha = if (palette.isDark) 0.18f else 0.14f)
-                                        } else {
-                                            MaterialTheme.colorScheme.primaryContainer
-                                        },
-                                        selectedIconColor = palette.accent,
-                                        selectedTextColor = palette.accent,
-                                        unselectedIconColor = palette.subtext,
-                                        unselectedTextColor = palette.subtext,
-                                    ),
-                                )
-                            }
-                        }
-                    }
-                }
+        val pageTitle = when (page) {
+            "Hosts" -> tr("Hosts", "Máy chủ")
+            "Activity" -> tr("Activity", "Hoạt động")
+            "Account" -> tr("Account", "Tài khoản")
+            "Settings" -> tr("Settings", "Cài đặt")
+            else -> page
+        }
+        val networkStatus = app.networkStatus
+        val hasInternet = networkStatus.hasValidatedInternet
+        var offlineDismissedForStatus by remember { mutableStateOf<DeviceNetworkStatus?>(null) }
+        LaunchedEffect(networkStatus) {
+            if (networkStatus.hasValidatedInternet || offlineDismissedForStatus != networkStatus) {
+                offlineDismissedForStatus = null
             }
-        ) { padding ->
-            Column(
-                Modifier
-                    .fillMaxSize()
-                    .padding(bottom = padding.calculateBottomPadding()),
-            ) {
-                val pageTitle = when (page) {
-                    "Hosts" -> tr("Hosts", "Máy chủ")
-                    "Activity" -> tr("Activity", "Hoạt động")
-                    "Account" -> tr("Account", "Tài khoản")
-                    "Settings" -> tr("Settings", "Cài đặt")
-                    else -> page
-                }
+        }
+        val homePendingShare = ModexShareQueue.pendingSharePayload
+        LaunchedEffect(homePendingShare) {
+            if (homePendingShare != null && (homePendingShare.isExpired() || (homePendingShare.text.isBlank() && homePendingShare.uris.isEmpty()))) {
+                ModexShareQueue.pendingSharePayload = null
+            }
+        }
+        val activeNotice = resolveHomeFloatingNotice(
+            page = page,
+            networkStatus = networkStatus,
+            offlineDismissedForStatus = offlineDismissedForStatus,
+            cloudError = cloud.error,
+            cloudHostError = cloudHostError,
+            managerError = manager.error,
+        )
+        ModexLiquidGlassScaffold(
+            defaultTopClearance = 88.dp,
+            defaultBottomClearance = 80.dp,
+            topBar = {
                 ModexGlassTopBar(applyStatusBarPadding = true, applyHorizontalCutoutPadding = true, showDivider = !glassy) {
                     Row(
                         Modifier
@@ -567,20 +748,128 @@ internal fun ConnectionHome(
                             fontWeight = FontWeight.SemiBold,
                             color = palette.text,
                         )
-                        if (page == "Hosts") FilledTonalButton(onClick = { create = true },
-                            colors = ButtonDefaults.filledTonalButtonColors(containerColor = palette.accent, contentColor = palette.onAccent)) {
+                        if (page == "Hosts") FilledTonalButton(
+                            onClick = { create = true },
+                            colors = ButtonDefaults.filledTonalButtonColors(containerColor = palette.accent, contentColor = palette.onAccent),
+                        ) {
                             ChatGlyph(ChatIcon.Attach); Spacer(Modifier.width(6.dp)); Text(tr("Add host", "Thêm máy chủ"))
                         }
                     }
                 }
+            },
+            bottomBar = {
+                ModexGlassBottomBar(
+                    applyNavigationBarPadding = true,
+                    applyHorizontalCutoutPadding = true,
+                    showDivider = !glassy,
+                    subtle = true,
+                ) {
+                    NavigationBar(
+                        containerColor = Color.Transparent,
+                        tonalElevation = 0.dp,
+                        windowInsets = WindowInsets(0, 0, 0, 0),
+                    ) {
+                        listOf(
+                            Triple("Hosts", tr("Hosts", "Máy chủ"), ChatIcon.Computer),
+                            Triple("Activity", tr("Activity", "Hoạt động"), ChatIcon.Activity),
+                            Triple("Account", tr("Account", "Tài khoản"), ChatIcon.Account),
+                            Triple("Settings", tr("Settings", "Cài đặt"), ChatIcon.Settings),
+                        ).forEach { (key, label, icon) ->
+                            NavigationBarItem(
+                                selected = page == key,
+                                onClick = { page = key },
+                                icon = { BadgedBox(badge = { if (key == "Activity" && liveWaiting > 0) Badge { Text(liveWaiting.toString()) } }) { ChatGlyph(icon, label) } },
+                                label = { Text(label) },
+                                colors = NavigationBarItemDefaults.colors(
+                                    indicatorColor = if (glassy) {
+                                        palette.accent.copy(alpha = if (palette.isDark) 0.22f else 0.16f)
+                                    } else {
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    },
+                                    selectedIconColor = palette.accent,
+                                    selectedTextColor = palette.accent,
+                                    unselectedIconColor = palette.subtext,
+                                    unselectedTextColor = palette.subtext,
+                                ),
+                            )
+                        }
+                    }
+                }
+            },
+            floatingOverlay = { scaffoldPadding ->
+                val imeBottom = WindowInsets.ime.asPaddingValues().calculateBottomPadding()
+                val bottomOffset = maxOf(scaffoldPadding.calculateBottomPadding(), imeBottom) + 10.dp
                 Column(
                     Modifier
-                        .weight(1f)
+                        .align(Alignment.BottomCenter)
                         .fillMaxWidth()
                         .modexSymmetricCutoutHorizontalPadding(16.dp)
-                        .padding(top = 8.dp),
+                        .padding(bottom = bottomOffset),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                if (manager.error.isNotBlank()) Text(manager.error, color = palette.danger, modifier = Modifier.padding(bottom = 12.dp))
+                    if (!create && homePendingShare != null && !homePendingShare.isExpired()) {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(16.dp),
+                            color = modexFloatingGlassOverlayColor(palette.mantle, palette),
+                            border = BorderStroke(0.5.dp, softHairline(palette)),
+                        ) {
+                            Row(
+                                Modifier.fillMaxWidth().padding(start = 14.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    tr(
+                                        "Shared item ready — open a host to choose a chat",
+                                        "Có nội dung chia sẻ — mở máy chủ để chọn cuộc trò chuyện",
+                                    ),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.text,
+                                    modifier = Modifier.weight(1f),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                TextButton(
+                                    onClick = { ModexShareQueue.pendingSharePayload = null },
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                ) {
+                                    Text(tr("Discard", "Bỏ"), color = palette.danger)
+                                }
+                            }
+                        }
+                    }
+                    HomeFloatingNoticePill(
+                        notice = activeNotice,
+                        onRetry = {
+                            if (!hasInternet) {
+                                val fresh = app.refreshNetworkStatusNow()
+                                if (fresh.hasValidatedInternet) {
+                                    offlineDismissedForStatus = null
+                                    if (cloud.session != null) cloud.refresh()
+                                    else if (validCloudServerUrl(cloud.defaultServerUrl)) cloud.loadProviders(cloud.defaultServerUrl)
+                                }
+                            } else if (cloud.error.isNotBlank()) {
+                                cloud.refresh()
+                            }
+                        },
+                        onDismiss = {
+                            if (!hasInternet) {
+                                offlineDismissedForStatus = networkStatus
+                            } else if (cloudHostError.isNotBlank()) {
+                                cloudHostError = ""
+                            } else {
+                                cloud.clearError()
+                            }
+                        },
+                    )
+                }
+            },
+        ) { scaffoldPadding ->
+            val tabContentPadding = PaddingValues(
+                top = scaffoldPadding.calculateTopPadding() + 10.dp,
+                bottom = scaffoldPadding.calculateBottomPadding() + 10.dp,
+            )
             when (page) {
                 "Account" -> AccountScreen(
                     session = cloud.session,
@@ -588,13 +877,22 @@ internal fun ConnectionHome(
                     defaultServerUrl = cloud.defaultServerUrl,
                     loading = cloud.loading,
                     syncing = cloud.syncing,
-                    error = cloud.error,
+                    error = "",
                     onLoadProviders = cloud::loadProviders,
                     onSignIn = cloud::signIn,
                     onRegister = cloud::register,
                     onPrepareOAuth = cloud::prepareOAuth,
-                    onRefresh = cloud::refresh,
+                    onRefresh = {
+                        if (!hasInternet) offlineDismissedForStatus = null
+                        cloud.refresh()
+                    },
                     onSignOut = cloud::signOut,
+                    sshKeys = cloud.sshKeys,
+                    revokingKeys = cloud.revokingKeys,
+                    onRevokeKey = cloud::revokeSshKey,
+                    onRevokeOtherKeys = cloud::revokeOtherSshKeys,
+                    networkStatus = networkStatus,
+                    contentPadding = tabContentPadding,
                 )
                 "Activity" -> ActivityList(
                     activities = activities,
@@ -602,6 +900,7 @@ internal fun ConnectionHome(
                     connectedHosts = connectedHosts,
                     cloudHosts = manager.profiles.filter { manager.controller(it.id).savedConnection?.isCloudHost() == true }.map { it.id }.toSet(),
                     loading = manager.profiles.any { manager.controller(it.id).let { c -> c.connecting || c.reconnecting } },
+                    contentPadding = tabContentPadding,
                 ) { hostId, threadId ->
                     opened = hostId; targetThread = threadId; editor = false
                     val vm = manager.controller(hostId)
@@ -619,15 +918,18 @@ internal fun ConnectionHome(
                             }
                         }
                     }
-                    SettingsContent(
-                        notificationAllowed = notificationAllowed,
-                        notificationEnabled = notificationEnabled,
-                        notificationRequested = notificationPreferences.getBoolean("requested", false),
-                        connectedHosts = connectedHostItems,
-                        onRequestNotificationPermission = ::requestNotificationPermission,
-                        onOpenNotificationSettings = ::openNotificationSettings,
-                        onReplayOnboarding = onReplayOnboarding,
-                    )
+                    Box(Modifier.fillMaxSize().modexSymmetricCutoutHorizontalPadding(16.dp)) {
+                        SettingsContent(
+                            notificationAllowed = notificationAllowed,
+                            notificationEnabled = notificationEnabled,
+                            notificationRequested = notificationPreferences.getBoolean("requested", false),
+                            connectedHosts = connectedHostItems,
+                            onRequestNotificationPermission = ::requestNotificationPermission,
+                            onOpenNotificationSettings = ::openNotificationSettings,
+                            onReplayOnboarding = onReplayOnboarding,
+                            contentPadding = tabContentPadding,
+                        )
+                    }
                 }
                 else -> {
                     val cloudSession = cloud.session
@@ -651,15 +953,15 @@ internal fun ConnectionHome(
                             error = cloud.error,
                         )
                     }
-                    if (cloudHostError.isNotBlank()) {
-                        Text(cloudHostError, color = palette.danger, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(bottom = 10.dp))
-                    }
                     if (cloudSession == null && visible.isEmpty()) Column(
                         Modifier
-                            .fillMaxWidth()
-                            .weight(1f)
+                            .fillMaxSize()
                             .verticalScroll(rememberScrollState())
-                            .padding(vertical = 16.dp),
+                            .modexSymmetricCutoutHorizontalPadding(16.dp)
+                            .padding(
+                                top = tabContentPadding.calculateTopPadding() + 16.dp,
+                                bottom = tabContentPadding.calculateBottomPadding() + 16.dp,
+                            ),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center,
                     ) {
@@ -679,7 +981,16 @@ internal fun ConnectionHome(
                             Spacer(Modifier.width(8.dp))
                             Text(tr("Pair via QR code", "Ghép nối bằng mã QR"), maxLines = 1, softWrap = false)
                         }
-                    } else LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 20.dp)) {
+                    } else LazyColumn(
+                        Modifier
+                            .fillMaxSize()
+                            .modexSymmetricCutoutHorizontalPadding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        contentPadding = PaddingValues(
+                            top = tabContentPadding.calculateTopPadding(),
+                            bottom = tabContentPadding.calculateBottomPadding() + 10.dp,
+                        ),
+                    ) {
                         if (cloudSession != null) {
                             item(key = "cloud-header") {
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -690,7 +1001,10 @@ internal fun ConnectionHome(
                                         modifier = Modifier.weight(1f),
                                     )
                                     IconButton(
-                                        onClick = cloud::refresh,
+                                        onClick = {
+                                            if (!hasInternet) offlineDismissedForStatus = null
+                                            cloud.refresh()
+                                        },
                                         enabled = !cloud.syncing,
                                         modifier = Modifier.size(48.dp),
                                     ) {
@@ -702,55 +1016,13 @@ internal fun ConnectionHome(
                                     }
                                 }
                             }
-                            if (cloudSectionState == CloudHostsSectionState.HOSTS && cloud.error.isNotBlank()) {
-                                item(key = "cloud-sync-warning") {
-                                    Text(
-                                        cloud.error,
-                                        color = palette.danger,
-                                        style = MaterialTheme.typography.bodySmall,
-                                    )
-                                }
-                            }
                             when (cloudSectionState) {
                                 CloudHostsSectionState.LOADING_SKELETON -> {
                                     item(key = "cloud-skeleton") {
                                         CloudHostSkeletonCard(palette)
                                     }
                                 }
-                                CloudHostsSectionState.LOAD_ERROR -> {
-                                    item(key = "cloud-error") {
-                                        ModexGlassCard(
-                                            shape = RoundedCornerShape(16.dp),
-                                            baseColor = cardBase,
-                                            modifier = Modifier.fillMaxWidth(),
-                                        ) {
-                                            Column(
-                                                Modifier.fillMaxWidth().padding(16.dp),
-                                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                                            ) {
-                                                Text(
-                                                    tr("Couldn't sync Modex Cloud", "Không thể đồng bộ Modex Cloud"),
-                                                    style = MaterialTheme.typography.titleSmall,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                )
-                                                Text(
-                                                    cloud.error,
-                                                    color = palette.subtext,
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                )
-                                                Row(Modifier.fillMaxWidth()) {
-                                                    Spacer(Modifier.weight(1f))
-                                                    Button(
-                                                        modifier = Modifier.heightIn(min = 48.dp),
-                                                        onClick = cloud::refresh,
-                                                    ) {
-                                                        Text(tr("Retry", "Thử lại"))
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
+                                CloudHostsSectionState.LOAD_ERROR -> Unit
                                 CloudHostsSectionState.EMPTY -> {
                                     item(key = "cloud-empty") {
                                         ModexGlassCard(
@@ -808,6 +1080,7 @@ internal fun ConnectionHome(
                                                 when {
                                                     busyConnecting -> CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
                                                     vm?.connected == true -> Text(tr("Connected", "Đã kết nối"), color = palette.accent, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                                    !hasInternet -> Text(tr("No internet", "Không có mạng"), color = palette.warning, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                                                     cloud.syncing && cloud.hostsFromCache -> Text(tr("Checking…", "Đang kiểm tra…"), color = palette.subtext, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                                                     cloud.hostsFromCache -> Text(tr("Unverified", "Chưa xác minh"), color = palette.subtext, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                                                     ch.online -> Text(tr("Online", "Trực tuyến"), color = palette.accent, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
@@ -844,7 +1117,18 @@ internal fun ConnectionHome(
                                             Button(
                                                 onClick = {
                                                     cloudHostError = ""
-                                                    if (linkedProfile != null && hostActive) {
+                                                    if (!hasInternet && vm?.connected != true) {
+                                                        val hasCached = linkedProfile != null && vm != null && vm.historyCache.pages().any { it.second.entries.isNotEmpty() }
+                                                        if (hasCached) {
+                                                            editor = false; targetThread = ""; opened = linkedProfile.id
+                                                        } else {
+                                                            issue = (linkedProfile ?: HostProfile(ch.hostId, ch.name)) to formatCloudError(
+                                                                null,
+                                                                networkStatus,
+                                                                trNow("No internet access.", "Không có truy cập Internet."),
+                                                            )
+                                                        }
+                                                    } else if (linkedProfile != null && hostActive) {
                                                         editor = false; targetThread = ""; opened = linkedProfile.id
                                                         if (!vm.connected) {
                                                             val fresh = cloud.session?.let { sess ->
@@ -1017,9 +1301,7 @@ internal fun ConnectionHome(
                     }
                 }
             }
-            }
         }
-    }
     }
     InAppNotificationOverlay(
         banner = app.notifier.activeInAppBanner,
@@ -1034,9 +1316,28 @@ internal fun ConnectionHome(
     )
     }
     issue?.let { (host, message) ->
+        val knownProfile = manager.profiles.any { it.id == host.id }
+        val isCloudHost = knownProfile && manager.controller(host.id).savedConnection?.isCloudHost() == true
+        val internetNow = app.networkStatus.hasValidatedInternet
         ConnectionIssueDialog(
-            message, onClose = { issue = null }, hostName = host.name,
-            onEdit = { issue = null; opened = host.id; editor = true },
+            message = message,
+            onClose = { issue = null },
+            hostName = host.name,
+            onEdit = if (isCloudHost || !internetNow || !knownProfile) null else ({
+                issue = null; opened = host.id; editor = true
+            }),
+            onRetry = if (isCloudHost || !internetNow) ({
+                val target = host
+                issue = null
+                val latestNet = app.refreshNetworkStatusNow()
+                if (!latestNet.hasValidatedInternet) {
+                    issue = target to formatCloudError(null, latestNet, trNow("No internet access.", "Không có truy cập Internet."))
+                } else if (knownProfile) {
+                    manager.controller(target.id).savedConnection?.let { connectHost(target.id, it) }
+                } else if (cloud.session != null) {
+                    cloud.refresh()
+                }
+            }) else null,
         )
     }
     val orchHostProfile = manager.profiles.firstOrNull { it.id == settingsOrchestratorHostId }

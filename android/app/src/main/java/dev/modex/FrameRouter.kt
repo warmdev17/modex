@@ -155,7 +155,25 @@ internal data class ParsedThreadListPage(
     val nextCursor: String,
     val warning: String,
     val updatedAtMs: Map<String, Long> = emptyMap(),
+    val activeIds: Set<String> = emptySet(),
+    val idleIds: Set<String> = emptySet(),
 )
+
+internal fun parseThreadListActiveStatus(thread: JSONObject): Boolean? {
+    val rawType = thread.optJSONObject("status")?.optCleanString("type")
+        ?.takeIf { it.isNotBlank() }
+        ?: thread.optCleanString("status")
+    when (rawType.lowercase(java.util.Locale.ROOT)) {
+        "active", "running", "inprogress", "in_progress" -> return true
+        "idle", "completed", "failed", "interrupted", "notloaded", "not_loaded", "systemerror", "system_error" -> return false
+    }
+    if (thread.has("active") && thread.opt("active") is Boolean) return thread.optBoolean("active")
+    if (thread.has("running") && thread.opt("running") is Boolean) return thread.optBoolean("running")
+    val activeTurnObj = thread.optJSONObject("active_turn")
+    if (activeTurnObj != null) return true
+    if (thread.optCleanString("active_turn").isNotBlank()) return true
+    return null
+}
 
 internal fun parseThreadUpdatedAtMs(thread: JSONObject): Long {
     for (key in listOf("updated_at_ms", "updated_at", "updatedAt")) {
@@ -203,6 +221,15 @@ internal fun parseThreadListPage(
             if (ts > 0L) put(threadId, ts)
         }
     }
+    val activeIds = LinkedHashSet<String>()
+    val idleIds = LinkedHashSet<String>()
+    validThreads.forEach { (threadId, thread) ->
+        when (parseThreadListActiveStatus(thread)) {
+            true -> activeIds += threadId
+            false -> idleIds += threadId
+            null -> Unit
+        }
+    }
     val ids = validThreads.map { it.first }
     val cursor = result.optCleanString("next_cursor", trim = false)
     return ParsedThreadListPage(
@@ -214,6 +241,8 @@ internal fun parseThreadListPage(
         nextCursor = cursor,
         warning = threadDiscoveryWarning(result),
         updatedAtMs = updatedAtMs,
+        activeIds = activeIds,
+        idleIds = idleIds,
     )
 }
 

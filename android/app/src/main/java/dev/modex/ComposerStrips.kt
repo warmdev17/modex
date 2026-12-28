@@ -342,14 +342,46 @@ internal fun ComposerFollowUpQueueStrip(
                             style = MaterialTheme.typography.labelSmall,
                             color = palette.subtext,
                         )
+                        val attachmentCount = item.attachments.size
+                        val rowText = when {
+                            item.text.isNotBlank() -> item.text.replace('\n', ' ')
+                            attachmentCount == 1 -> item.attachments.first().name
+                            else -> tr("$attachmentCount attachments", "$attachmentCount tệp đính kèm")
+                        }
                         Text(
-                            item.text.replace('\n', ' '),
+                            rowText,
                             style = MaterialTheme.typography.bodySmall,
                             color = palette.text,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
+                        if (attachmentCount > 0) {
+                            val allImages = item.attachments.all { it.kind == "image" }
+                            val attachDesc = tr("$attachmentCount attachments", "$attachmentCount tệp đính kèm")
+                            Row(
+                                Modifier
+                                    .clip(CircleShape)
+                                    .background(palette.surface.copy(alpha = if (uiStyle == ModexUiStyle.GLASSY) 0.52f else 0.75f), CircleShape)
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                                    .semantics { contentDescription = attachDesc },
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                ChatGlyph(
+                                    if (allImages) ChatIcon.Image else ChatIcon.File,
+                                    color = palette.subtext,
+                                    glyphSize = 11.dp,
+                                )
+                                Text(
+                                    attachmentCount.toString(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.subtext,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
                         if (showReorder) {
                             IconButton(
                                 onClick = { onMove?.invoke(item.id, -1) },

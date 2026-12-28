@@ -484,10 +484,10 @@ export function applyThemeVariables(
   const chromeAlpha = palette.isDark ? 0.46 : 0.56;
   const intensityScale = intensity === 'off' ? 0 : intensity === 'subtle' ? 0.36 : 1;
   const vividTargets: AuroraAlphaSet = isOled
-    ? { a: 0.44, b: 0.36, c: 0.28, d: 0.14, plan: 0.42 }
+    ? { a: 0.50, b: 0.42, c: 0.34, d: 0.16, plan: 0.48 }
     : palette.isDark
-      ? { a: 0.38, b: 0.30, c: 0.24, d: 0.12, plan: 0.36 }
-      : { a: 0.26, b: 0.20, c: 0.16, d: 0.10, plan: 0.24 };
+      ? { a: 0.46, b: 0.38, c: 0.30, d: 0.14, plan: 0.44 }
+      : { a: 0.32, b: 0.26, c: 0.20, d: 0.12, plan: 0.30 };
   const chromeFill: LayerFillSpec = {
     hex: palette.isDark ? palette.mantle : palette.base,
     alpha: chromeAlpha,
@@ -509,28 +509,28 @@ export function applyThemeVariables(
     alpha: palette.isDark ? 0.64 : 0.78,
   };
   const innerRestFill: LayerFillSpec = {
-    hex: palette.isDark ? lerpHex(palette.surface, '#FFFFFF', 0.08) : '#FFFFFF',
-    alpha: palette.isDark ? 0.20 : 0.54,
+    hex: palette.isDark ? lerpHex(palette.surface, '#FFFFFF', 0.08) : palette.surface,
+    alpha: palette.isDark ? 0.20 : 0.48,
   };
   const innerHoverFill: LayerFillSpec = {
-    hex: palette.isDark ? lerpHex(palette.surface, '#FFFFFF', 0.14) : '#FFFFFF',
-    alpha: palette.isDark ? 0.28 : 0.76,
+    hex: palette.isDark ? lerpHex(palette.surface, '#FFFFFF', 0.14) : palette.surface,
+    alpha: palette.isDark ? 0.28 : 0.58,
   };
   const innerActiveFill: LayerFillSpec = {
-    hex: palette.isDark ? lerpHex(palette.surface, '#FFFFFF', 0.08) : lerpHex(palette.base, '#000000', 0.08),
-    alpha: palette.isDark ? 0.44 : 0.68,
+    hex: palette.isDark ? lerpHex(palette.surface, '#FFFFFF', 0.08) : palette.surface,
+    alpha: palette.isDark ? 0.44 : 0.74,
   };
   const activePillFill: LayerFillSpec = {
     hex: palette.isDark ? lerpHex(palette.surface, palette.text, 0.04) : '#FFFFFF',
     alpha: palette.isDark ? 0.68 : 0.76,
   };
   const surfaceFill: LayerFillSpec = {
-    hex: palette.isDark ? palette.surface : palette.base,
-    alpha: palette.isDark ? 0.56 : 0.68,
+    hex: palette.isDark ? palette.surface : lerpHex(palette.base, palette.surface, 0.72),
+    alpha: palette.isDark ? 0.56 : 0.78,
   };
   const modalFill: LayerFillSpec = {
     hex: palette.base,
-    alpha: palette.isDark ? 0.95 : 0.96,
+    alpha: palette.isDark ? 0.72 : 0.78,
   };
   const notifFill: LayerFillSpec = {
     hex: palette.isDark ? palette.mantle : palette.base,
@@ -570,11 +570,11 @@ export function applyThemeVariables(
   const glassModalBg = rgba(modalFill.hex, modalFill.alpha);
   const glassModalChromeBg = rgba(palette.mantle, palette.isDark ? 0.38 : 0.42);
   const glassNotifBg = rgba(notifFill.hex, notifFill.alpha);
-  const glassBackdropScrim = palette.isDark ? 'rgba(0, 0, 0, 0.58)' : 'rgba(15, 23, 42, 0.34)';
+  const glassBackdropScrim = palette.isDark ? 'rgba(8, 10, 18, 0.42)' : 'rgba(15, 23, 42, 0.22)';
   const glassBorder = palette.isDark ? rgba(palette.text, 0.14) : rgba(palette.text, 0.11);
-  const glassBorderTop = palette.isDark ? 'rgba(255, 255, 255, 0.20)' : 'rgba(255, 255, 255, 0.92)';
+  const glassBorderTop = palette.isDark ? 'rgba(255, 255, 255, 0.28)' : 'rgba(255, 255, 255, 0.96)';
   const glassBorderAccent = rgba(palette.accent, palette.isDark ? 0.48 : 0.42);
-  const glassHighlight = palette.isDark ? 'rgba(255, 255, 255, 0.14)' : 'rgba(255, 255, 255, 0.78)';
+  const glassHighlight = palette.isDark ? 'rgba(255, 255, 255, 0.20)' : 'rgba(255, 255, 255, 0.88)';
   const glassHighlightSoft = palette.isDark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(255, 255, 255, 0.48)';
   const glassSheen = palette.isDark
     ? 'linear-gradient(180deg, rgba(255, 255, 255, 0.075) 0%, rgba(255, 255, 255, 0.015) 42%, rgba(255, 255, 255, 0) 100%)'
@@ -635,10 +635,10 @@ export function applyThemeVariables(
     '--mx-glass-shadow': glassShadow,
     '--mx-glass-shadow-sm': glassShadowSm,
     '--mx-glass-shadow-xs': glassShadowXs,
-    '--mx-glass-blur-chrome': 'blur(16px) saturate(1.28)',
-    '--mx-glass-blur-float': 'blur(20px) saturate(1.34)',
-    '--mx-glass-blur-modal': 'blur(22px) saturate(1.30)',
-    '--mx-glass-blur-scrim': 'blur(10px) saturate(1.14)',
+    '--mx-glass-blur-chrome': 'blur(24px) saturate(1.65)',
+    '--mx-glass-blur-float': 'blur(28px) saturate(1.75)',
+    '--mx-glass-blur-modal': 'blur(32px) saturate(1.80)',
+    '--mx-glass-blur-scrim': 'blur(14px) saturate(1.25)',
     '--mx-glass-notice-bg': glassNoticeBg,
     '--mx-glass-checker': glassChecker,
     '--mx-glass-error-bg': glassErrorBg,

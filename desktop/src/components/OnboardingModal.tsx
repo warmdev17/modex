@@ -13,18 +13,24 @@ import {
   X,
 } from 'lucide-react';
 import { onboardingStringsFor, type OnboardingStrings } from '../i18n/onboardingStrings';
+import { settingsStringsFor } from '../i18n/settingsStrings';
 import type { Dict } from '../i18n/strings';
 import type { AgentInfo, PromptSnippet } from '../lib/types';
 import { normalizeUserGoals, type PersistedPrefs } from '../state/prefs';
 import {
+  auroraBloomPigment,
+  normalizeBackdropIntensity,
   resolveMonoFontStack,
   resolveUIFontStack,
+  type BackdropIntensity,
   type MonoFontChoice,
   type UIFontChoice,
 } from '../theme/applyTheme';
 import {
   ACCENT_PRESETS,
   MODEX_THEMES,
+  deriveAccentHarmony,
+  normalizeCustomAccentHex,
   resolveActiveThemeId,
   resolveThemeAndSyntax,
   rgba,
@@ -151,8 +157,18 @@ export function OnboardingModal({
   const copyTimerRef = useRef<number | null>(null);
 
   const ot = onboardingStringsFor(prefs.lang);
+  const st = settingsStringsFor(prefs.lang);
   const uiStyle: 'glassy' | 'basic' = prefs.uiStyle === 'basic' ? 'basic' : 'glassy';
+  const backdropIntensity: BackdropIntensity = normalizeBackdropIntensity(prefs.backdropIntensity);
   const enhancedEffects = prefs.enhancedEffects !== false;
+  const activeCustomHex = normalizeCustomAccentHex(prefs.accentId);
+  const [customHexInput, setCustomHexInput] = useState<string>(activeCustomHex ?? '');
+  const [customHexInvalid, setCustomHexInvalid] = useState(false);
+
+  useEffect(() => {
+    setCustomHexInput(activeCustomHex ?? '');
+    setCustomHexInvalid(false);
+  }, [activeCustomHex]);
   const presets = useMemo(() => buildGoalPresets(ot), [ot]);
   const darkThemes = useMemo(() => MODEX_THEMES.filter((x) => x.palette.isDark), []);
   const lightThemes = useMemo(() => MODEX_THEMES.filter((x) => !x.palette.isDark), []);
@@ -347,14 +363,30 @@ export function OnboardingModal({
 
   const { palette, syntax } = previewTheme;
   const previewGlassy = uiStyle === 'glassy';
-  const previewBlur = previewGlassy && enhancedEffects ? 'blur(12px) saturate(135%)' : 'none';
-  const previewShellBg = previewGlassy
-    ? `linear-gradient(145deg, ${rgba(palette.accent, palette.isDark ? 0.14 : 0.1)} 0%, ${palette.base} 52%, ${rgba(palette.planAccent, palette.isDark ? 0.1 : 0.08)} 100%)`
-    : palette.base;
-  const previewChromeBg = previewGlassy ? rgba(palette.mantle, palette.isDark ? 0.68 : 0.78) : palette.mantle;
-  const previewBorder = previewGlassy ? rgba(palette.text, palette.isDark ? 0.14 : 0.16) : palette.hairline;
+  const previewBlur = previewGlassy && enhancedEffects ? 'blur(18px) saturate(155%)' : 'none';
+  const previewHarmony = deriveAccentHarmony(palette.accent, palette.isDark);
+  const previewScale = backdropIntensity === 'off' ? 0 : backdropIntensity === 'subtle' ? 0.4 : 1;
+  const previewShellImage =
+    previewGlassy && previewScale > 0
+      ? [
+          `radial-gradient(72% 48% at 90% 6%, ${rgba(auroraBloomPigment(palette.accent, palette.isDark), (palette.isDark ? 0.44 : 0.30) * previewScale)} 0%, transparent 72%)`,
+          `radial-gradient(78% 52% at 12% 96%, ${rgba(auroraBloomPigment(previewHarmony.cool, palette.isDark), (palette.isDark ? 0.36 : 0.24) * previewScale)} 0%, transparent 74%)`,
+          `radial-gradient(56% 36% at 94% 88%, ${rgba(auroraBloomPigment(previewHarmony.warm, palette.isDark), (palette.isDark ? 0.28 : 0.20) * previewScale)} 0%, transparent 72%)`,
+        ].join(', ')
+      : 'none';
+  const previewChromeBg = previewGlassy ? rgba(palette.mantle, palette.isDark ? 0.56 : 0.68) : palette.mantle;
+  const previewBorder = previewGlassy ? rgba(palette.text, palette.isDark ? 0.16 : 0.14) : palette.hairline;
   const previewUiFont = resolveUIFontStack(prefs.uiFont);
   const previewMonoFont = resolveMonoFontStack(prefs.monoFont);
+  const activePreset = ACCENT_PRESETS.find((p) => p.id === prefs.accentId.trim().toLowerCase());
+  const colorPickerValue = (
+    activeCustomHex ??
+    (activePreset && activePreset.id !== 'theme'
+      ? palette.isDark
+        ? activePreset.darkColor
+        : activePreset.lightColor
+      : palette.accent)
+  ).toLowerCase();
 
   const isAgentReady = (id: string) =>
     agents.some((a) => a.id.trim().toLowerCase() === id && a.ready);
@@ -538,6 +570,39 @@ export function OnboardingModal({
                 </div>
               </div>
 
+              {uiStyle === 'glassy' && (
+                <div
+                  className="mx-sheet-row mx-subcard"
+                  style={{
+                    padding: '10px 12px',
+                  }}
+                >
+                  <div className="mx-sheet-row-text">
+                    <span className="mx-sheet-row-title">{st.backdropIntensityLabel}</span>
+                    <span className="mx-sheet-row-desc">{st.backdropIntensityDesc}</span>
+                  </div>
+                  <div className="mx-seg" role="group" aria-label={st.backdropIntensityLabel}>
+                    {(
+                      [
+                        ['off', st.backdropIntensityOff],
+                        ['subtle', st.backdropIntensitySubtle],
+                        ['vivid', st.backdropIntensityVivid],
+                      ] as Array<[BackdropIntensity, string]>
+                    ).map(([val, label]) => (
+                      <button
+                        key={val}
+                        type="button"
+                        aria-pressed={backdropIntensity === val}
+                        className={`mx-seg-item ${backdropIntensity === val ? 'active' : ''}`}
+                        onClick={() => onUpdatePrefs((p) => ({ ...p, backdropIntensity: val }))}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               <div
                 className="mx-sheet-row mx-subcard"
                 style={{
@@ -625,6 +690,74 @@ export function OnboardingModal({
                       </button>
                     );
                   })}
+                  <div
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 6,
+                      padding: '2px 4px 2px 8px',
+                      borderRadius: 'var(--mx-r-pill)',
+                      border: `1px solid ${activeCustomHex ? 'var(--mx-accent)' : 'var(--mx-glass-border, var(--mx-hairline))'}`,
+                      background: activeCustomHex
+                        ? 'color-mix(in srgb, var(--mx-primary-container) 62%, transparent)'
+                        : 'var(--mx-glass-control-bg, var(--mx-surface))',
+                    }}
+                  >
+                    <input
+                      type="color"
+                      aria-label={st.customAccentAria}
+                      title={st.customAccentLabel}
+                      value={colorPickerValue}
+                      onChange={(e) => {
+                        const normalized = normalizeCustomAccentHex(e.target.value);
+                        if (!normalized) return;
+                        setCustomHexInput(normalized);
+                        setCustomHexInvalid(false);
+                        onUpdatePrefs((p) => ({ ...p, accentId: normalized }));
+                      }}
+                      style={{
+                        width: 18,
+                        height: 18,
+                        padding: 0,
+                        border: '1px solid var(--mx-hairline)',
+                        borderRadius: '50%',
+                        background: 'transparent',
+                        cursor: 'pointer',
+                        flexShrink: 0,
+                      }}
+                    />
+                    <input
+                      type="text"
+                      className="mx-input mono"
+                      value={customHexInput}
+                      placeholder="#89B4FA"
+                      aria-label={st.customAccentLabel}
+                      aria-invalid={customHexInvalid || undefined}
+                      style={{
+                        width: 82,
+                        height: 24,
+                        padding: '0 6px',
+                        fontSize: 11.5,
+                        borderColor: customHexInvalid ? 'var(--mx-danger)' : 'transparent',
+                        background: 'transparent',
+                      }}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        setCustomHexInput(raw);
+                        if (!raw.trim()) {
+                          setCustomHexInvalid(false);
+                          return;
+                        }
+                        const normalized = normalizeCustomAccentHex(raw);
+                        if (normalized) {
+                          setCustomHexInvalid(false);
+                          onUpdatePrefs((p) => ({ ...p, accentId: normalized }));
+                        } else {
+                          setCustomHexInvalid(true);
+                        }
+                      }}
+                    />
+                  </div>
                 </div>
               </div>
 
@@ -678,11 +811,13 @@ export function OnboardingModal({
               <div
                 data-testid="onboarding-live-preview"
                 data-preview-style={uiStyle}
+                data-preview-backdrop={previewGlassy ? backdropIntensity : 'off'}
                 data-preview-effects={enhancedEffects ? 'on' : 'off'}
                 style={{
                   borderRadius: 'var(--mx-r-card)',
                   border: `1px solid ${previewBorder}`,
-                  background: previewShellBg,
+                  backgroundColor: palette.base,
+                  backgroundImage: previewShellImage,
                   color: palette.text,
                   fontFamily: previewUiFont,
                   overflow: 'hidden',

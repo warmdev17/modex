@@ -1428,6 +1428,7 @@ export function App() {
                 queuedFollowUps={store.activeFollowUpQueue?.items ?? []}
                 followUpQueuePaused={Boolean(store.activeFollowUpQueue?.paused)}
                 onEnqueueFollowUp={store.enqueueFollowUp}
+                onToggleFollowUpQueuePaused={store.toggleFollowUpPaused}
                 onRemoveQueuedFollowUp={store.removeQueuedFollowUp}
                 onMoveQueuedFollowUp={store.moveQueuedFollowUp}
                 onEditQueuedFollowUp={store.editQueuedFollowUp}

@@ -77,7 +77,6 @@ internal fun QrScanTopBarButton(
             contentColor = palette.accent,
         ),
         elevation = null,
-        border = modexGlassBorder(palette),
         contentPadding = PaddingValues(horizontal = 10.dp),
         modifier = modifier.heightIn(min = 48.dp),
     ) {

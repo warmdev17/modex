@@ -1,5 +1,6 @@
 package dev.modex
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -15,6 +16,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -79,6 +81,17 @@ internal fun findDiffHunkIndices(rows: List<DiffRow>): List<Int> = buildList {
     }
 }
 
+internal fun computeHunkIndexByRow(rows: List<DiffRow>): Map<Int, Int> {
+    val map = HashMap<Int, Int>()
+    var nextHunk = 0
+    for (i in rows.indices) {
+        if (rows[i].kind == DiffRowKind.HUNK) {
+            map[i] = nextHunk++
+        }
+    }
+    return map
+}
+
 internal fun stepDiffHunkCursor(currentIdx: Int, hunkCount: Int, delta: Int): Int {
     if (hunkCount <= 0) return 0
     return (currentIdx.coerceIn(0, hunkCount - 1) + delta).coerceIn(0, hunkCount - 1)
@@ -121,6 +134,41 @@ internal fun buildDraftDiffReviewPrompt(
         appendLine("${fence}diff")
         appendLine(bounded)
         append(fence)
+    }
+}
+
+private fun formatInlineMarkdownCode(value: String): String {
+    val maxRun = Regex("`+").findAll(value).maxOfOrNull { it.value.length } ?: 0
+    val delim = "`".repeat(maxRun + 1)
+    val needsPad = value.startsWith('`') || value.endsWith('`') || (value.startsWith(' ') && value.endsWith(' '))
+    return if (needsPad) "$delim $value $delim" else "$delim$value$delim"
+}
+
+internal fun buildDiffLineCommentDraft(
+    path: String,
+    lineNumber: Int?,
+    kind: DiffRowKind,
+    lineText: String,
+): String {
+    val safePath = path.replace("\r", " ").replace("\n", " ").trim().ifBlank { "file" }
+    val location = if (lineNumber != null && lineNumber > 0) "$safePath:$lineNumber" else safePath
+    val trimmedLine = lineText.removeSuffix("\r")
+    val longestFence = Regex("`{3,}").findAll(trimmedLine).maxOfOrNull { it.value.length } ?: 0
+    val fence = "`".repeat(maxOf(3, longestFence + 1))
+    val kindLabel = when (kind) {
+        DiffRowKind.ADD -> "added"
+        DiffRowKind.DEL -> "removed"
+        DiffRowKind.CONTEXT -> "context"
+        DiffRowKind.HUNK -> "hunk"
+    }
+    return buildString {
+        appendLine("Review ${formatInlineMarkdownCode(location)} ($kindLabel line):")
+        appendLine()
+        appendLine(fence)
+        appendLine(trimmedLine)
+        appendLine(fence)
+        appendLine()
+        append("Comment: ")
     }
 }
 
@@ -424,6 +472,61 @@ private fun GitHunkJumpBar(
     }
 }
 
+@Composable
+private fun GitHunkActionPill(
+    label: String,
+    tint: Color,
+    enabled: Boolean,
+    contentDesc: String,
+    onClick: () -> Unit,
+    palette: ModexPalette,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectModexPressedAsState(enabled)
+    val baseFill = tint.copy(
+        alpha = when {
+            !enabled -> if (palette.isDark) 0.08f else 0.06f
+            palette.isDark -> 0.18f
+            else -> 0.12f
+        },
+    )
+    val fill = if (pressed && enabled) pressedContainerColor(baseFill, palette) else baseFill
+    val textColor = if (enabled) tint else palette.subtext.copy(alpha = 0.45f)
+    Box(
+        Modifier
+            .heightIn(min = 48.dp)
+            .clip(CircleShape)
+            .clickable(
+                enabled = enabled,
+                interactionSource = interaction,
+                indication = null,
+                role = Role.Button,
+                onClick = onClick,
+            )
+            .padding(horizontal = 2.dp)
+            .semantics { contentDescription = contentDesc },
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            color = fill,
+            shape = CircleShape,
+            border = null,
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp,
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = textColor,
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            )
+        }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun GitLazyDiffView(
@@ -434,6 +537,11 @@ internal fun GitLazyDiffView(
     diffStaged: Boolean,
     onQuoteToComposer: ((String) -> Unit)?,
     modifier: Modifier = Modifier,
+    onDraftReview: ((String) -> Unit)? = null,
+    onDismissAfterComment: (() -> Unit)? = null,
+    hunkActionsEnabled: Boolean = true,
+    onStageHunk: ((hunkIndex: Int) -> Unit)? = null,
+    onDiscardHunk: ((hunkIndex: Int) -> Unit)? = null,
 ) {
     val palette = LocalModexPalette.current
     val syntax = LocalSyntaxPalette.current
@@ -442,8 +550,63 @@ internal fun GitLazyDiffView(
     val diffHScroll = rememberScrollState()
     val scope = rememberCoroutineScope()
     val resolvedLang = remember(filePath) { detectSyntaxLanguage(filePath) }
+    val hunkIndexByRow = remember(rows) { computeHunkIndexByRow(rows) }
     val lineNumWidth = remember(rows) {
         maxOf(3, (rows.maxOfOrNull { it.lineNumber ?: 0 } ?: 0).toString().length)
+    }
+    var pendingDiscardHunk by remember(rows, filePath, diffStaged) { mutableStateOf<Int?>(null) }
+
+    pendingDiscardHunk?.let { targetHunkIdx ->
+        ModexAlertDialog(
+            onDismissRequest = { pendingDiscardHunk = null },
+            title = {
+                Text(
+                    tr(
+                        "Discard hunk #${targetHunkIdx + 1}?",
+                        "Hủy đoạn diff #${targetHunkIdx + 1}?",
+                    ),
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        filePath.ifBlank { tr("File", "Tệp") },
+                        style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+                        fontWeight = FontWeight.Medium,
+                        color = palette.text,
+                    )
+                    Text(
+                        tr(
+                            "Only this hunk will be reverted in the working tree. This cannot be undone.",
+                            "Chỉ đoạn diff này bị hoàn tác trong thư mục làm việc và không thể khôi phục.",
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.danger,
+                    )
+                }
+            },
+            confirmButton = {
+                FilledTonalButton(
+                    onClick = {
+                        pendingDiscardHunk = null
+                        onDiscardHunk?.invoke(targetHunkIdx)
+                    },
+                    enabled = hunkActionsEnabled,
+                    border = null,
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = palette.danger.copy(alpha = if (palette.isDark) 0.22f else 0.14f),
+                        contentColor = palette.danger,
+                    ),
+                ) {
+                    Text(tr("Discard hunk", "Hủy đoạn"))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDiscardHunk = null }) {
+                    Text(tr("Cancel", "Hủy"), color = palette.subtext)
+                }
+            },
+        )
     }
     val wordDiffs = remember(rows) { computeWordDiffByRowIndex(rows) }
     val addWordHighlight = syntax.diffAdd.copy(alpha = if (palette.isDark) 0.22f else 0.20f)
@@ -487,6 +650,19 @@ internal fun GitLazyDiffView(
         fontFamily = FontFamily.Monospace,
         lineHeight = 18.sp,
     )
+    val lineNumStyle = rowTextStyle.copy(
+        fontSize = 11.sp,
+        color = palette.subtext.copy(alpha = 0.65f),
+    )
+    val gutterWidthPx = remember(lineNumWidth, lineNumStyle, textMeasurer) {
+        textMeasurer.measure(
+            text = "8".repeat(lineNumWidth),
+            style = lineNumStyle,
+            softWrap = false,
+            maxLines = 1,
+        ).size.width
+    }
+    val gutterWidthDp = with(density) { gutterWidthPx.toDp() }
     val maxLineWidthPx = remember(
         rows,
         filePath,
@@ -555,7 +731,12 @@ internal fun GitLazyDiffView(
         }
 
         BoxWithConstraints(Modifier.weight(1f, fill = false).fillMaxWidth()) {
-            val contentMinWidth = maxOf(maxWidth, with(density) { maxLineWidthPx.toDp() } + 24.dp)
+            val hunkButtonReserve = if (onStageHunk != null && hunkIndexByRow.isNotEmpty()) {
+                if (onDiscardHunk != null && !diffStaged) 172.dp else 96.dp
+            } else {
+                0.dp
+            }
+            val contentMinWidth = maxOf(maxWidth, with(density) { maxLineWidthPx.toDp() } + 36.dp + hunkButtonReserve)
             val listMaxHeight = if (constraints.hasBoundedHeight) maxHeight else 420.dp
             Box(
                 Modifier
@@ -575,6 +756,8 @@ internal fun GitLazyDiffView(
                         key = { idx, _ -> idx },
                     ) { i, row ->
                         val styled = styledRow(i)
+                        val gutterPrefixLen = (lineNumWidth + 1).coerceAtMost(styled.length)
+                        val codeStyled = styled.subSequence(gutterPrefixLen, styled.length)
                         val isQuoted = quoteRange?.let { i in it.first..it.second } == true
                         val baseBg = when (row.kind) {
                             DiffRowKind.ADD -> palette.diffAddBg
@@ -594,35 +777,115 @@ internal fun GitLazyDiffView(
                             row.kind == DiffRowKind.HUNK -> syntax.diffHunk.copy(alpha = 0.65f)
                             else -> Color.Transparent
                         }
+                        val lineNo = row.lineNumber
+                        val gutterText = lineNo?.toString()?.padStart(lineNumWidth, ' ') ?: " ".repeat(lineNumWidth)
+                        val canCommentLine = onDraftReview != null &&
+                            row.kind != DiffRowKind.HUNK &&
+                            lineNo != null &&
+                            lineNo > 0
+                        val gutterInteraction = remember(i) { MutableInteractionSource() }
+                        val gutterPressed by gutterInteraction.collectModexPressedAsState(canCommentLine)
+                        val gutterBg = if (gutterPressed && canCommentLine) {
+                            pressedContainerColor(bg, palette)
+                        } else {
+                            Color.Transparent
+                        }
+                        val gutterDesc = if (lineNo != null) {
+                            tr("Comment on line $lineNo", "Bình luận dòng $lineNo")
+                        } else {
+                            ""
+                        }
                         val rowDesc = if (isQuoted) {
                             tr("Diff line ${i + 1} selected for quote", "Đã chọn dòng diff ${i + 1} để trích dẫn")
                         } else {
                             tr("Tap to quote diff line ${i + 1}", "Chạm để trích dẫn dòng diff ${i + 1}")
                         }
-                        Text(
-                            text = styled,
-                            style = rowTextStyle,
-                            softWrap = false,
-                            maxLines = 1,
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .background(bg)
-                                .let { base ->
-                                    if (onQuoteToComposer != null) {
-                                        base
-                                            .clickable(role = Role.Button) {
-                                                quoteRange = toggleQuoteSelection(quoteRange, i)
-                                            }
-                                            .semantics { contentDescription = rowDesc }
-                                    } else base
-                                }
                                 .drawBehind {
                                     if (accentStripe != Color.Transparent) {
                                         drawRect(accentStripe, size = Size(stripeWidthPx, size.height))
                                     }
+                                },
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = gutterText,
+                                style = lineNumStyle,
+                                softWrap = false,
+                                maxLines = 1,
+                                modifier = Modifier
+                                    .background(gutterBg)
+                                    .let { base ->
+                                        if (canCommentLine) {
+                                            base
+                                                .clickable(
+                                                    interactionSource = gutterInteraction,
+                                                    indication = null,
+                                                    role = Role.Button,
+                                                ) {
+                                                    val commentPrompt = buildDiffLineCommentDraft(
+                                                        path = filePath,
+                                                        lineNumber = lineNo,
+                                                        kind = row.kind,
+                                                        lineText = row.text,
+                                                    )
+                                                    onDraftReview?.invoke(commentPrompt)
+                                                    onDismissAfterComment?.invoke()
+                                                }
+                                                .semantics { contentDescription = gutterDesc }
+                                        } else base
+                                    }
+                                    .padding(start = 11.dp, end = 6.dp, top = 1.dp, bottom = 1.dp)
+                                    .widthIn(min = gutterWidthDp),
+                            )
+                            val hunkIdx = if (row.kind == DiffRowKind.HUNK) hunkIndexByRow[i] else null
+                            if (hunkIdx != null && onStageHunk != null) {
+                                GitHunkActionPill(
+                                    label = if (diffStaged) tr("Unstage", "Bỏ stage") else tr("Stage", "Stage"),
+                                    tint = palette.accent,
+                                    enabled = hunkActionsEnabled,
+                                    contentDesc = if (diffStaged) {
+                                        tr("Unstage hunk ${hunkIdx + 1}", "Bỏ stage đoạn ${hunkIdx + 1}")
+                                    } else {
+                                        tr("Stage hunk ${hunkIdx + 1}", "Stage đoạn ${hunkIdx + 1}")
+                                    },
+                                    onClick = { onStageHunk(hunkIdx) },
+                                    palette = palette,
+                                )
+                                if (!diffStaged && onDiscardHunk != null) {
+                                    GitHunkActionPill(
+                                        label = tr("Discard", "Hủy"),
+                                        tint = palette.danger,
+                                        enabled = hunkActionsEnabled,
+                                        contentDesc = tr("Discard hunk ${hunkIdx + 1}", "Hủy đoạn ${hunkIdx + 1}"),
+                                        onClick = { pendingDiscardHunk = hunkIdx },
+                                        palette = palette,
+                                    )
                                 }
-                                .padding(start = 11.dp, end = 12.dp, top = 1.dp, bottom = 1.dp),
-                        )
+                                Spacer(Modifier.width(6.dp))
+                            }
+                            Text(
+                                text = codeStyled,
+                                style = rowTextStyle,
+                                softWrap = false,
+                                maxLines = 1,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .let { base ->
+                                        if (onQuoteToComposer != null) {
+                                            base
+                                                .clickable(role = Role.Button) {
+                                                    quoteRange = toggleQuoteSelection(quoteRange, i)
+                                                }
+                                                .semantics { contentDescription = rowDesc }
+                                        } else base
+                                    }
+                                    .padding(start = 2.dp, end = 12.dp, top = 1.dp, bottom = 1.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -706,6 +969,8 @@ internal fun GitFileDiffSheet(
     status: WorkspaceGitStatus?,
     onStageFiles: (List<String>, Boolean, Boolean) -> Unit,
     onDiscardFile: (String, Boolean) -> Unit,
+    onStageHunk: ((path: String, hunkIndex: Int, unstage: Boolean) -> Unit)? = null,
+    onDiscardHunk: ((path: String, hunkIndex: Int) -> Unit)? = null,
     onQuoteToComposer: ((String) -> Unit)? = null,
     onDraftReview: ((String) -> Unit)? = LocalGitDraftReviewHandler.current,
     onDismiss: () -> Unit,
@@ -887,10 +1152,12 @@ internal fun GitFileDiffSheet(
                     onClick = { confirmDiscard = true },
                     enabled = canWrite,
                     modifier = Modifier.heightIn(min = 48.dp),
-                    border = modexGlassBorder(
-                        palette,
-                        accent = if (canWrite) palette.danger.copy(alpha = 0.6f) else null,
-                    ),
+                    border = if (LocalModexUiStyle.current == ModexUiStyle.BASIC) {
+                        BorderStroke(
+                            0.5.dp,
+                            if (canWrite) palette.danger.copy(alpha = 0.6f) else softHairline(palette).copy(alpha = 0.45f),
+                        )
+                    } else null,
                 ) {
                     Text(
                         tr("Discard", "Hủy sửa"),
@@ -933,7 +1200,7 @@ internal fun GitFileDiffSheet(
                 SheetErrorBox(actionError)
             }
             when {
-                loading -> {
+                loading && diff == null -> {
                     val pulse = rememberSkeletonPulse("gitDiffSkeleton")
                     val loadingDesc = tr("Loading unified diff", "Đang tải diff")
                     val diffShape = RoundedCornerShape(10.dp)
@@ -996,17 +1263,31 @@ internal fun GitFileDiffSheet(
                     )
                 }
                 else -> {
-                    if (onQuoteToComposer != null) {
+                    val diffHint = when {
+                        onQuoteToComposer != null && onDraftReview != null -> tr(
+                            "Tap a line number to comment, or tap lines to quote.",
+                            "Chạm số dòng để bình luận, hoặc chạm dòng để trích dẫn.",
+                        )
+                        onQuoteToComposer != null -> tr(
+                            "Tap a diff line (or two lines for a range) to ask about it.",
+                            "Chạm vào dòng diff (hoặc hai dòng để chọn khoảng) để hỏi về đoạn đó.",
+                        )
+                        onDraftReview != null -> tr(
+                            "Tap a line number to comment on that line.",
+                            "Chạm số dòng để bình luận về dòng đó.",
+                        )
+                        else -> ""
+                    }
+                    if (diffHint.isNotEmpty()) {
                         Text(
-                            tr(
-                                "Tap a diff line (or two lines for a range) to ask about it.",
-                                "Chạm vào dòng diff (hoặc hai dòng để chọn khoảng) để hỏi về đoạn đó.",
-                            ),
+                            diffHint,
                             style = MaterialTheme.typography.labelSmall,
                             color = palette.subtext,
                             modifier = Modifier.padding(horizontal = 4.dp),
                         )
                     }
+                    val stageHunkCb = onStageHunk?.takeIf { !diff.binary && !diff.untracked && !diff.truncated }
+                    val discardHunkCb = onDiscardHunk?.takeIf { stageHunkCb != null && !diff.staged }
                     val diffShape = RoundedCornerShape(10.dp)
                     Surface(
                         color = modexGlassSurfaceColor(palette.mantle, palette),
@@ -1014,15 +1295,34 @@ internal fun GitFileDiffSheet(
                         border = modexGlassBorder(palette),
                         modifier = Modifier.weight(1f, fill = false).fillMaxWidth(),
                     ) {
-                        GitLazyDiffView(
-                            rows = rows,
-                            hunkIndices = hunkIndices,
-                            listState = diffListState,
-                            filePath = diff.path,
-                            diffStaged = resolvedStaged,
-                            onQuoteToComposer = onQuoteToComposer,
-                            modifier = Modifier.modexGlassSheen(diffShape, palette),
-                        )
+                        Box(Modifier.fillMaxWidth()) {
+                            GitLazyDiffView(
+                                rows = rows,
+                                hunkIndices = hunkIndices,
+                                listState = diffListState,
+                                filePath = diff.path,
+                                diffStaged = resolvedStaged,
+                                onQuoteToComposer = onQuoteToComposer,
+                                modifier = Modifier
+                                    .modexGlassSheen(diffShape, palette)
+                                    .graphicsLayer { alpha = if (loading) 0.55f else 1f },
+                                onDraftReview = if (diff.binary) null else onDraftReview,
+                                onDismissAfterComment = onDismiss,
+                                hunkActionsEnabled = canWrite && !loading,
+                                onStageHunk = stageHunkCb?.let { cb -> { hunkIdx -> cb(diff.path, hunkIdx, diff.staged) } },
+                                onDiscardHunk = discardHunkCb?.let { cb -> { hunkIdx -> cb(diff.path, hunkIdx) } },
+                            )
+                            if (loading || mutating) {
+                                LinearProgressIndicator(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .height(2.dp)
+                                        .align(Alignment.TopCenter),
+                                    color = palette.accent,
+                                    trackColor = Color.Transparent,
+                                )
+                            }
+                        }
                     }
                     if (diff.truncated) {
                         Text(
