@@ -287,4 +287,29 @@ describe('UploadQueue', () => {
     expect(fetchSpy).toHaveBeenCalledTimes(1);
     expect(item).toEqual({ path: '/tmp/a.png', name: 'a.png', kind: 'image', size: 12 });
   });
+
+  it('serves freshly uploaded image previews from local Blob cache without a second fetch', async () => {
+    const fetchSpy = vi.fn(async () => {
+      return new Response(JSON.stringify({ path: '/tmp/cached.png', name: 'cached.png', kind: 'image', size: 5 }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+    vi.stubGlobal('fetch', fetchSpy);
+    const origCreateObjectURL = URL.createObjectURL;
+    const createObjectURLSpy = vi.fn(() => 'blob:local-cached');
+    Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: createObjectURLSpy });
+    try {
+      const client = new ModexWSClient({ url: 'http://127.0.0.1:4321', ws_url: 'ws://127.0.0.1:4321/ws', token: 'tok' });
+      const file = makeFile('cached.png', 'bytes');
+      const uploaded = await client.uploadAttachment(file);
+      const previewUrl = await client.fetchAttachmentObjectUrl(uploaded.path);
+      expect(previewUrl).toBe('blob:local-cached');
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      expect(createObjectURLSpy).toHaveBeenCalledWith(file);
+      client.close();
+    } finally {
+      Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: origCreateObjectURL });
+    }
+  });
 });

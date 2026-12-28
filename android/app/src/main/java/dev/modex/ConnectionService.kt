@@ -404,6 +404,7 @@ class ModexApplication : Application(), ViewModelStoreOwner {
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
+            AttachmentImageMemoryCache.clear()
             RelayClient.clearCache()
             Thread({
                 runCatching {

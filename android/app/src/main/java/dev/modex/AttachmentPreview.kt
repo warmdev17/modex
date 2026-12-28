@@ -75,6 +75,26 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+internal object AttachmentImageMemoryCache {
+    private const val MAX_BYTES = 8 * 1024 * 1024
+    private val cache = object : android.util.LruCache<String, androidx.compose.ui.graphics.ImageBitmap>(MAX_BYTES) {
+        override fun sizeOf(key: String, value: androidx.compose.ui.graphics.ImageBitmap): Int =
+            (value.width.toLong() * value.height.toLong() * 4L).coerceIn(1L, MAX_BYTES.toLong()).toInt()
+    }
+
+    fun key(host: String, path: String, maxEdge: Int): String = "$host\n$path\n$maxEdge"
+    fun get(key: String): androidx.compose.ui.graphics.ImageBitmap? = cache.get(key)
+    fun put(key: String, bitmap: androidx.compose.ui.graphics.ImageBitmap) {
+        val bytes = bitmap.width.toLong() * bitmap.height.toLong() * 4L
+        if (bytes in 1L..MAX_BYTES.toLong()) {
+            cache.put(key, bitmap)
+        }
+    }
+    fun clear() {
+        cache.evictAll()
+    }
+}
+
 private suspend fun imagePreview(file: File, maxEdge: Int = 2048) = withContext(Dispatchers.IO) {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeFile(file.path, bounds)
@@ -295,9 +315,13 @@ internal fun AttachmentViewer(
     val scope = rememberCoroutineScope()
     val isApk = isApkAttachmentName(activeFile.name)
     var revision by remember { mutableIntStateOf(0) }
+    val activeMemKey = remember(host, activeFile.path) { AttachmentImageMemoryCache.key(host, activeFile.path, 2048) }
+    val cachedActiveImage = remember(activeMemKey, activeFile.kind) {
+        if (activeFile.kind == "image") AttachmentImageMemoryCache.get(activeMemKey) else null
+    }
     var localPath by rememberSaveable(host, activeFile.path, activeFile.name, activeFile.size) { mutableStateOf("") }
     var pendingApkInstallAfterGrant by remember(activeFile.path) { mutableStateOf(false) }
-    var image by remember(activeFile.path) { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
+    var image by remember(activeFile.path) { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(cachedActiveImage) }
     var rawText by remember(activeFile.path) { mutableStateOf<String?>(null) }
     var text by remember(activeFile.path) { mutableStateOf<AnnotatedString?>(null) }
     var copied by remember(activeFile.path) { mutableStateOf(false) }
@@ -307,7 +331,7 @@ internal fun AttachmentViewer(
     var loadError by remember(activeFile.path) { mutableStateOf("") }
     var previewError by remember(activeFile.path) { mutableStateOf("") }
     var actionError by rememberSaveable(host, activeFile.path, activeFile.name, activeFile.size) { mutableStateOf("") }
-    var loading by remember(activeFile.path) { mutableStateOf(true) }
+    var loading by remember(activeFile.path) { mutableStateOf(cachedActiveImage == null) }
     var saving by remember(activeFile.path) { mutableStateOf(false) }
     var toast by remember(activeFile.path) { mutableStateOf<AttachmentSaveToast?>(null) }
     var lastToast by remember(activeFile.path) { mutableStateOf<AttachmentSaveToast?>(null) }
@@ -431,15 +455,31 @@ internal fun AttachmentViewer(
         }
     }
     LaunchedEffect(activeFile.path, revision, palette, syntax) {
-        loading = true; loadError = ""; previewError = ""; image = null; rawText = null; text = null; copied = false
+        val warmBitmap = if (revision == 0 && activeFile.kind == "image") AttachmentImageMemoryCache.get(activeMemKey) else null
+        loadError = ""; previewError = ""; copied = false
+        if (warmBitmap != null) {
+            image = warmBitmap
+            loading = false
+            try {
+                localPath = load(activeFile).absolutePath
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Keep the already-visible cached bitmap mounted even if metadata/file lookup fails transiently.
+            }
+            return@LaunchedEffect
+        }
+        loading = true; image = null; rawText = null; text = null
         try {
             val downloaded = load(activeFile)
             localPath = downloaded.absolutePath
             if (activeFile.kind == "image") {
-                image = try { imagePreview(downloaded) }
+                val decoded = try { imagePreview(downloaded) }
                 catch (cancelled: CancellationException) { throw cancelled }
                 catch (_: Exception) { null }
-                if (image == null) previewError = trNow("A preview is not available, but the original file can still be saved or opened.", "Không có bản xem trước, nhưng bạn vẫn có thể lưu hoặc mở tệp gốc.")
+                if (decoded != null) AttachmentImageMemoryCache.put(activeMemKey, decoded)
+                image = decoded
+                if (decoded == null) previewError = trNow("A preview is not available, but the original file can still be saved or opened.", "Không có bản xem trước, nhưng bạn vẫn có thể lưu hoặc mở tệp gốc.")
             } else {
                 val loadedText = withContext(Dispatchers.IO) { attachmentTextPreview(downloaded) }
                 rawText = loadedText
@@ -712,9 +752,19 @@ internal fun AttachmentViewer(
                             modifier = Modifier.fillMaxSize(),
                         ) { pageIdx ->
                             val pageFile = pages[pageIdx]
-                            val pageImage by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, pageFile.path, revision) {
+                            val pageMemKey = remember(host, pageFile.path) { AttachmentImageMemoryCache.key(host, pageFile.path, 2048) }
+                            val initialPageImage = remember(pageMemKey, pageFile.kind) {
+                                if (pageFile.kind == "image") AttachmentImageMemoryCache.get(pageMemKey) else null
+                            }
+                            val pageImage by produceState<androidx.compose.ui.graphics.ImageBitmap?>(initialPageImage, pageFile.path, revision) {
                                 if (pageFile.kind == "image") {
-                                    value = runCatching { imagePreview(load(pageFile)) }.getOrNull()
+                                    if (revision == 0 && initialPageImage != null) {
+                                        value = initialPageImage
+                                    } else {
+                                        val decoded = runCatching { imagePreview(load(pageFile)) }.getOrNull()
+                                        if (decoded != null) AttachmentImageMemoryCache.put(pageMemKey, decoded)
+                                        value = decoded
+                                    }
                                 }
                             }
                             var scale by remember(pageFile.path) { mutableFloatStateOf(1f) }

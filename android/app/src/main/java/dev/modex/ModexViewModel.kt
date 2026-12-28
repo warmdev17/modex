@@ -333,6 +333,7 @@ class ModexViewModel(application: Application, internal val storageName: String 
             sendOrchestratorFollowUp = { runId, message, replan ->
                 orchestratorState.sendFollowUp(runId = runId, message = message, replan = replan)
             },
+            previewCacheDir = { java.io.File(getApplication<Application>().cacheDir, "attachment-preview") },
             sendOrchestratorAnnotationFollowUp = { params ->
                 orchestratorState.enqueuePreviewAnnotationFollowUp(params)
             },

@@ -97,6 +97,11 @@ export class ModexWSClient {
   private reconnectTimer: number | null = null;
   private authed = false;
   private lastHubStatus: HubStatusMsg = { connected: false, reconnecting: true };
+  private uploadedImageBlobs = new Map<string, Blob>();
+  private uploadedImageBlobBytes = 0;
+  private static readonly MAX_UPLOADED_IMAGE_CACHE_ITEMS = 16;
+  private static readonly MAX_UPLOADED_IMAGE_CACHE_BYTES = 24 * 1024 * 1024;
+  private static readonly MAX_UPLOADED_IMAGE_SINGLE_BYTES = 10 * 1024 * 1024;
 
   constructor(cfg: BridgeConfig) {
     this.cfg = cfg;
@@ -301,6 +306,8 @@ export class ModexWSClient {
 
   close(): void {
     this.closed = true;
+    this.uploadedImageBlobs.clear();
+    this.uploadedImageBlobBytes = 0;
     if (this.reconnectTimer !== null) {
       window.clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
@@ -340,6 +347,27 @@ export class ModexWSClient {
     });
   }
 
+  private rememberUploadedImageBlob(path: string, blob: Blob): void {
+    if (!path || blob.size <= 0 || blob.size > ModexWSClient.MAX_UPLOADED_IMAGE_SINGLE_BYTES) return;
+    const prev = this.uploadedImageBlobs.get(path);
+    if (prev) {
+      this.uploadedImageBlobBytes -= prev.size;
+      this.uploadedImageBlobs.delete(path);
+    }
+    this.uploadedImageBlobs.set(path, blob);
+    this.uploadedImageBlobBytes += blob.size;
+    while (
+      this.uploadedImageBlobs.size > ModexWSClient.MAX_UPLOADED_IMAGE_CACHE_ITEMS ||
+      this.uploadedImageBlobBytes > ModexWSClient.MAX_UPLOADED_IMAGE_CACHE_BYTES
+    ) {
+      const oldestKey = this.uploadedImageBlobs.keys().next().value as string | undefined;
+      if (!oldestKey) break;
+      const oldest = this.uploadedImageBlobs.get(oldestKey);
+      this.uploadedImageBlobs.delete(oldestKey);
+      if (oldest) this.uploadedImageBlobBytes -= oldest.size;
+    }
+  }
+
   async uploadAttachment(file: File, signal?: AbortSignal): Promise<AttachmentItem> {
     const fd = new FormData();
     fd.append('file', file, file.name || 'attachment');
@@ -356,6 +384,9 @@ export class ModexWSClient {
       throw new Error(text.trim() || `Upload failed (${resp.status})`);
     }
     const data = (await resp.json()) as { path: string; name: string; kind: 'image' | 'file'; size?: number };
+    if (data.kind === 'image') {
+      this.rememberUploadedImageBlob(data.path, file);
+    }
     return {
       path: data.path,
       name: data.name,
@@ -365,6 +396,12 @@ export class ModexWSClient {
   }
 
   async fetchAttachmentObjectUrl(path: string, signal?: AbortSignal): Promise<string> {
+    const cached = this.uploadedImageBlobs.get(path);
+    if (cached) {
+      this.uploadedImageBlobs.delete(path);
+      this.uploadedImageBlobs.set(path, cached);
+      return URL.createObjectURL(cached);
+    }
     const resp = await fetch(`${this.cfg.url}/api/attachment-preview?path=${encodeURIComponent(path)}`, {
       headers: {
         Authorization: `Bearer ${this.cfg.token}`,

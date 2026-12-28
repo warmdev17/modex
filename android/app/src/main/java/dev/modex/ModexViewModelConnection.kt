@@ -411,12 +411,17 @@ internal fun ModexViewModel.cacheVisibleHistoryImpl() {
 }
 
 internal suspend fun ModexViewModel.attachmentFileImpl(file: Attachment): File = withContext(Dispatchers.IO) {
+    val cache = File(getApplication<Application>().cacheDir, "attachment-preview")
+    val cachedHost = config ?: savedConnection
+    if (cachedHost != null) {
+        findUploadedAttachmentCache(cache, cachedHost.toString(), file)?.let { return@withContext it }
+    }
     if (connecting) withTimeout(20000) {
         snapshotFlow { connected || !connecting }.first { it }
     }
     check(connected) { "Reconnect to open this attachment." }
     val host = config ?: error("Reconnect to open this attachment.")
-    val cache = File(getApplication<Application>().cacheDir, "attachment-preview")
+    findUploadedAttachmentCache(cache, host.toString(), file)?.let { return@withContext it }
     transport?.downloadAttachment(file, cache, host.toString(), currentCoroutineContext().let { job -> { job.ensureActive() } }) ?: error("Reconnect to open this attachment.")
 }
 

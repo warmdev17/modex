@@ -378,7 +378,7 @@ internal fun ChatPane(
                 }
                 ?.takeIf { it >= 0 }
                 ?: 0
-            scroll.scrollToItem(resolveReversedDisplayIndex(displayItems.size, footerItemCount, targetIdx))
+            scroll.scrollToItemAtTop(resolveReversedDisplayIndex(displayItems.size, footerItemCount, targetIdx))
         } finally {
             autoScrolling = false
         }
@@ -914,7 +914,7 @@ internal fun ChatPane(
                             if (autoScrolling) return@launch
                             autoScrolling = true
                             try {
-                                scroll.scrollToItem(resolveReversedDisplayIndex(displayItems.size, footerItemCount, target.index))
+                                scroll.scrollToItemAtTop(resolveReversedDisplayIndex(displayItems.size, footerItemCount, target.index))
                             } finally {
                                 autoScrolling = false
                             }
