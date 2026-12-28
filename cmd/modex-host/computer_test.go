@@ -1,0 +1,149 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"image"
+	"image/color"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/warmdev/modex/internal/bridge"
+	"github.com/warmdev/modex/internal/computeruse"
+)
+
+type hostFakeBackend struct{ ready bool }
+
+func (b hostFakeBackend) Diagnose(_ context.Context) computeruse.Diagnostics {
+	return computeruse.Diagnostics{OS: "linux", Ready: b.ready}
+}
+func (hostFakeBackend) CleanupStale(_ string) {}
+func (hostFakeBackend) StartVirtual(_ context.Context, opts computeruse.VirtualStartOptions) (computeruse.VirtualHandle, error) {
+	return &hostFakeHandle{w: opts.Width, h: opts.Height, alive: true}, nil
+}
+
+type hostFakeHandle struct {
+	w, h  int
+	alive bool
+	clip  string
+}
+
+func (h *hostFakeHandle) Display() string       { return ":101" }
+func (h *hostFakeHandle) Width() int            { return h.w }
+func (h *hostFakeHandle) Height() int           { return h.h }
+func (h *hostFakeHandle) WindowManager() string { return "i3" }
+func (h *hostFakeHandle) LaunchApp(_ context.Context, req computeruse.LaunchAppRequest) (computeruse.AppInfo, error) {
+	return computeruse.AppInfo{ID: "app-1", Preset: req.Preset, Executable: "xterm", Label: "xterm"}, nil
+}
+func (h *hostFakeHandle) Click(_ context.Context, _, _ int, _ string, _ int) error { return nil }
+func (h *hostFakeHandle) Move(_ context.Context, _, _ int) error                   { return nil }
+func (h *hostFakeHandle) Drag(_ context.Context, _, _, _, _ int) error             { return nil }
+func (h *hostFakeHandle) Type(_ context.Context, _ string) error                   { return nil }
+func (h *hostFakeHandle) Key(_ context.Context, _ string) error                    { return nil }
+func (h *hostFakeHandle) Scroll(_ context.Context, _, _, _, _ int) error           { return nil }
+func (h *hostFakeHandle) ClipboardGet(_ context.Context) (string, error)           { return h.clip, nil }
+func (h *hostFakeHandle) ClipboardSet(_ context.Context, text string) error {
+	h.clip = text
+	return nil
+}
+func (h *hostFakeHandle) CaptureImage(_ context.Context) (image.Image, error) {
+	img := image.NewRGBA(image.Rect(0, 0, h.w, h.h))
+	c := color.RGBA{R: 30, G: 30, B: 46, A: 255}
+	for y := 0; y < h.h; y++ {
+		for x := 0; x < h.w; x++ {
+			img.SetRGBA(x, y, c)
+		}
+	}
+	return img, nil
+}
+func (h *hostFakeHandle) ListWindows(_ context.Context) ([]computeruse.WindowInfo, error) {
+	return nil, nil
+}
+func (h *hostFakeHandle) AccessibilitySummary(_ context.Context) (string, error) { return "", nil }
+func (h *hostFakeHandle) Alive() bool                                            { return h.alive }
+func (h *hostFakeHandle) Close() error                                           { h.alive = false; return nil }
+
+func TestComputerUseRPCsAndDrainPolicy(t *testing.T) {
+	// Bridge decode accepts all 12 computer/* methods.
+	methods := []string{
+		"computer/status", "computer/config/set", "computer/session/start",
+		"computer/session/stop", "computer/session/launch", "computer/frame",
+		"computer/stream/set", "computer/input", "computer/takeover/set",
+		"computer/panic_stop", "computer/clipboard/get", "computer/clipboard/set",
+	}
+	for i, m := range methods {
+		raw := mustJSON(map[string]any{"id": i + 1, "method": m, "params": map[string]any{}})
+		if _, err := bridge.DecodeCommand(raw); err != nil {
+			t.Fatalf("DecodeCommand(%s): %v", m, err)
+		}
+		if !bridge.IsComputerMethod(m) {
+			t.Fatalf("expected IsComputerMethod(%s)=true", m)
+		}
+	}
+
+	// Unified multi-agent host advertises computer_use capability.
+	caps := readyCapabilitiesWithFeatures("codex", false, false)
+	if !slices.Contains(caps, "computer_use") {
+		t.Fatalf("expected computer_use in codex capabilities: %v", caps)
+	}
+
+	// Drain blocks mutating starts/inputs while allowing stop/panic_stop/status/takeover.
+	dc := newDrainController(50*time.Millisecond, nil, nil)
+	defer dc.Close()
+	dc.SetDraining(true)
+	for _, blocked := range []string{"computer/config/set", "computer/session/start", "computer/session/launch", "computer/input", "computer/clipboard/set"} {
+		if _, err := dc.Admit(blocked, json.RawMessage(`{}`)); err == nil {
+			t.Fatalf("expected %s blocked while draining", blocked)
+		}
+	}
+	for _, allowed := range []string{"computer/status", "computer/frame", "computer/stream/set", "computer/session/stop", "computer/panic_stop", "computer/takeover/set", "computer/clipboard/get"} {
+		rel, err := dc.Admit(allowed, json.RawMessage(`{}`))
+		if err != nil {
+			t.Fatalf("expected %s allowed while draining: %v", allowed, err)
+		}
+		rel()
+	}
+
+	// End-to-end strict handler validation.
+	dir := t.TempDir()
+	mgr := computeruse.NewManager(computeruse.ManagerOptions{
+		StateDir: dir,
+		Backend:  hostFakeBackend{ready: true},
+		MCPCmd:   computerMCPCommand,
+	})
+	defer mgr.Close()
+	ctx := context.Background()
+
+	if _, err := handleComputerCommand(ctx, mgr, bridge.Command{Method: "computer/status", Params: json.RawMessage(`{"bogus":1}`)}); err == nil {
+		t.Fatal("expected strict JSON rejection for unknown param")
+	}
+	if _, err := handleComputerCommand(ctx, mgr, bridge.Command{Method: "computer/session/start"}); err == nil {
+		t.Fatal("expected disabled error before opt-in")
+	}
+	if _, err := handleComputerCommand(ctx, mgr, bridge.Command{Method: "computer/config/set", Params: json.RawMessage(`{"enabled":true}`)}); err != nil {
+		t.Fatalf("enable: %v", err)
+	}
+	if _, err := handleComputerCommand(ctx, mgr, bridge.Command{Method: "computer/session/start"}); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	if _, err := handleComputerCommand(ctx, mgr, bridge.Command{Method: "computer/session/launch", Params: json.RawMessage(`{"preset":"terminal"}`)}); err != nil {
+		t.Fatalf("launch: %v", err)
+	}
+	if _, err := handleComputerCommand(ctx, mgr, bridge.Command{Method: "computer/takeover/set", Params: json.RawMessage(`{"active":true,"reason":"login"}`)}); err != nil {
+		t.Fatalf("takeover: %v", err)
+	}
+	if _, err := handleComputerCommand(ctx, mgr, bridge.Command{Method: "computer/input", Params: json.RawMessage(`{"kind":"click","x":500,"y":500}`)}); err != nil {
+		t.Fatalf("input: %v", err)
+	}
+	if _, err := handleComputerCommand(ctx, mgr, bridge.Command{Method: "computer/clipboard/set", Params: json.RawMessage(`{"text":"abc"}`)}); err != nil {
+		t.Fatalf("clipboard set: %v", err)
+	}
+	clipRes, err := handleComputerCommand(ctx, mgr, bridge.Command{Method: "computer/clipboard/get"})
+	if err != nil || clipRes.(map[string]any)["text"] != "abc" {
+		t.Fatalf("clipboard get mismatch: %+v err=%v", clipRes, err)
+	}
+	if _, err := handleComputerCommand(ctx, mgr, bridge.Command{Method: "computer/panic_stop", Params: json.RawMessage(`{"terminate":true}`)}); err != nil {
+		t.Fatalf("panic_stop: %v", err)
+	}
+}

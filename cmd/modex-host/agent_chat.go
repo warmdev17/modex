@@ -19,6 +19,7 @@ import (
 	"github.com/warmdev/modex/internal/bridge"
 	"github.com/warmdev/modex/internal/checkpoint"
 	"github.com/warmdev/modex/internal/claude"
+	"github.com/warmdev/modex/internal/computeruse"
 	"github.com/warmdev/modex/internal/conversation"
 	"github.com/warmdev/modex/internal/execution"
 	"github.com/warmdev/modex/internal/gitpanel"
@@ -209,7 +210,24 @@ func serveAgentChatsWithHostOptions(ctx context.Context, in io.Reader, out io.Wr
 	}
 	safeOut := newSyncLineWriter(out)
 	var wh *workerHost
-	dc := newDrainController(defaultDrainSettleGrace, func() (int, []string) {
+	var dc *drainController
+	cuMgr := computeruse.NewManager(computeruse.ManagerOptions{
+		StateDir:  stateDir,
+		Workspace: cwd,
+		Emit: func(method string, payload any) {
+			if fn := getEmit(); fn != nil {
+				fn(method, mustJSON(payload))
+			}
+		},
+		MCPCmd: computerMCPCommand,
+		OnChange: func() {
+			if dc != nil {
+				dc.NotifyChange()
+			}
+		},
+	})
+	cuMgr.CleanupStale()
+	dc = newDrainController(defaultDrainSettleGrace, func() (int, []string) {
 		var reasons []string
 		total := 0
 		if n := coord.ActiveCount(); n > 0 {
@@ -237,11 +255,17 @@ func serveAgentChatsWithHostOptions(ctx context.Context, in io.Reader, out io.Wr
 			total += n
 			reasons = append(reasons, "native_cli_active")
 		}
+		if n := cuMgr.ActiveCount(); n > 0 {
+			total += n
+			reasons = append(reasons, "computer_use_active")
+		}
 		return total, reasons
 	}, func(snap drainSnapshot) {
 		emitDrainedNotification(safeOut, snap)
 	})
 	defer dc.Close()
+	_, _ = cuMgr.StartIPC()
+	defer cuMgr.Close()
 	if coord != nil {
 		coord.SetDrainGate(dc.IsDraining, func() (func(), error) {
 			return dc.Admit("turn/start", nil)
@@ -361,6 +385,14 @@ func serveAgentChatsWithHostOptions(ctx context.Context, in io.Reader, out io.Wr
 			defer release()
 			return wh.Handle(ctx, cmd, emit)
 		}
+		if bridge.IsComputerReadMethod(cmd.Method) {
+			release, admitErr := dc.Admit(cmd.Method, cmd.Params)
+			if admitErr != nil {
+				return nil, admitErr
+			}
+			defer release()
+			return handleComputerCommand(ctx, cuMgr, cmd)
+		}
 		wrappedEmit := enricher.WrapEmit(emit)
 		if ao != nil {
 			wrappedEmit = ao.WrapEmit(wrappedEmit)
@@ -400,6 +432,9 @@ func serveAgentChatsWithHostOptions(ctx context.Context, in io.Reader, out io.Wr
 		defer release()
 		if bridge.IsTermMethod(cmd.Method) {
 			return handleTermCommand(cwd, ptyBroker, cmd)
+		}
+		if bridge.IsComputerMethod(cmd.Method) {
+			return handleComputerCommand(ctx, cuMgr, cmd)
 		}
 		if bridge.IsWorktreeMethod(cmd.Method) {
 			return handleWorktreeCommand(ctx, wtDeps, cmd, wrappedEmit)

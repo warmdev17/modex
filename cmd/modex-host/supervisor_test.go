@@ -156,7 +156,7 @@ func TestSupervisorAttachCLIAdvertisesRunningBackend(t *testing.T) {
 	if gitpanel.Available() {
 		codexList = append(codexList, "worktrees")
 	}
-	codexList = append(codexList, "workers")
+	codexList = append(codexList, "workers", "computer_use")
 	codexCapsBytes, _ := json.Marshal(codexList)
 	codexCaps := string(codexCapsBytes)
 
