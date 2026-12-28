@@ -291,6 +291,15 @@ internal fun TurnSummaryRow(
             }
             ChatGlyph(ChatIcon.ChevronRight, color = palette.subtext, glyphSize = 15.dp)
         }
+        if (summary.emptyReply) {
+            Text(
+                tr("Agent finished without a text reply", "Tác nhân đã kết thúc mà không trả về nội dung chữ"),
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.subtext.copy(alpha = 0.8f),
+                fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
+                modifier = Modifier.padding(start = 2.dp, top = 2.dp),
+            )
+        }
     }
 }
 

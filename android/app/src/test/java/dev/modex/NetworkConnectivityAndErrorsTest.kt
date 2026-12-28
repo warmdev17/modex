@@ -83,6 +83,15 @@ class NetworkConnectivityAndErrorsTest {
         val timeoutMsg = timeoutFail.message.orEmpty()
         assertTrue(timeoutFail.retryable)
         assertTrue(timeoutMsg.contains("timed out", ignoreCase = true) || timeoutMsg.contains("quá thời gian"))
+
+        val relayOffline = connectionFailure(
+            stage = "relay",
+            error = RelayConnectException("offline", "503"),
+            networkStatus = DeviceNetworkStatus.ONLINE,
+        )
+        assertTrue(relayOffline.retryable)
+        val offlineHostMsg = relayOffline.message.orEmpty()
+        assertTrue(offlineHostMsg.contains("offline", ignoreCase = true) || offlineHostMsg.contains("ngoại tuyến"))
     }
 
     @Test

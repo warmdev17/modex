@@ -25,6 +25,8 @@ internal data class WorkspaceConnectionBindings(
     val connectAttemptSeq: Int = 0,
     val usingRelay: Boolean = false,
     val error: String = "",
+    val hostRestartNotice: String = "",
+    val onDismissHostRestartNotice: () -> Unit = {},
     val takeoverSession: String = "",
     val onConnection: () -> Unit = {},
     val onDisconnect: () -> Unit = {},

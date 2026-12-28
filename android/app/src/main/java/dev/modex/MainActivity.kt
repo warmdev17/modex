@@ -479,6 +479,8 @@ internal fun HostWorkspace(
                 connectAttemptSeq = vm.connectAttemptSeq,
                 usingRelay = vm.usingRelay,
                 error = vm.error,
+                hostRestartNotice = vm.hostRestartNotice,
+                onDismissHostRestartNotice = vm::dismissHostRestartNotice,
                 takeoverSession = vm.takeoverThread,
                 onConnection = { connectionSettings = true },
                 onDisconnect = vm::disconnect,

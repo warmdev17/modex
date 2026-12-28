@@ -828,6 +828,13 @@ internal fun ModexViewModel.connectInternalImpl(value: Connection, fromAutoRecon
                             if (recovering) {
                                 invalidateSessionRequestsImpl()
                                 clearJournalStateImpl(signal.journal)
+                                if (hadActiveTurnBeforeDrop) {
+                                    hostRestartNotice = trNow(
+                                        "Host restarted while a turn was running. Review the last message before retrying.",
+                                        "Máy chủ vừa khởi động lại khi phiên đang chạy dở. Hãy kiểm tra tin nhắn cuối trước khi gửi tiếp.",
+                                    )
+                                    hadActiveTurnBeforeDrop = false
+                                }
                                 if (reconnectPlan.uncertainWrite) error = "Session reconnected. Review the conversation before repeating any action whose result was unclear."
                                 schedulePersistImpl(urgent = true)
                                 orchestratorState.resetState(preserveActiveRun = capabilities.orchestratorRuns)
@@ -835,6 +842,7 @@ internal fun ModexViewModel.connectInternalImpl(value: Connection, fromAutoRecon
                                     orchestratorState.orchestratorRunError = "Session reconnected. Refresh the Orchestrator run before repeating an action whose result was unclear."
                                 }
                             } else {
+                                hadActiveTurnBeforeDrop = false
                                 journal = signal.journal
                                 orchestratorState.resetState(preserveActiveRun = false)
                                 if (reconnectPlan.clearDecisions) {
@@ -976,6 +984,11 @@ internal fun ModexViewModel.connectInternalImpl(value: Connection, fromAutoRecon
                 val wasConnectedOrRetrying = everConnected || fromAutoReconnect
                 val droppedThread = if ((connected || wasConnectedOrRetrying) && reconnectAllowed) selected.ifBlank { reconnectThread } else ""
                 val app = getApplication<ModexApplication>()
+                val hasInternet = app.networkStatus.hasValidatedInternet
+                val wasTurnRunning = busy || (droppedThread.isNotBlank() && droppedThread in runningThreads)
+                if (wasTurnRunning && reconnectAllowed && !manualDisconnect) {
+                    hadActiveTurnBeforeDrop = true
+                }
                 val willRetry = pendingError.isNotBlank() && shouldAutoReconnect(
                     appInForeground = app.appInForeground,
                     reconnectAllowed = reconnectAllowed,
@@ -983,7 +996,10 @@ internal fun ModexViewModel.connectInternalImpl(value: Connection, fromAutoRecon
                     wasConnectedOrRetrying = wasConnectedOrRetrying,
                     retryable = retryableFailure,
                     attempt = autoReconnectAttempts,
+                    hasValidatedInternet = hasInternet,
                 )
+                val pausedForOffline = !willRetry && pendingError.isNotBlank() &&
+                    reconnectAllowed && !manualDisconnect && !hasInternet
                 val wasProjectCreating = projectCreating
                 rpcQueue?.close()
                 rpcQueue = null
@@ -994,7 +1010,10 @@ internal fun ModexViewModel.connectInternalImpl(value: Connection, fromAutoRecon
                     projectCreateError = "Connection dropped before creation was confirmed. Reconnect and tap Create project again to safely retry."
                 }
                 invalidateSessionRequestsImpl(); failPendingNotificationCallbacksImpl("Connection dropped"); leaveSessionImpl()
-                if (willRetry || hostOps.hostReloadState.status?.draining == true || hostOps.hostReloadState.status?.committing == true) {
+                if (droppedThread.isNotBlank() && reconnectAllowed && !manualDisconnect && historyCache.get(droppedThread)?.entries?.isNotEmpty() == true) {
+                    offlineViewingThread = droppedThread
+                }
+                if (willRetry || pausedForOffline || hostOps.hostReloadState.status?.draining == true || hostOps.hostReloadState.status?.committing == true) {
                     hostOps.beginTransientReconnect()
                 } else {
                     hostOps.resetHostReloadState()
@@ -1004,7 +1023,7 @@ internal fun ModexViewModel.connectInternalImpl(value: Connection, fromAutoRecon
                     hostOps.resetHostExtensionsState()
                 }
                 if (droppedThread.isNotBlank()) reconnectThread = droppedThread
-                hadUnexpectedDrop = nextUnexpectedDropState(
+                hadUnexpectedDrop = pausedForOffline || nextUnexpectedDropState(
                     wasConnectedOrRetrying = wasConnectedOrRetrying,
                     reconnectAllowed = reconnectAllowed,
                     manualDisconnect = manualDisconnect,
@@ -1026,6 +1045,10 @@ internal fun ModexViewModel.connectInternalImpl(value: Connection, fromAutoRecon
                             app.stopConnectionServiceIfIdle()
                         }
                     }
+                } else if (pausedForOffline) {
+                    reconnecting = false
+                    autoReconnectAttempts = 0
+                    error = ""
                 } else {
                     reconnecting = false
                     autoReconnectAttempts = 0
@@ -1050,6 +1073,8 @@ internal fun ModexViewModel.prepareKeyImportImpl() {
 internal fun ModexViewModel.disconnectImpl() {
     hadUnexpectedDrop = false
     sleptForBackgroundIdle = false
+    hadActiveTurnBeforeDrop = false
+    hostRestartNotice = ""
     cancelBackgroundIdleSleepImpl()
     cancelAutoReconnectImpl()
     reconnectAllowed = false

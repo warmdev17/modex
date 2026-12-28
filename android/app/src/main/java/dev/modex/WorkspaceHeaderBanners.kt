@@ -30,6 +30,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -261,6 +262,77 @@ internal fun WorkspaceChatBanners(
         }
     }
     Column(Modifier.fillMaxWidth().modexSymmetricCutoutHorizontalPadding()) {
+        val networkStatus = (LocalContext.current.applicationContext as? ModexApplication)?.networkStatus
+            ?: DeviceNetworkStatus.ONLINE
+        val hasInternet = networkStatus.hasValidatedInternet
+        if (!connected && !hasInternet) {
+            val offlineShape = RoundedCornerShape(14.dp)
+            val offlineMsg = when (networkStatus) {
+                DeviceNetworkStatus.CAPTIVE_PORTAL -> tr("Network login required. Mobile data may be out or Wi-Fi needs sign-in.", "Mạng cần đăng nhập. Gói 4G/5G có thể đã hết hoặc Wi-Fi cần đăng nhập.")
+                DeviceNetworkStatus.NO_NETWORK -> tr("No network connection. Showing cached history.", "Không có kết nối mạng. Đang hiển thị bản lưu chỉ đọc.")
+                DeviceNetworkStatus.NO_INTERNET, DeviceNetworkStatus.ONLINE -> tr("No internet access. Check your data plan or Wi-Fi.", "Không có truy cập Internet. Kiểm tra gói 4G/5G hoặc Wi-Fi.")
+            }
+            Surface(
+                color = modexFloatingGlassOverlayColor(palette.mantle, palette),
+                contentColor = palette.text,
+                shape = offlineShape,
+                border = modexGlassBorder(palette, accent = palette.warning.copy(alpha = 0.5f)),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+            ) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .modexGlassSheen(offlineShape, palette, strong = true)
+                        .padding(start = 12.dp, end = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        offlineMsg,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.warning,
+                        modifier = Modifier.weight(1f).padding(vertical = 10.dp),
+                    )
+                    connection.onReconnect?.let { onRetry ->
+                        TextButton(onClick = onRetry, modifier = Modifier.heightIn(min = 48.dp)) {
+                            Text(tr("Retry", "Thử lại"), color = palette.accent)
+                        }
+                    }
+                }
+            }
+        }
+        if (connection.hostRestartNotice.isNotBlank()) {
+            val restartShape = RoundedCornerShape(14.dp)
+            Surface(
+                color = modexFloatingGlassOverlayColor(palette.mantle, palette),
+                contentColor = palette.text,
+                shape = restartShape,
+                border = modexGlassBorder(palette, accent = palette.warning.copy(alpha = 0.5f)),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+            ) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .modexGlassSheen(restartShape, palette, strong = true)
+                        .padding(start = 12.dp, end = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        connection.hostRestartNotice,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.text,
+                        modifier = Modifier.weight(1f).padding(vertical = 10.dp),
+                    )
+                    TextButton(
+                        onClick = connection.onDismissHostRestartNotice,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Text(tr("Dismiss", "Đóng"), color = palette.accent)
+                    }
+                }
+            }
+        }
         if (connection.error.isNotBlank()) {
             val errorBannerShape = RoundedCornerShape(14.dp)
             Surface(
@@ -299,7 +371,7 @@ internal fun WorkspaceChatBanners(
             }
         }
         val onRetryNow = connection.onReconnect
-        if (shouldShowReconnectNowBanner(
+        if (hasInternet && shouldShowReconnectNowBanner(
                 connected = connected,
                 connecting = connection.connecting,
                 reconnecting = connection.reconnecting,
