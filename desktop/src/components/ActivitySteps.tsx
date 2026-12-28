@@ -513,8 +513,22 @@ export function LiveTurnActivity({
     const base = turnStartedAt || Date.now();
     const tick = () => setElapsedMs(Math.max(0, Date.now() - base));
     tick();
-    const id = window.setInterval(tick, 1000);
-    return () => window.clearInterval(id);
+    const id = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      tick();
+    }, 1000);
+    const onVisibilityChange = () => {
+      if (!document.hidden) tick();
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityChange);
+    }
+    return () => {
+      window.clearInterval(id);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
+    };
   }, [turnStartedAt, turnKey]);
 
   const rawLabel = (stoppingTurn ? t.stoppingTurn : liveTitle || t.working).trim() || t.working;

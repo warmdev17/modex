@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { ActivitySteps, LiveTurnActivity } from '../components/ActivitySteps';
 import { stringsFor } from '../i18n/strings';
 import {
@@ -82,5 +82,46 @@ describe('Active Turn Timer Parity with Android', () => {
     render(<ActivitySteps t={t} tools={tools} detail="tech" streaming={false} />);
     fireEvent.click(screen.getByRole('button'));
     expect(screen.getByText(/2m 5s/)).toBeTruthy();
+  });
+
+  it('pauses LiveTurnActivity tick updates while document is hidden and catches up on visibilitychange', () => {
+    vi.useFakeTimers();
+    const base = 1_700_000_000_000;
+    vi.setSystemTime(base);
+    let hidden = false;
+    const origHidden = Object.getOwnPropertyDescriptor(document, 'hidden');
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden });
+    try {
+      render(
+        <LiveTurnActivity
+          t={t}
+          tools={[]}
+          turnStartedAt={base}
+          stoppingTurn={false}
+          turnKey="turn-vis"
+        />,
+      );
+      expect(screen.getByText('0s')).toBeTruthy();
+
+      hidden = true;
+      act(() => {
+        vi.advanceTimersByTime(5_000);
+      });
+      // Still paused at 0s while window is hidden.
+      expect(screen.getByText('0s')).toBeTruthy();
+
+      hidden = false;
+      act(() => {
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      expect(screen.getByText('5s')).toBeTruthy();
+    } finally {
+      if (origHidden) {
+        Object.defineProperty(document, 'hidden', origHidden);
+      } else {
+        delete (document as { hidden?: boolean }).hidden;
+      }
+      vi.useRealTimers();
+    }
   });
 });

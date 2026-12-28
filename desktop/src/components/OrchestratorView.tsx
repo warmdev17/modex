@@ -156,9 +156,24 @@ export function OrchestratorView({
 
   useEffect(() => {
     if (!hasRunningWork) return;
-    setNowMs(Date.now());
-    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
-    return () => window.clearInterval(id);
+    const tick = () => setNowMs(Date.now());
+    tick();
+    const id = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      tick();
+    }, 1000);
+    const onVisibilityChange = () => {
+      if (!document.hidden) tick();
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityChange);
+    }
+    return () => {
+      window.clearInterval(id);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
+    };
   }, [hasRunningWork, runId]);
 
   const stepDecisions = useMemo(() => {
