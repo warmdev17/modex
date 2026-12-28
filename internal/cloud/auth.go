@@ -2,7 +2,10 @@ package cloud
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -90,10 +93,44 @@ func truncateRunes(s string, max int) string {
 }
 
 type oauthStateEntry struct {
-	Provider   string
-	Mobile     bool
-	NextPath   string
-	ExpiresAt  time.Time
+	Provider     string
+	Mobile       bool
+	NextPath     string
+	CookieHash   string
+	PKCEVerifier string
+	ClientState  string
+	ExpiresAt    time.Time
+}
+
+const oauthBindCookieName = "modex_oauth_bind"
+
+func validClientState(raw string) bool {
+	if len(raw) < 16 || len(raw) > 128 {
+		return false
+	}
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+func generatePKCE() (verifier, challenge string, err error) {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return "", "", err
+	}
+	verifier = base64.RawURLEncoding.EncodeToString(b)
+	sum := sha256.Sum256([]byte(verifier))
+	challenge = base64.RawURLEncoding.EncodeToString(sum[:])
+	return verifier, challenge, nil
+}
+
+func hashOAuthBind(nonce string) string {
+	sum := sha256.Sum256([]byte(nonce))
+	return hex.EncodeToString(sum[:])
 }
 
 type oauthTicketEntry struct {
@@ -249,7 +286,7 @@ func (s *Server) publicBaseURL(r *http.Request) string {
 		return strings.TrimSuffix(base, "/v1/ping")
 	}
 	scheme := "https"
-	if r.TLS == nil && strings.HasPrefix(r.Host, "127.0.0.1") || strings.HasPrefix(r.Host, "localhost") || strings.HasPrefix(r.Host, "[::1]") {
+	if r.TLS == nil && (strings.HasPrefix(r.Host, "127.0.0.1") || strings.HasPrefix(r.Host, "localhost") || strings.HasPrefix(r.Host, "[::1]")) {
 		scheme = "http"
 	}
 	return scheme + "://" + r.Host
@@ -875,9 +912,24 @@ func (s *Server) handleOAuthStart(w http.ResponseWriter, r *http.Request) {
 	}
 	provider := strings.TrimPrefix(r.URL.Path, "/v1/auth/oauth/")
 	provider = strings.TrimSuffix(provider, "/start")
+	clientState := r.URL.Query().Get("client_state")
+	if clientState != "" && !validClientState(clientState) {
+		http.Error(w, "invalid client_state parameter", http.StatusBadRequest)
+		return
+	}
 	var authURL string
 	redirectURI := s.publicBaseURL(r) + "/v1/auth/oauth/" + provider + "/callback"
 	state, err := randomHex(20)
+	if err != nil {
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	bindNonce, err := randomHex(24)
+	if err != nil {
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	pkceVerifier, pkceChallenge, err := generatePKCE()
 	if err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
@@ -889,11 +941,13 @@ func (s *Server) handleOAuthStart(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		q := url.Values{
-			"client_id":     {s.cfg.Auth.Google.ClientID},
-			"redirect_uri":  {redirectURI},
-			"response_type": {"code"},
-			"scope":         {"openid email profile"},
-			"state":         {state},
+			"client_id":             {s.cfg.Auth.Google.ClientID},
+			"redirect_uri":          {redirectURI},
+			"response_type":         {"code"},
+			"scope":                 {"openid email profile"},
+			"state":                 {state},
+			"code_challenge":        {pkceChallenge},
+			"code_challenge_method": {"S256"},
 		}
 		authURL = "https://accounts.google.com/o/oauth2/v2/auth?" + q.Encode()
 	case "github":
@@ -902,10 +956,12 @@ func (s *Server) handleOAuthStart(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		q := url.Values{
-			"client_id":    {s.cfg.Auth.GitHub.ClientID},
-			"redirect_uri": {redirectURI},
-			"scope":        {"read:user user:email"},
-			"state":        {state},
+			"client_id":             {s.cfg.Auth.GitHub.ClientID},
+			"redirect_uri":          {redirectURI},
+			"scope":                 {"read:user user:email"},
+			"state":                 {state},
+			"code_challenge":        {pkceChallenge},
+			"code_challenge_method": {"S256"},
 		}
 		authURL = "https://github.com/login/oauth/authorize?" + q.Encode()
 	default:
@@ -927,12 +983,24 @@ func (s *Server) handleOAuthStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.oauthStates[state] = oauthStateEntry{
-		Provider:  provider,
-		Mobile:    mobile,
-		NextPath:  next,
-		ExpiresAt: now.Add(10 * time.Minute),
+		Provider:     provider,
+		Mobile:       mobile,
+		NextPath:     next,
+		CookieHash:   hashOAuthBind(bindNonce),
+		PKCEVerifier: pkceVerifier,
+		ClientState:  clientState,
+		ExpiresAt:    now.Add(10 * time.Minute),
 	}
 	s.mu.Unlock()
+	http.SetCookie(w, &http.Cookie{
+		Name:     oauthBindCookieName,
+		Value:    bindNonce,
+		Path:     "/v1/auth/oauth/",
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		Secure:   r.TLS != nil || strings.HasPrefix(s.publicBaseURL(r), "https://"),
+		MaxAge:   600,
+	})
 	http.Redirect(w, r, authURL, http.StatusFound)
 }
 
@@ -945,6 +1013,16 @@ func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	provider = strings.TrimSuffix(provider, "/callback")
 	state := r.URL.Query().Get("state")
 	code := r.URL.Query().Get("code")
+	bindCookie, bindErr := r.Cookie(oauthBindCookieName)
+	http.SetCookie(w, &http.Cookie{
+		Name:     oauthBindCookieName,
+		Value:    "",
+		Path:     "/v1/auth/oauth/",
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		Secure:   r.TLS != nil || strings.HasPrefix(s.publicBaseURL(r), "https://"),
+		MaxAge:   -1,
+	})
 	s.mu.Lock()
 	entry, ok := s.oauthStates[state]
 	delete(s.oauthStates, state)
@@ -953,14 +1031,19 @@ func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "OAuth sign-in state expired or invalid. Please try again.", http.StatusBadRequest)
 		return
 	}
+	if bindErr != nil || bindCookie == nil || bindCookie.Value == "" || entry.CookieHash == "" ||
+		subtle.ConstantTimeCompare([]byte(hashOAuthBind(bindCookie.Value)), []byte(entry.CookieHash)) != 1 {
+		http.Error(w, "OAuth sign-in session binding mismatch. Please try again.", http.StatusBadRequest)
+		return
+	}
 	redirectURI := s.publicBaseURL(r) + "/v1/auth/oauth/" + provider + "/callback"
 	var subject, email, name string
 	var err error
 	switch provider {
 	case "google":
-		subject, email, name, err = exchangeGoogleOAuth(r, s.cfg.Auth.Google, code, redirectURI)
+		subject, email, name, err = exchangeGoogleOAuth(r, s.cfg.Auth.Google, code, redirectURI, entry.PKCEVerifier)
 	case "github":
-		subject, email, name, err = exchangeGitHubOAuth(r, s.cfg.Auth.GitHub, code, redirectURI)
+		subject, email, name, err = exchangeGitHubOAuth(r, s.cfg.Auth.GitHub, code, redirectURI, entry.PKCEVerifier)
 	default:
 		http.NotFound(w, r)
 		return
@@ -1003,7 +1086,11 @@ func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 		}
 		s.oauthTickets[ticket] = oauthTicketEntry{OwnerID: owner.ID, ExpiresAt: now.Add(2 * time.Minute)}
 		s.mu.Unlock()
-		http.Redirect(w, r, "modex://auth/callback?ticket="+url.QueryEscape(ticket), http.StatusFound)
+		destURL := "modex://auth/callback?ticket=" + url.QueryEscape(ticket)
+		if entry.ClientState != "" {
+			destURL += "&client_state=" + url.QueryEscape(entry.ClientState)
+		}
+		http.Redirect(w, r, destURL, http.StatusFound)
 		return
 	}
 	rawSess, _, err := s.store.CreateWebSession(owner.ID, 7*24*time.Hour)
@@ -1057,7 +1144,7 @@ func (s *Server) handleOAuthExchange(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"token": token, "account": profile})
 }
 
-func exchangeGoogleOAuth(r *http.Request, cfg OAuthProviderConfig, code, redirectURI string) (string, string, string, error) {
+func exchangeGoogleOAuth(r *http.Request, cfg OAuthProviderConfig, code, redirectURI, pkceVerifier string) (string, string, string, error) {
 	hc := &http.Client{Timeout: 10 * time.Second}
 	form := url.Values{
 		"code":          {code},
@@ -1065,6 +1152,9 @@ func exchangeGoogleOAuth(r *http.Request, cfg OAuthProviderConfig, code, redirec
 		"client_secret": {cfg.ClientSecret},
 		"redirect_uri":  {redirectURI},
 		"grant_type":    {"authorization_code"},
+	}
+	if pkceVerifier != "" {
+		form.Set("code_verifier", pkceVerifier)
 	}
 	treq, _ := http.NewRequestWithContext(r.Context(), http.MethodPost, "https://oauth2.googleapis.com/token", strings.NewReader(form.Encode()))
 	treq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -1108,13 +1198,16 @@ func exchangeGoogleOAuth(r *http.Request, cfg OAuthProviderConfig, code, redirec
 	return info.Sub, email, info.Name, nil
 }
 
-func exchangeGitHubOAuth(r *http.Request, cfg OAuthProviderConfig, code, redirectURI string) (string, string, string, error) {
+func exchangeGitHubOAuth(r *http.Request, cfg OAuthProviderConfig, code, redirectURI, pkceVerifier string) (string, string, string, error) {
 	hc := &http.Client{Timeout: 10 * time.Second}
 	form := url.Values{
 		"code":          {code},
 		"client_id":     {cfg.ClientID},
 		"client_secret": {cfg.ClientSecret},
 		"redirect_uri":  {redirectURI},
+	}
+	if pkceVerifier != "" {
+		form.Set("code_verifier", pkceVerifier)
 	}
 	req, _ := http.NewRequestWithContext(r.Context(), http.MethodPost, githubOAuthTokenURL, strings.NewReader(form.Encode()))
 	req.Header.Set("Accept", "application/json")

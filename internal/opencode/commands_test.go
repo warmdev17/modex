@@ -336,8 +336,8 @@ func TestRouterThreadsCommandsAndSlashTurnDispatch(t *testing.T) {
 		workspaces: map[string]*managedWorkspace{
 			ws: {client: client, synth: synth, decisions: decisions},
 		},
-		emit: emit,
 	}
+	router.setEmit(emit)
 
 	// 1. threads/commands returns rewritten thread_id + commands + skills, rejects unknown params and oc-sub:.
 	cmdParams, _ := json.Marshal(map[string]any{"thread_id": chat.ID, "workspace": ws})

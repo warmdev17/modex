@@ -343,22 +343,25 @@ func runGitEnvBounded(ctx context.Context, dir string, extraEnv []string, maxStd
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	cmdArgs := make([]string, 0, len(args)+2)
+	cmdArgs := make([]string, 0, len(args)+4)
+	cmdArgs = append(cmdArgs, "-c", "core.fsmonitor=false")
 	if dir != "" {
 		cmdArgs = append(cmdArgs, "-C", dir)
 	}
 	cmdArgs = append(cmdArgs, args...)
 	cmd := exec.CommandContext(ctx, "git", cmdArgs...)
-	if len(extraEnv) > 0 {
-		base := make([]string, 0, len(os.Environ())+len(extraEnv))
-		for _, entry := range os.Environ() {
-			if strings.HasPrefix(entry, "GIT_INDEX_FILE=") {
-				continue
-			}
-			base = append(base, entry)
+	base := make([]string, 0, len(os.Environ())+len(extraEnv)+1)
+	for _, entry := range os.Environ() {
+		if strings.HasPrefix(entry, "GIT_") {
+			continue
 		}
-		cmd.Env = append(base, extraEnv...)
+		base = append(base, entry)
 	}
+	base = append(base, "GIT_TERMINAL_PROMPT=0")
+	if len(extraEnv) > 0 {
+		base = append(base, extraEnv...)
+	}
+	cmd.Env = base
 	out := limitedBuffer{limit: maxStdoutBytes}
 	errBuf := limitedBuffer{limit: 16 * 1024}
 	cmd.Stdout = &out

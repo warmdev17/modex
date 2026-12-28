@@ -15,6 +15,8 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/warmdev/modex/internal/hoststate"
 )
 
 const (
@@ -243,8 +245,8 @@ func (s *Service) runGit(ctx context.Context, dir string, timeout time.Duration,
 	}
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	fullArgs := make([]string, 0, len(args)+2)
-	fullArgs = append(fullArgs, "-c", "core.quotepath=false")
+	fullArgs := make([]string, 0, len(args)+4)
+	fullArgs = append(fullArgs, "-c", "core.fsmonitor=false", "-c", "core.quotepath=false")
 	fullArgs = append(fullArgs, args...)
 	cmd := exec.CommandContext(runCtx, s.gitBin, fullArgs...)
 	configureGitCommand(cmd)
@@ -753,7 +755,10 @@ func synthesizeUntrackedDiff(repoRoot, relPath string) (DiffResult, error) {
 	if info.IsDir() {
 		return DiffResult{}, errors.New("cannot preview directory diff directly")
 	}
-	f, err := os.Open(fullPath)
+	if !info.Mode().IsRegular() {
+		return DiffResult{}, errors.New("cannot preview non-regular file diff")
+	}
+	f, err := hoststate.OpenRegularNoFollow(fullPath)
 	if err != nil {
 		return DiffResult{}, err
 	}

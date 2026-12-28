@@ -393,3 +393,38 @@ func TestRelayPingLoopToleratesTransientMissBeforeAborting(t *testing.T) {
 		t.Fatalf("expected at least 4 ping attempts (miss, ok, miss, miss), got %d", got)
 	}
 }
+
+func TestRelayEndpointValidationAndAuthKeySequence(t *testing.T) {
+	if _, err := validateRelayEndpointURL("ws://evil.example/v1/host/ws", true); err == nil {
+		t.Fatal("expected non-TLS ws:// non-loopback URL to be rejected")
+	}
+	if _, err := validateRelayEndpointURL("ws://127.0.0.1:24700/v1/host/ws", true); err != nil {
+		t.Fatalf("expected loopback ws:// URL to be allowed: %v", err)
+	}
+	if _, err := validateRelayEndpointURL("wss://user:pass@relay.example/v1/host/ws", true); err == nil {
+		t.Fatal("expected URL with userinfo to be rejected")
+	}
+	if _, err := validateRelayEndpointURL("http://relay.example/v1/ping", false); err == nil {
+		t.Fatal("expected non-TLS http:// non-loopback ping URL to be rejected")
+	}
+	if err := validateOptionalTLSPin("deadbeef"); err == nil {
+		t.Fatal("expected malformed TLS pin to be rejected")
+	}
+	if err := validateOptionalTLSPin("SHA256:" + strings.Repeat("A", 43)); err != nil {
+		t.Fatalf("expected valid TLS pin format to pass: %v", err)
+	}
+
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	c, err := New(Config{ControlURL: "https://relay.example", HostID: "h1", HostToken: "tok"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate initial fetch capturing seq=0, then a newer FrameAuthorizedKeys push arriving (seq=1).
+	seqBeforeFetch := c.authKeysSeq.Load()
+	c.syncAuthorizedKeysPush(nil)
+	if applied := c.syncAuthorizedKeysIfSeq(seqBeforeFetch, []relayproto.SSHKeySummary{{ID: "k1"}}); applied {
+		t.Fatal("expected stale authorized-keys fetch result to be skipped after newer push")
+	}
+}

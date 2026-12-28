@@ -515,20 +515,39 @@ func TestGitHubOAuthVerifiedEmailResolution(t *testing.T) {
 	}
 	runMobileOAuth := func(modeName string) string {
 		mode = modeName
-		startResp, err := noRedirect.Get(ts.URL + "/v1/auth/oauth/github/start?mobile=1")
+		clientState := "client-state-test-123456"
+		startResp, err := noRedirect.Get(ts.URL + "/v1/auth/oauth/github/start?mobile=1&client_state=" + url.QueryEscape(clientState))
 		if err != nil || startResp.StatusCode != http.StatusFound {
 			t.Fatalf("oauth start: err=%v resp=%v", err, startResp)
 		}
 		startResp.Body.Close()
 		loc, _ := url.Parse(startResp.Header.Get("Location"))
 		state := loc.Query().Get("state")
+		if loc.Query().Get("code_challenge") == "" || loc.Query().Get("code_challenge_method") != "S256" {
+			t.Fatalf("expected PKCE S256 challenge on oauth start, got %q", loc.RawQuery)
+		}
+		var bindCookie *http.Cookie
+		for _, c := range startResp.Cookies() {
+			if c.Name == oauthBindCookieName {
+				bindCookie = c
+			}
+		}
+		if bindCookie == nil {
+			t.Fatal("expected modex_oauth_bind cookie on oauth start")
+		}
 
-		cbResp, err := noRedirect.Get(ts.URL + "/v1/auth/oauth/github/callback?code=code123&state=" + url.QueryEscape(state))
+		// Missing bind cookie must fail closed with 400 without consuming real flow? (Check separately below.)
+		cbReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/v1/auth/oauth/github/callback?code=code123&state="+url.QueryEscape(state), nil)
+		cbReq.AddCookie(bindCookie)
+		cbResp, err := noRedirect.Do(cbReq)
 		if err != nil || cbResp.StatusCode != http.StatusFound {
 			t.Fatalf("oauth callback: err=%v resp=%v", err, cbResp)
 		}
 		cbResp.Body.Close()
 		cbLoc, _ := url.Parse(cbResp.Header.Get("Location"))
+		if cbLoc.Query().Get("client_state") != clientState {
+			t.Fatalf("expected echoed client_state %q, got %q", clientState, cbResp.Header.Get("Location"))
+		}
 		ticket := cbLoc.Query().Get("ticket")
 		if ticket == "" {
 			t.Fatalf("missing mobile oauth ticket in %q", cbResp.Header.Get("Location"))
@@ -872,5 +891,35 @@ func TestDeviceAuthClientFlowBrowserAndPoll(t *testing.T) {
 	dpr.Body.Close()
 	if denyOut.Status != "denied" || denyOut.ClientToken != "" {
 		t.Fatalf("expected denied without token, got %+v", denyOut)
+	}
+}
+
+func TestOAuthPreventsPreAccountHijackingAndAllowsOAuthCrossLink(t *testing.T) {
+	store, err := OpenStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pwOwner, err := store.RegisterAccount("victim@example.com", "attacker-chosen-password", "PreRegistered")
+	if err != nil {
+		t.Fatalf("RegisterAccount: %v", err)
+	}
+	if _, err := store.FindOrCreateOAuthOwner("google", "g-123", "victim@example.com", "Victim", true); err == nil {
+		t.Fatal("expected OAuth auto-link onto unverified password account to be rejected")
+	}
+	store.mu.RLock()
+	stillUnlinked := len(store.state.Owners[pwOwner.ID].OAuthIdentities) == 0
+	store.mu.RUnlock()
+	if !stillUnlinked {
+		t.Fatal("password owner's OAuthIdentities was mutated on rejected auto-link")
+	}
+
+	// OAuth-only account created by Google may still auto-link GitHub with same verified email.
+	o1, err := store.FindOrCreateOAuthOwner("google", "g-999", "oauth-only@example.com", "OAuth User", true)
+	if err != nil {
+		t.Fatalf("first OAuth create: %v", err)
+	}
+	o2, err := store.FindOrCreateOAuthOwner("github", "gh-999", "oauth-only@example.com", "OAuth User", true)
+	if err != nil || o2.ID != o1.ID {
+		t.Fatalf("expected OAuth-only cross-link to succeed with same owner ID: o1=%s o2=%s err=%v", o1.ID, o2.ID, err)
 	}
 }

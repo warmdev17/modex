@@ -379,11 +379,11 @@ func TestRouterStatusAndModeRewriteThreadIDAndCapabilities(t *testing.T) {
 
 	// Verify Router.emitEvent rewrites thread/tokenUsage/updated and thread/settings/updated threadId
 	var emitted []map[string]any
-	router.emit = func(_ string, raw json.RawMessage) {
+	router.setEmit(func(_ string, raw json.RawMessage) {
 		var m map[string]any
 		_ = json.Unmarshal(raw, &m)
 		emitted = append(emitted, m)
-	}
+	})
 	router.emitEvent(ws, "thread/tokenUsage/updated", json.RawMessage(`{"threadId":"ses_1","tokenUsage":{"last":{"totalTokens":100}}}`))
 	router.emitEvent(ws, "thread/settings/updated", json.RawMessage(`{"threadId":"ses_1","threadSettings":{"collaborationMode":{"mode":"plan"}}}`))
 	if len(emitted) != 2 || emitted[0]["threadId"] != chat.ID || emitted[1]["threadId"] != chat.ID {

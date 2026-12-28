@@ -25,6 +25,7 @@ import (
 type OwnerRecord struct {
 	ID              string            `json:"id"`
 	Email           string            `json:"email,omitempty"`
+	EmailVerified   bool              `json:"email_verified,omitempty"`
 	DisplayName     string            `json:"display_name,omitempty"`
 	PasswordHash    string            `json:"password_hash,omitempty"`
 	OAuthIdentities map[string]string `json:"oauth_identities,omitempty"` // provider -> subject
@@ -470,10 +471,16 @@ func (s *Store) FindOrCreateOAuthOwner(provider, subject, rawEmail, displayName 
 	if email != "" {
 		for id, o := range s.state.Owners {
 			if o.Email != "" && strings.EqualFold(o.Email, email) {
+				// Prevent pre-account hijacking: never auto-link an OAuth identity
+				// onto an unverified password-registered account.
+				if o.PasswordHash != "" && !o.EmailVerified {
+					return OwnerRecord{}, errors.New("an account with this email already exists using password sign-in; sign in with your password instead")
+				}
 				if o.OAuthIdentities == nil {
 					o.OAuthIdentities = map[string]string{}
 				}
 				o.OAuthIdentities[provider] = subject
+				o.EmailVerified = true
 				o.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 				s.state.Owners[id] = o
 				if err := s.saveLocked(); err != nil {
@@ -504,6 +511,7 @@ func (s *Store) FindOrCreateOAuthOwner(provider, subject, rawEmail, displayName 
 	rec := OwnerRecord{
 		ID:              "usr_" + id,
 		Email:           email,
+		EmailVerified:   email != "",
 		DisplayName:     name,
 		OAuthIdentities: map[string]string{provider: subject},
 		CreatedAt:       now,
