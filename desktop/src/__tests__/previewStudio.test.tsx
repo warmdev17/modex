@@ -817,4 +817,86 @@ describe('Live Preview Studio model & components', () => {
     rerender(renderShell(true, false, true, { mode: 'reference', nonce: 1 }));
     expect(screen.getByLabelText('Open reference website URL')).toBeTruthy();
   });
+
+  it('unmounts iframe when preview pane closes and remounts it when reopened', async () => {
+    const t = stringsFor('en');
+    const tunnelSession = {
+      tunnel_id: 'tun-unmount',
+      target_port: 5173,
+      local_port: 41234,
+      origin: 'http://127.0.0.1:41234',
+      url: 'http://127.0.0.1:41234/',
+      bridge_token: 'tok-unmount',
+    };
+    const fakeClient = {
+      call: vi.fn(async (method: string, params?: Record<string, unknown>) => {
+        if (method === 'preview/list') return { targets: [] };
+        if (method === 'preview/register') {
+          return {
+            target: {
+              id: 'prev_unmount_1',
+              url: `http://127.0.0.1:${params?.port ?? 5173}`,
+              host: '127.0.0.1',
+              port: Number(params?.port ?? 5173),
+              label: String(params?.label ?? 'UnmountApp'),
+              source: 'registered',
+              listening: true,
+              workspace_match: true,
+              process: 'vite',
+            },
+          };
+        }
+        if (method === 'preview/unregister') return { removed: true };
+        return {};
+      }),
+      openPreview: vi.fn(async () => tunnelSession),
+      closePreview: vi.fn(async () => ({ ok: true })),
+    } as unknown as ModexWSClient;
+
+    const renderPane = (open: boolean) => (
+      <PreviewStudioPane
+        t={t}
+        lang="en"
+        open={open}
+        client={fakeClient}
+        connected
+        activeThreadId="th-1"
+        workspace="/repo"
+        codeUpdatedNonce={0}
+        maximized={false}
+        closeSignal={0}
+        onToggleMaximize={vi.fn()}
+        onClosePane={vi.fn()}
+        onSendAnnotation={vi.fn().mockResolvedValue(true)}
+        onSendQuickPrompt={vi.fn().mockResolvedValue(true)}
+        onToast={vi.fn()}
+      />
+    );
+
+    const { container, rerender } = render(renderPane(true));
+    await act(async () => {
+      fireEvent.click(screen.getAllByRole('button', { name: t.previewServers })[0]);
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(screen.getByPlaceholderText(t.previewPortPlaceholder)).toBeTruthy());
+    fireEvent.change(screen.getByPlaceholderText(t.previewPortPlaceholder), { target: { value: '5173' } });
+    fireEvent.change(screen.getByPlaceholderText(t.previewLabelPlaceholder), { target: { value: 'UnmountApp' } });
+    fireEvent.click(screen.getByRole('button', { name: t.previewConnect }));
+
+    await waitFor(() => expect(fakeClient.openPreview as ReturnType<typeof vi.fn>).toHaveBeenCalled());
+    const iframe = container.querySelector('.mx-preview-iframe') as HTMLIFrameElement | null;
+    expect(iframe).not.toBeNull();
+    const firstSrc = iframe!.getAttribute('src');
+    expect(firstSrc).toBe('http://127.0.0.1:41234/');
+
+    rerender(renderPane(false));
+    expect(container.querySelector('.mx-preview-iframe')).toBeNull();
+
+    rerender(renderPane(true));
+    await waitFor(() => {
+      const remounted = container.querySelector('.mx-preview-iframe') as HTMLIFrameElement | null;
+      expect(remounted).not.toBeNull();
+      expect(remounted?.getAttribute('src')).toBe(firstSrc);
+    });
+  });
 });

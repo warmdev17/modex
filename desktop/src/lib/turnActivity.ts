@@ -13,9 +13,32 @@ export interface TurnActivityHeadline {
   failedCount: number;
 }
 
+export const EMPTY_ACTIVE_TURN_STATE: ActiveTurnState = {
+  activeMessageIds: new Set<string>(),
+  activeTools: [],
+  liveTitle: '',
+};
+
+export function stabilizeActiveTurnState(
+  prev: ActiveTurnState | null,
+  next: ActiveTurnState,
+): ActiveTurnState {
+  if (!prev) return next;
+  if (prev.liveTitle !== next.liveTitle) return next;
+  if (prev.activeMessageIds.size !== next.activeMessageIds.size) return next;
+  if (prev.activeTools.length !== next.activeTools.length) return next;
+  for (const id of prev.activeMessageIds) {
+    if (!next.activeMessageIds.has(id)) return next;
+  }
+  for (let i = 0; i < prev.activeTools.length; i += 1) {
+    if (prev.activeTools[i] !== next.activeTools[i]) return next;
+  }
+  return prev;
+}
+
 export function extractActiveTurnState(messages: ChatMessage[], isBusy: boolean): ActiveTurnState {
   if (!isBusy || messages.length === 0) {
-    return { activeMessageIds: new Set<string>(), activeTools: [], liveTitle: '' };
+    return EMPTY_ACTIVE_TURN_STATE;
   }
 
   let lastUserIdx = -1;

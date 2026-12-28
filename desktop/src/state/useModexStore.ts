@@ -312,9 +312,15 @@ export function useModexStore() {
   const {
     pruneCachedMessages,
     clearCachedMessages,
+    trimCachedMessages: trimCachedMessagesImpl,
     getCachedMessages,
     getMessagesSnapshot,
   } = useMessagesSearchCache(hostsCtrl.activeHostId, activeThreadId, messages);
+
+  const trimCachedMessages = useCallback(
+    () => trimCachedMessagesImpl(activeThreadRef.current || undefined),
+    [trimCachedMessagesImpl],
+  );
 
   const pruneThreadState = useCallback(
     (ids: string[]) => {
@@ -1788,6 +1794,7 @@ export function useModexStore() {
     toggleMessageBookmark,
     removeMessageBookmark,
     getMessagesSnapshot,
+    trimCachedMessages,
     adjustZoom,
     resetZoom,
     resetDesktopConfig,

@@ -1,7 +1,12 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { stringsFor } from '../i18n/strings';
-import { advanceStreamingReveal, splitStreamingMarkdown } from '../lib/streamingPacer';
+import {
+  advanceStreamingReveal,
+  splitStreamingMarkdown,
+  splitStreamingMarkdownIncremental,
+  type IncrementalStreamingMarkdownState,
+} from '../lib/streamingPacer';
 
 const markdownCalls: string[] = [];
 
@@ -131,6 +136,64 @@ describe('streamingPacer', () => {
     expect(tableSplit.stableBlocks[0]).toBe('Intro');
     expect(tableSplit.stableBlocks.some((b) => b.includes('row_0') && b.includes('row_74'))).toBe(true);
     expect(tableSplit.activeTail).toBe('Outro');
+  });
+
+  it('splitStreamingMarkdownIncremental matches full split across incremental chunks and reuses stableBlocks ref', () => {
+    const samples = [
+      [
+        '# Title',
+        '',
+        'Paragraph one with **bold** text.',
+        '',
+        '- item 1',
+        '    continuation line',
+        '',
+        '    indented paragraph still in item 1',
+        '',
+        'Next top-level paragraph.',
+        '',
+        '```ts',
+        'const x = 1;',
+        '',
+        'const y = 2;',
+        '```',
+        '',
+        '~~~md',
+        'nested',
+        '',
+        'fence',
+        '~~~',
+        '',
+        '| A | B |',
+        '| --- | --- |',
+        '| 1 | 2 |',
+        '| 3 | 4 |',
+        '',
+        'Final trailing words.',
+      ].join('\n'),
+      Array.from({ length: 240 }, (_, i) => `   Building step_${i} bytes=${i * 17}`).join('\n'),
+    ];
+
+    for (const full of samples) {
+      let state: IncrementalStreamingMarkdownState | null = null;
+      let prevStableRef: string[] | null = null;
+      let sawRefReuse = false;
+      for (let len = 1; len <= full.length; len += 7) {
+        const prefix = full.slice(0, len);
+        state = splitStreamingMarkdownIncremental(prefix, state);
+        const expected = splitStreamingMarkdown(prefix);
+        expect(state.stableBlocks).toEqual(expected.stableBlocks);
+        expect(state.activeTail).toBe(expected.activeTail);
+        if (prevStableRef && prevStableRef === state.stableBlocks && state.stableBlocks.length > 0) {
+          sawRefReuse = true;
+        }
+        prevStableRef = state.stableBlocks;
+      }
+      state = splitStreamingMarkdownIncremental(full, state);
+      expect(state.stableBlocks).toEqual(splitStreamingMarkdown(full).stableBlocks);
+      expect(state.activeTail).toBe(splitStreamingMarkdown(full).activeTail);
+      expect(sawRefReuse).toBe(true);
+    }
   });
 
   it('memoizes historical MessageBubbles and stable blocks when trailing streaming delta arrives', () => {

@@ -5,6 +5,41 @@ import { isTauriRuntime } from './bridgeConfig';
 import type { NotificationClickPayload } from './notifications';
 
 const DEEP_LINK_EVENT = 'modex://deep-link';
+const WINDOW_VISIBILITY_EVENT = 'modex://window-visibility';
+
+export function subscribeWindowVisibility(handler: (hidden: boolean) => void): () => void {
+  let disposed = false;
+  const onDocVisibility = () => {
+    if (!disposed) handler(document.hidden);
+  };
+  document.addEventListener('visibilitychange', onDocVisibility);
+
+  let unlisten: (() => void) | null = null;
+  if (isTauriRuntime()) {
+    void listen<{ hidden?: boolean } | boolean>(WINDOW_VISIBILITY_EVENT, (ev) => {
+      if (disposed) return;
+      const payload = ev.payload;
+      handler(Boolean(typeof payload === 'boolean' ? payload : payload?.hidden));
+    })
+      .then((fn) => {
+        if (disposed) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
+      })
+      .catch(() => undefined);
+  }
+
+  return () => {
+    disposed = true;
+    document.removeEventListener('visibilitychange', onDocVisibility);
+    if (unlisten) {
+      unlisten();
+      unlisten = null;
+    }
+  };
+}
 
 export async function pickNativeDirectory(opts?: {
   title?: string;
