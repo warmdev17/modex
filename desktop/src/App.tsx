@@ -158,6 +158,27 @@ function TranscriptSearchBarFallback({ label }: { label: string }) {
 
 export function App() {
   const store = useModexStore();
+  const [browserOnline, setBrowserOnline] = useState<boolean>(() =>
+    typeof navigator === 'undefined' ? true : navigator.onLine,
+  );
+
+  useEffect(() => {
+    const handleOnline = () => {
+      setBrowserOnline(true);
+      if (!storeRef.current.hubStatus.connected && storeRef.current.activeHostId !== 'local') {
+        void storeRef.current.retryHostConnection();
+      }
+    };
+    const handleOffline = () => {
+      setBrowserOnline(false);
+    };
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
 
   useEffect(() => {
     const preventNav = (e: DragEvent) => {
@@ -941,7 +962,8 @@ export function App() {
     });
   }, []);
 
-  const showOfflineBanner = Boolean(store.bridgeError) || !store.hubStatus.connected;
+  const isClientOfflineForRemote = !browserOnline && store.activeHostId !== 'local';
+  const showOfflineBanner = Boolean(store.bridgeError) || !store.hubStatus.connected || isClientOfflineForRemote;
 
   const handleCloudHostConnected = useCallback(
     (res: { host_id: string; host_name: string; host_transport: string }) =>
@@ -1155,7 +1177,9 @@ export function App() {
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
                     <WifiOff size={14} style={{ flexShrink: 0 }} />
                     <span>
-                      {store.bridgeError || store.hubStatus.local_host_error || store.hubStatus.error || store.t.hostOfflineBanner}
+                      {isClientOfflineForRemote
+                        ? store.t.clientOfflineBanner
+                        : store.bridgeError || store.hubStatus.local_host_error || store.hubStatus.error || store.t.hostOfflineBanner}
                     </span>
                   </span>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>

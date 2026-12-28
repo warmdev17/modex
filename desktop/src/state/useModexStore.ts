@@ -156,6 +156,9 @@ export function useModexStore() {
     resetZoom,
     resetDesktopConfig,
   } = useThemeAndPrefs({ client, clientRef, pushToast });
+  const tRef = useRef(t);
+  tRef.current = t;
+  const hadBusyTurnBeforeReconnectRef = useRef(false);
 
   const [bridgeError, setBridgeError] = useState<string>('');
   const [hubStatus, setHubStatus] = useState<HubStatusMsg>({ connected: false, reconnecting: true });
@@ -1135,8 +1138,16 @@ export function useModexStore() {
           if (st.hostname) setHostname(st.hostname);
           if (st.version) setVersionStr(st.version);
           if (st.connected) {
+            const wasBusy = hadBusyTurnBeforeReconnectRef.current || Boolean(activeTurnIdRef.current) || pendingTurnRef.current;
+            hadBusyTurnBeforeReconnectRef.current = false;
             if (st.instance_changed) {
               setRunningThreadIds(new Set());
+              if (wasBusy) {
+                setActiveTurnId('');
+                setPendingTurn(false);
+                setStoppingTurn(false);
+                pushToastRef.current(tRef.current.hostRestartedInterruptedTurn, true);
+              }
             }
             void refreshCatalogueAndSessions(c, showArchivedRef.current, true);
             if (st.instance_changed && activeThreadRef.current) {
@@ -1144,8 +1155,13 @@ export function useModexStore() {
             } else if (st.instance_changed && orchCtrl.activeOrchRunRef.current && orchCtrl.openOrchRunRef.current) {
               void orchCtrl.openOrchRunRef.current(orchCtrl.activeOrchRunRef.current);
             }
-          } else if (Boolean(st.error) || !st.reconnecting) {
-            setLoadingCatalogue(false);
+          } else {
+            if (Boolean(activeTurnIdRef.current) || pendingTurnRef.current) {
+              hadBusyTurnBeforeReconnectRef.current = true;
+            }
+            if (Boolean(st.error) || !st.reconnecting) {
+              setLoadingCatalogue(false);
+            }
           }
         });
 

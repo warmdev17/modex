@@ -337,6 +337,11 @@ export const MessageBubble = memo(function MessageBubble({
           searchActive={searchActive}
         />
       )}
+      {!hideActivity && !msg.streaming && !markdownText.trim() && msg.tools.length > 0 && (
+        <div className="mx-empty-reply-hint" role="note">
+          {t.emptyTurnNoTextHint}
+        </div>
+      )}
       {markdownText && (
         <div className="mx-markdown">
           {markdownSplit ? (
