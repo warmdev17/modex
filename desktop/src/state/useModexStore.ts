@@ -312,6 +312,7 @@ export function useModexStore() {
   const {
     pruneCachedMessages,
     clearCachedMessages,
+    getCachedMessages,
     getMessagesSnapshot,
   } = useMessagesSearchCache(hostsCtrl.activeHostId, activeThreadId, messages);
 
@@ -602,7 +603,8 @@ export function useModexStore() {
       setActiveThreadId(threadId);
       setActiveAgent(agent);
       setActiveWorkspace(ws);
-      setMessages([]);
+      const cachedMsgs = getCachedMessages(threadId);
+      setMessages(cachedMsgs && cachedMsgs.length > 0 ? cachedMsgs : []);
       setSubagents([]);
       setHistoryCursor(null);
       notifCtrl.dismissNotificationsForTarget(threadId);

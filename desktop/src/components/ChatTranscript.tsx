@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { ArrowUp } from 'lucide-react';
+import { ArrowUp, Loader2 } from 'lucide-react';
 import { LiveTurnActivity } from './ActivitySteps';
+import { ModexMark } from './icons/BrandIcons';
 import { ChatGlyph } from './icons/ChatGlyph';
 import { MessageBubble } from './MessageBubble';
 import { Skeleton, SkeletonLines } from './Skeleton';
@@ -382,43 +383,7 @@ export const ChatTranscript = memo(function ChatTranscript({
             </div>
           )}
 
-          {loadingThread && messages.length === 0 ? (
-            <div
-              role="status"
-              aria-busy="true"
-              aria-label="Loading conversation…"
-              style={{ display: 'flex', flexDirection: 'column', gap: 18, padding: '8px 0' }}
-            >
-              <div
-                className="mx-skeleton-card mx-skel-bubble"
-                style={{
-                  alignSelf: 'flex-end',
-                  width: '44%',
-                  maxWidth: 340,
-                  padding: '12px 14px',
-                }}
-              >
-                <SkeletonLines widths={['86%', '58%']} height={12} gap={8} />
-              </div>
-              <div className="mx-skeleton-card" style={{ width: '92%' }}>
-                <SkeletonLines widths={['36%', '94%', '88%', '64%']} height={13} gap={9} />
-              </div>
-              <div
-                className="mx-skeleton-card mx-skel-bubble"
-                style={{
-                  alignSelf: 'flex-end',
-                  width: '36%',
-                  maxWidth: 280,
-                  padding: '12px 14px',
-                }}
-              >
-                <SkeletonLines widths={['78%']} height={12} gap={8} />
-              </div>
-              <div className="mx-skeleton-card" style={{ width: '86%' }}>
-                <SkeletonLines widths={['48%', '96%', '72%']} height={13} gap={9} />
-              </div>
-            </div>
-          ) : (
+          {!(loadingThread && messages.length === 0) && (
             <>
               {messages.map((m) => (
                 <MessageBubble
@@ -464,6 +429,60 @@ export const ChatTranscript = memo(function ChatTranscript({
           )}
         </div>
       </div>
+
+      {loadingThread && messages.length === 0 && (
+        <div
+          className="mx-transcript-loading-screen"
+          role="status"
+          aria-busy="true"
+          aria-label={t.loadingConversation}
+        >
+          <div className="mx-transcript-loading-skeleton" aria-hidden="true">
+            <div className="mx-transcript-loading-skeleton-inner">
+              <div
+                className="mx-skeleton-card mx-skel-bubble"
+                style={{
+                  alignSelf: 'flex-end',
+                  width: '44%',
+                  maxWidth: 340,
+                  padding: '12px 14px',
+                }}
+              >
+                <SkeletonLines widths={['86%', '58%']} height={12} gap={8} />
+              </div>
+              <div className="mx-skeleton-card" style={{ width: '92%' }}>
+                <SkeletonLines widths={['36%', '94%', '88%', '64%']} height={13} gap={9} />
+              </div>
+              <div
+                className="mx-skeleton-card mx-skel-bubble"
+                style={{
+                  alignSelf: 'flex-end',
+                  width: '36%',
+                  maxWidth: 280,
+                  padding: '12px 14px',
+                }}
+              >
+                <SkeletonLines widths={['78%']} height={12} gap={8} />
+              </div>
+              <div className="mx-skeleton-card" style={{ width: '86%' }}>
+                <SkeletonLines widths={['48%', '96%', '72%']} height={13} gap={9} />
+              </div>
+            </div>
+          </div>
+          <div className="mx-transcript-loading-stage">
+            <div className="mx-transcript-loading-emblem" aria-hidden="true">
+              <ModexMark size={40} />
+            </div>
+            <div className="mx-transcript-loading-pill">
+              <Loader2 size={15} className="mx-spin" aria-hidden="true" style={{ color: 'var(--mx-accent)', flexShrink: 0 }} />
+              <div className="mx-transcript-loading-text">
+                <span className="mx-transcript-loading-title">{t.loadingConversation}</span>
+                <span className="mx-transcript-loading-sub">{t.loadingHistorySubtitle}</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {showJump && (
         <div className="mx-transcript-floating-actions">

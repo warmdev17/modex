@@ -1402,6 +1402,22 @@
   transform: translateY(0) scale(0.99);
 }
 
+:root[data-ui-style='glassy'] .mx-transcript-loading-screen {
+  background: color-mix(in srgb, var(--mx-base) 54%, transparent);
+}
+
+:root[data-ui-style='glassy'] .mx-transcript-loading-pill {
+  background-color: var(--mx-glass-modal-bg, var(--mx-mantle));
+  background-image: var(--mx-glass-sheen);
+  border-color: var(--mx-glass-border, var(--mx-hairline));
+  border-top-color: var(--mx-glass-border-top);
+  box-shadow:
+    inset 0 1px 0 var(--mx-glass-highlight, transparent),
+    var(--mx-glass-shadow-sm, none);
+  -webkit-backdrop-filter: var(--mx-glass-blur-float);
+  backdrop-filter: var(--mx-glass-blur-float);
+}
+
 @media (prefers-reduced-motion: reduce) {
   :root[data-ui-style='glassy'] .mx-shell > .mx-ambient-aura,
   :root[data-ui-style='glassy'] .mx-shell > .mx-ambient-aura::before,

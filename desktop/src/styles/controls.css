@@ -1179,6 +1179,111 @@
     animation: none;
     background: var(--mx-surface-variant);
   }
+  .mx-transcript-loading-emblem {
+    animation: none;
+  }
+}
+
+/* Full-pane uncached conversation loading screen */
+.mx-transcript-loading-screen {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  background: var(--mx-base);
+}
+
+.mx-transcript-loading-skeleton {
+  position: absolute;
+  inset: 0;
+  padding: 24px 20px 36px;
+  opacity: 0.48;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.mx-transcript-loading-skeleton-inner {
+  width: 100%;
+  max-width: var(--mx-chat-max-width);
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.mx-transcript-loading-stage {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  padding: 0 16px;
+}
+
+.mx-transcript-loading-emblem {
+  width: 84px;
+  height: 84px;
+  border-radius: 999px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: radial-gradient(
+    circle,
+    color-mix(in srgb, var(--mx-accent) 24%, transparent) 0%,
+    color-mix(in srgb, var(--mx-accent) 8%, transparent) 58%,
+    transparent 100%
+  );
+  animation: mx-loading-breathe 1.8s ease-in-out infinite;
+}
+
+.mx-transcript-loading-pill {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: var(--mx-mantle);
+  border: 1px solid var(--mx-hairline);
+  border-radius: 18px;
+  padding: 11px 16px;
+  max-width: min(320px, calc(100% - 32px));
+}
+
+.mx-transcript-loading-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.mx-transcript-loading-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--mx-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mx-transcript-loading-sub {
+  font-size: 11.5px;
+  color: var(--mx-subtext);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@keyframes mx-loading-breathe {
+  0%, 100% {
+    transform: scale(0.95);
+    opacity: 0.9;
+  }
+  50% {
+    transform: scale(1.04);
+    opacity: 1;
+  }
 }
 
 /* Host Switcher Pill & Menu */
