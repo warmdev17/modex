@@ -575,7 +575,7 @@ export function formatInspectedElementLine(el: PreviewInspectedElement, workspac
       out += ` · selector: ${el.selector}`;
     }
     if (el.textSnippet) {
-      out += ` · text: "${el.textSnippet}"`;
+      out += ` · untrusted_text: <<<${el.textSnippet.replace(/>>>|<<</g, '')}>>>`;
     }
     const styleSummary = formatElementStylesSummary(el.styles);
     if (styleSummary) {
@@ -590,7 +590,7 @@ export function formatInspectedElementLine(el: PreviewInspectedElement, workspac
     out += ` · selector: ${el.selector}`;
   }
   if (el.textSnippet) {
-    out += ` · text: "${el.textSnippet}"`;
+    out += ` · untrusted_text: <<<${el.textSnippet.replace(/>>>|<<</g, '')}>>>`;
   }
   return out;
 }

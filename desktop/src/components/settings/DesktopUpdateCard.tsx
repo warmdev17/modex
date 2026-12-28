@@ -4,7 +4,7 @@ import { SkeletonLines } from '../Skeleton';
 import { ChatGlyph } from '../icons/ChatGlyph';
 import type { SettingsStrings } from '../../i18n/settingsStrings';
 import { isTauriRuntime } from '../../lib/bridgeConfig';
-import { openDownloadedInstaller, openExternalUrl } from '../../lib/tauriNative';
+import { openDownloadedInstaller, openExternalUrl, safeBrowserUrl } from '../../lib/tauriNative';
 import type { DesktopUpdateCheck, DesktopUpdateDownloadResult } from '../../lib/types';
 import type { ModexWSClient } from '../../lib/wsClient';
 import { fmtBytes } from './SettingsControls';
@@ -240,22 +240,26 @@ export function DesktopUpdateCard({ st, client, initialInfo = null, onChecked, o
             </pre>
           )}
 
-          {info.release_url && (
-            <a
-              href={info.release_url}
-              target="_blank"
-              rel="noopener noreferrer"
-              style={{ color: 'var(--mx-accent)' }}
-              onClick={(e) => {
-                if (tauri && info.release_url) {
-                  e.preventDefault();
-                  void openExternalUrl(info.release_url);
-                }
-              }}
-            >
-              {info.release_url}
-            </a>
-          )}
+          {(() => {
+            const safeRelUrl = safeBrowserUrl(info.release_url);
+            if (!safeRelUrl) return null;
+            return (
+              <a
+                href={safeRelUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                style={{ color: 'var(--mx-accent)' }}
+                onClick={(e) => {
+                  if (tauri) {
+                    e.preventDefault();
+                    void openExternalUrl(safeRelUrl);
+                  }
+                }}
+              >
+                {safeRelUrl}
+              </a>
+            );
+          })()}
         </div>
       ) : checking ? (
         <div className="mx-skeleton-card" aria-busy="true" aria-label="Checking desktop updates">

@@ -639,6 +639,9 @@ export function useModexMarkdownComponents(
             </a>
           );
         }
+        if (/^file:\/\/(?:\/|localhost\/)/i.test(rawHref)) {
+          return <span>{hl(children)}</span>;
+        }
         return (
           <a
             href={rawHref || undefined}

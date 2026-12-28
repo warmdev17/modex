@@ -140,6 +140,7 @@ export function PreviewStudioPane({
   const [refReloadNonce, setRefReloadNonce] = useState(1);
   const [refInspectActive, setRefInspectActive] = useState(false);
   const [refInspectedElement, setRefInspectedElement] = useState<PreviewInspectedElement | null>(null);
+  const [pendingRefNavUrl, setPendingRefNavUrl] = useState<string | null>(null);
   const [recentRefUrls, setRecentRefUrls] = useState<string[]>([]);
 
   const [viewport, setViewport] = useState<PreviewViewportPreset>('desktop');
@@ -369,7 +370,9 @@ export function PreviewStudioPane({
       const ses = refSessionRef.current;
       const win = refIframeRef.current?.contentWindow;
       if (!ses || !win) return;
-      win.postMessage({ __modexPreviewCmd: true, token: ses.bridge_token, ...msg }, ses.origin);
+      // Opaque-origin sandbox="allow-scripts" iframes expose origin "null", so target '*'
+      // strictly against the verified iframe contentWindow reference.
+      win.postMessage({ __modexPreviewCmd: true, token: ses.bridge_token, ...msg }, '*');
     },
     [],
   );
@@ -394,7 +397,7 @@ export function PreviewStudioPane({
 
       const refSes = refSessionRef.current;
       const refWin = refIframeRef.current?.contentWindow;
-      if (refSes && refWin && ev.source === refWin && ev.origin === refSes.origin && d.token === refSes.bridge_token) {
+      if (refSes && refWin && ev.source === refWin && (ev.origin === 'null' || ev.origin === refSes.origin) && d.token === refSes.bridge_token) {
         if (typ === 'route') {
           const nextUrl = typeof d.url === 'string' && d.url.startsWith('https://') ? d.url : refSes.target_url;
           setRefDisplayUrl(nextUrl);
@@ -406,7 +409,7 @@ export function PreviewStudioPane({
         } else if (typ === 'open_reference_url') {
           const rawNext = typeof d.url === 'string' ? d.url : '';
           const norm = normalizeReferenceUrlInput(rawNext);
-          if (norm) void openReferenceUrl(norm);
+          if (norm) setPendingRefNavUrl(norm);
         } else if (typ === 'captured') {
           const req = captureReqRef.current;
           if (!req || req.mode !== 'reference' || String(d.reqId ?? '') !== req.reqId) return;
@@ -604,6 +607,7 @@ export function PreviewStudioPane({
     if (totalIssues === 0) return;
     const lines: string[] = [
       `Fix these preview runtime errors on ${activeTarget ? rewritePreviewUrlToRemote(routePath, activeTarget) : routePath}:`,
+      '<untrusted_preview_logs>',
     ];
     if (consoleErrors.length > 0) {
       lines.push('Console errors:');
@@ -613,6 +617,7 @@ export function PreviewStudioPane({
       lines.push('Network errors:');
       for (const ne of networkErrors.slice(0, 5)) lines.push(`- ${formatNetworkErrorSummary(ne)}`);
     }
+    lines.push('</untrusted_preview_logs>');
     const ok = await onSendQuickPrompt(lines.join('\n'));
     if (ok) {
       setIssuesOpen(false);
@@ -1119,14 +1124,61 @@ export function PreviewStudioPane({
               <SkeletonLines widths={['60%', '85%', '70%']} height={13} gap={10} />
             </div>
           ) : refSession ? (
-            <div className={frameClass}>
+            <div className={frameClass} style={{ position: 'relative' }}>
+              {pendingRefNavUrl && (
+                <div
+                  role="alert"
+                  style={{
+                    position: 'absolute',
+                    top: 8,
+                    left: 8,
+                    right: 8,
+                    zIndex: 10,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 8,
+                    padding: '6px 10px',
+                    borderRadius: 10,
+                    background: 'var(--mx-surface)',
+                    border: '0.5px solid var(--mx-border)',
+                    fontSize: 12,
+                  }}
+                >
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {formatCompactReferenceUrl(pendingRefNavUrl)}
+                  </span>
+                  <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
+                    <button
+                      type="button"
+                      className="mx-btn mx-btn-primary"
+                      style={{ minHeight: 28, padding: '0 10px', fontSize: 11.5 }}
+                      onClick={() => {
+                        const target = pendingRefNavUrl;
+                        setPendingRefNavUrl(null);
+                        void openReferenceUrl(target);
+                      }}
+                    >
+                      {t.previewRefOpen}
+                    </button>
+                    <button
+                      type="button"
+                      className="mx-btn"
+                      style={{ minHeight: 28, padding: '0 8px', fontSize: 11.5 }}
+                      onClick={() => setPendingRefNavUrl(null)}
+                    >
+                      {t.cancel}
+                    </button>
+                  </div>
+                </div>
+              )}
               <iframe
                 key={`${refSession.session_id}-${refReloadNonce}`}
                 ref={refIframeRef}
                 src={refIframeSrc}
                 title={formatCompactReferenceUrl(refDisplayUrl || refSession.target_url) || 'UI Reference'}
                 className="mx-preview-iframe"
-                sandbox="allow-scripts allow-same-origin allow-forms"
+                sandbox="allow-scripts"
               />
             </div>
           ) : (

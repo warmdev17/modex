@@ -124,6 +124,17 @@ func TestRewriteReferenceCSPHeaderValues(t *testing.T) {
 	if !strings.Contains(out[0], "'sha256-abc123='") || !strings.Contains(out[0], "default-src 'self'") {
 		t.Errorf("expected script hash & default-src kept, got %q", out[0])
 	}
+	if !strings.Contains(low, "form-action 'none'") || !strings.Contains(low, "frame-src 'none'") {
+		t.Errorf("expected form-action 'none' and frame-src 'none' injected, got %q", out[0])
+	}
+	stripped := metaSetCookieRe.ReplaceAllString(`<html><head><meta http-equiv="Set-Cookie" content="sid=1"></head></html>`, "")
+	if strings.Contains(strings.ToLower(stripped), "set-cookie") {
+		t.Errorf("expected meta Set-Cookie stripped, got %q", stripped)
+	}
+	tag, _ := buildReferenceBridgeScriptTag("tok", []string{"http://127.0.0.1:5173"}, "https://linear.app")
+	if !strings.Contains(tag, "document.currentScript") || !strings.Contains(tag, "removeChild") {
+		t.Errorf("expected bridge script tag to self-detach from DOM")
+	}
 }
 
 func TestReferencePreviewProxySecurityAndIndependence(t *testing.T) {

@@ -951,7 +951,7 @@ fn resolve_restart_executable(
 }
 
 #[cfg(unix)]
-fn build_relaunch_command(exe: &Path, current_pid: u32) -> (OsString, Vec<OsString>) {
+fn build_relaunch_command(exe: &Path, current_pid: u32) -> (OsString, Vec<OsString>, Vec<(OsString, OsString)>) {
     (
         OsString::from("sh"),
         vec![
@@ -963,11 +963,15 @@ fn build_relaunch_command(exe: &Path, current_pid: u32) -> (OsString, Vec<OsStri
             OsString::from(current_pid.to_string()),
             exe.as_os_str().to_os_string(),
         ],
+        vec![],
     )
 }
 
-#[cfg(windows)]
-fn build_relaunch_command(exe: &Path, current_pid: u32) -> (OsString, Vec<OsString>) {
+#[allow(dead_code)]
+fn build_windows_relaunch_command(
+    exe: &Path,
+    current_pid: u32,
+) -> (OsString, Vec<OsString>, Vec<(OsString, OsString)>) {
     (
         OsString::from("powershell"),
         vec![
@@ -976,18 +980,29 @@ fn build_relaunch_command(exe: &Path, current_pid: u32) -> (OsString, Vec<OsStri
             OsString::from("Hidden"),
             OsString::from("-Command"),
             OsString::from(
-                "param($p,$e); Wait-Process -Id $p -Timeout 5 -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 150; Start-Process -FilePath $e",
+                "Wait-Process -Id ([int]$env:MODEX_RESTART_PID) -Timeout 5 -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 150; Start-Process -FilePath $env:MODEX_RESTART_EXE",
             ),
-            OsString::from(current_pid.to_string()),
-            exe.as_os_str().to_os_string(),
+        ],
+        vec![
+            (OsString::from("MODEX_RESTART_PID"), OsString::from(current_pid.to_string())),
+            (OsString::from("MODEX_RESTART_EXE"), exe.as_os_str().to_os_string()),
         ],
     )
 }
 
+#[cfg(windows)]
+fn build_relaunch_command(
+    exe: &Path,
+    current_pid: u32,
+) -> (OsString, Vec<OsString>, Vec<(OsString, OsString)>) {
+    build_windows_relaunch_command(exe, current_pid)
+}
+
 fn spawn_detached_relaunch(exe: &Path, current_pid: u32) -> Result<(), String> {
-    let (program, args) = build_relaunch_command(exe, current_pid);
+    let (program, args, envs) = build_relaunch_command(exe, current_pid);
     let mut cmd = Command::new(program);
     cmd.args(args)
+        .envs(envs)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -1267,6 +1282,26 @@ pub fn validate_desktop_installer_path(raw_path: &str, cache_root: &Path) -> Res
     Ok(canon_file)
 }
 
+fn validate_external_http_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 2048 || trimmed.chars().any(|c| c.is_control()) {
+        return Err("invalid external URL".to_string());
+    }
+    let parsed = tauri::Url::parse(trimmed).map_err(|_| "invalid external URL".to_string())?;
+    match parsed.scheme() {
+        "http" | "https" => Ok(parsed.as_str().to_string()),
+        _ => Err("only http and https URLs are allowed".to_string()),
+    }
+}
+
+#[tauri::command]
+fn open_external_url(app: tauri::AppHandle, url: String) -> Result<(), String> {
+    let safe = validate_external_http_url(&url)?;
+    app.opener()
+        .open_url(safe, None::<&str>)
+        .map_err(|err| format!("failed opening external URL: {err}"))
+}
+
 #[tauri::command]
 fn open_downloaded_installer(
     app: tauri::AppHandle,
@@ -1384,6 +1419,7 @@ pub fn run() {
             set_close_to_tray,
             update_tray_state,
             take_pending_deep_links,
+            open_external_url,
             open_downloaded_installer
         ])
         .build(tauri::generate_context!())
@@ -1897,12 +1933,11 @@ mod tests {
     #[test]
     fn builds_relaunch_command_with_positional_args_and_no_shell_interpolation() {
         let weird = PathBuf::from("/tmp/modex 'quoted' $(touch pwn)/modex-desktop");
-        let (program, args) = build_relaunch_command(&weird, 4242);
+        let (program, args, envs) = build_relaunch_command(&weird, 4242);
         assert!(!program.is_empty());
-        assert!(args.iter().any(|a| a == "4242"));
-        assert!(args.iter().any(|a| a == weird.as_os_str()));
         #[cfg(unix)]
         {
+            assert!(envs.is_empty());
             assert_eq!(program, "sh");
             assert_eq!(args[0], "-c");
             assert!(!args[1].to_string_lossy().contains("quoted"));
@@ -1910,6 +1945,22 @@ mod tests {
             assert_eq!(args[3], "4242");
             assert_eq!(args[4], weird.as_os_str());
         }
+        let (wprog, wargs, wenvs) = build_windows_relaunch_command(&weird, 4242);
+        assert_eq!(wprog, "powershell");
+        assert!(wargs.iter().all(|a| !a.to_string_lossy().contains("quoted") && !a.to_string_lossy().contains("touch pwn")));
+        assert_eq!(wargs.last().unwrap(), "Wait-Process -Id ([int]$env:MODEX_RESTART_PID) -Timeout 5 -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 150; Start-Process -FilePath $env:MODEX_RESTART_EXE");
+        assert_eq!(wenvs[0], (OsString::from("MODEX_RESTART_PID"), OsString::from("4242")));
+        assert_eq!(wenvs[1], (OsString::from("MODEX_RESTART_EXE"), weird.as_os_str().to_os_string()));
+    }
+
+    #[test]
+    fn validates_external_http_urls_strictly() {
+        assert!(validate_external_http_url("https://modex.io.vn/docs").is_ok());
+        assert!(validate_external_http_url("http://127.0.0.1:3000/test").is_ok());
+        assert!(validate_external_http_url("file:///etc/passwd").is_err());
+        assert!(validate_external_http_url("javascript:alert(1)").is_err());
+        assert!(validate_external_http_url("smb://evil.example/share").is_err());
+        assert!(validate_external_http_url("https://example.com/\nfoo").is_err());
     }
 
     #[cfg(unix)]

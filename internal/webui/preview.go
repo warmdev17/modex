@@ -348,6 +348,8 @@ func buildPreviewBridgeScriptTag(bridgeToken string, parentOrigins []string) (st
 	tokenJS := marshalScriptSafeJSON(bridgeToken)
 	originsJS := marshalScriptSafeJSON(sorted)
 	scriptTemplate := `(function(){
+  var __cs = document.currentScript;
+  if (__cs && __cs.parentNode) __cs.parentNode.removeChild(__cs);
   if (window.__modexPreviewInstalled) return;
   window.__modexPreviewInstalled = true;
   var BRIDGE_TOKEN = __BRIDGE_TOKEN__;
