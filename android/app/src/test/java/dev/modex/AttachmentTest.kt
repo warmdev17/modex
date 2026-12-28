@@ -529,6 +529,13 @@ class AttachmentTest {
             pruneAttachmentPreviewCache(root, maxBytes = 20L * 1024L)
             assertNull("Older uploaded entry A must be evicted", findUploadedAttachmentCache(root, "host-a", attA))
             assertNotNull("Newer uploaded entry B must survive LRU prune", findUploadedAttachmentCache(root, "host-a", attB))
+
+            // Host-scoped eviction removes only host-a entries and preserves host-b.
+            val seededHostB = seedUploadedAttachmentCacheBytes(root, "host-b", attA, payload)
+            assertNotNull(seededHostB)
+            evictHostAttachmentPreviewCache(root, "host-a")
+            assertNull("host-a entry must be wiped", findUploadedAttachmentCache(root, "host-a", attB))
+            assertNotNull("host-b entry must survive host-a eviction", findUploadedAttachmentCache(root, "host-b", attA))
         } finally {
             source.delete()
             root.deleteRecursively()

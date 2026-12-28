@@ -257,11 +257,11 @@ func TestRouterInterruptRecoversUntrackedAndIdleTurns(t *testing.T) {
 				var completions []string
 				router := NewRouter(context.Background(), "", ws, t.TempDir())
 				defer router.Close()
-				router.emit = func(method string, params json.RawMessage) {
+				router.setEmit(func(method string, params json.RawMessage) {
 					if method == "turn/completed" {
 						completions = append(completions, string(params))
 					}
-				}
+				})
 				chat, err := router.registry.add("ses_1", ws, "", false)
 				if err != nil {
 					t.Fatal(err)
@@ -275,7 +275,7 @@ func TestRouterInterruptRecoversUntrackedAndIdleTurns(t *testing.T) {
 				_, handled, err := router.Handle(context.Background(), bridge.Command{
 					Method: "turn/interrupt",
 					Params: json.RawMessage(`{"thread_id":"` + chat.ID + `","turn_id":"u1"}`),
-				}, router.emit)
+				}, router.getEmit())
 				if !handled || err != nil {
 					t.Fatalf("handled=%v err=%v", handled, err)
 				}
@@ -289,7 +289,7 @@ func TestRouterInterruptRecoversUntrackedAndIdleTurns(t *testing.T) {
 				res, handled, err := router.Handle(context.Background(), bridge.Command{
 					Method: "threads/read",
 					Params: json.RawMessage(`{"thread_id":"` + chat.ID + `","include_turns":true}`),
-				}, router.emit)
+				}, router.getEmit())
 				if !handled || err != nil {
 					t.Fatalf("read handled=%v err=%v", handled, err)
 				}
@@ -321,11 +321,11 @@ func TestRouterInterruptRecoversUntrackedAndIdleTurns(t *testing.T) {
 		var completions []string
 		router := NewRouter(context.Background(), "", ws, t.TempDir())
 		defer router.Close()
-		router.emit = func(method string, params json.RawMessage) {
+		router.setEmit(func(method string, params json.RawMessage) {
 			if method == "turn/completed" {
 				completions = append(completions, string(params))
 			}
-		}
+		})
 		chat, err := router.registry.add("ses_1", ws, "", false)
 		if err != nil {
 			t.Fatal(err)
@@ -342,7 +342,7 @@ func TestRouterInterruptRecoversUntrackedAndIdleTurns(t *testing.T) {
 		if _, handled, err := router.Handle(context.Background(), bridge.Command{
 			Method: "turn/interrupt",
 			Params: json.RawMessage(`{"thread_id":"` + chat.ID + `","turn_id":"t1"}`),
-		}, router.emit); !handled || err != nil {
+		}, router.getEmit()); !handled || err != nil {
 			t.Fatalf("t1 interrupt: handled=%v err=%v", handled, err)
 		}
 		if _, active := synth.ActiveTurn("ses_1"); active || len(completions) != 1 {
@@ -355,7 +355,7 @@ func TestRouterInterruptRecoversUntrackedAndIdleTurns(t *testing.T) {
 		if _, handled, err := router.Handle(context.Background(), bridge.Command{
 			Method: "turn/interrupt",
 			Params: json.RawMessage(`{"thread_id":"` + chat.ID + `","turn_id":"t2"}`),
-		}, router.emit); !handled || err == nil || strings.Contains(strings.ToLower(err.Error()), "no longer active") {
+		}, router.getEmit()); !handled || err == nil || strings.Contains(strings.ToLower(err.Error()), "no longer active") {
 			t.Fatalf("t2 fresh interrupt should return transient retry error, got handled=%v err=%v", handled, err)
 		}
 		if _, active := synth.ActiveTurn("ses_1"); !active {
@@ -367,7 +367,7 @@ func TestRouterInterruptRecoversUntrackedAndIdleTurns(t *testing.T) {
 		if _, handled, err := router.Handle(context.Background(), bridge.Command{
 			Method: "turn/interrupt",
 			Params: json.RawMessage(`{"thread_id":"` + chat.ID + `","turn_id":"t2"}`),
-		}, router.emit); !handled || err != nil {
+		}, router.getEmit()); !handled || err != nil {
 			t.Fatalf("t2 stale interrupt: handled=%v err=%v", handled, err)
 		}
 		if _, active := synth.ActiveTurn("ses_1"); active || len(completions) != 2 {

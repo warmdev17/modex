@@ -32,6 +32,7 @@ const (
 
 var (
 	refSchemePrefixRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*:`)
+	metaSetCookieRe   = regexp.MustCompile(`(?i)<meta\b[^>]*\bhttp-equiv\s*=\s*["']?set-cookie["']?[^>]*>`)
 
 	blockedRefPrefixes = []netip.Prefix{
 		netip.MustParsePrefix("100.64.0.0/10"),   // CGNAT
@@ -353,7 +354,22 @@ func rewriteReferenceCSP(raw, scriptHashToken string) string {
 		}
 	}
 
-	return strings.Join(directives, "; ")
+	// Prevent untrusted reference pages from submitting forms or embedding nested frames.
+	filtered := make([]string, 0, len(directives)+2)
+	for _, d := range directives {
+		fields := strings.Fields(d)
+		if len(fields) == 0 {
+			continue
+		}
+		name := strings.ToLower(fields[0])
+		if name == "form-action" || name == "frame-src" {
+			continue
+		}
+		filtered = append(filtered, d)
+	}
+	filtered = append(filtered, "form-action 'none'", "frame-src 'none'")
+
+	return strings.Join(filtered, "; ")
 }
 
 func rewriteReferenceCSPHeaderValues(values []string, scriptHashToken string) []string {
@@ -380,6 +396,8 @@ func buildReferenceBridgeScriptTag(bridgeToken string, parentOrigins []string, t
 	originsJS := marshalScriptSafeJSON(sorted)
 	originJS := marshalScriptSafeJSON(targetOrigin)
 	scriptTemplate := `(function(){
+  var __cs = document.currentScript;
+  if (__cs && __cs.parentNode) __cs.parentNode.removeChild(__cs);
   if (window.__modexRefPreviewInstalled) return;
   window.__modexRefPreviewInstalled = true;
   var BRIDGE_TOKEN = __BRIDGE_TOKEN__;
@@ -1086,6 +1104,9 @@ func (s *Server) handleOpenReferencePreview(w http.ResponseWriter, r *http.Reque
 			if resp.StatusCode == http.StatusSwitchingProtocols || resp.StatusCode == http.StatusNoContent || resp.StatusCode == http.StatusNotModified {
 				return nil
 			}
+			// Opaque sandbox="allow-scripts" iframes use null origin; allow read-only CORS
+			// (cookies are stripped) so CSS/fonts/capture continue working cleanly.
+			resp.Header.Set("Access-Control-Allow-Origin", "*")
 			isHead := resp.Request != nil && resp.Request.Method == http.MethodHead
 			ct := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Type")))
 			if !strings.HasPrefix(ct, "text/html") {
@@ -1095,16 +1116,23 @@ func (s *Server) handleOpenReferencePreview(w http.ResponseWriter, r *http.Reque
 			if isHead {
 				hashTok = ""
 			}
+			hasCSP := false
 			for _, hdrName := range []string{"Content-Security-Policy", "Content-Security-Policy-Report-Only"} {
 				vals := resp.Header.Values(hdrName)
 				if len(vals) == 0 {
 					continue
+				}
+				if hdrName == "Content-Security-Policy" {
+					hasCSP = true
 				}
 				patchedVals := rewriteReferenceCSPHeaderValues(vals, hashTok)
 				resp.Header.Del(hdrName)
 				for _, v := range patchedVals {
 					resp.Header.Add(hdrName, v)
 				}
+			}
+			if !hasCSP {
+				resp.Header.Set("Content-Security-Policy", "form-action 'none'; frame-src 'none'")
 			}
 			if isHead {
 				return nil
@@ -1139,7 +1167,8 @@ func (s *Server) handleOpenReferencePreview(w http.ResponseWriter, r *http.Reque
 				decompressed = true
 			}
 
-			patched := injectPreviewScriptHTML(htmlBody, scriptTag)
+			stripped := metaSetCookieRe.ReplaceAll(htmlBody, nil)
+			patched := injectPreviewScriptHTML(stripped, scriptTag)
 			resp.Body = io.NopCloser(bytes.NewReader(patched))
 			resp.ContentLength = int64(len(patched))
 			resp.Header.Set("Content-Length", strconv.Itoa(len(patched)))

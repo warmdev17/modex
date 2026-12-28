@@ -76,7 +76,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 internal object AttachmentImageMemoryCache {
-    private const val MAX_BYTES = 8 * 1024 * 1024
+    internal val MAX_BYTES: Int = ((Runtime.getRuntime().maxMemory() / 16L)
+        .coerceIn(8L * 1024L * 1024L, 24L * 1024L * 1024L)).toInt()
     private val cache = object : android.util.LruCache<String, androidx.compose.ui.graphics.ImageBitmap>(MAX_BYTES) {
         override fun sizeOf(key: String, value: androidx.compose.ui.graphics.ImageBitmap): Int =
             (value.width.toLong() * value.height.toLong() * 4L).coerceIn(1L, MAX_BYTES.toLong()).toInt()
@@ -88,6 +89,13 @@ internal object AttachmentImageMemoryCache {
         val bytes = bitmap.width.toLong() * bitmap.height.toLong() * 4L
         if (bytes in 1L..MAX_BYTES.toLong()) {
             cache.put(key, bitmap)
+        }
+    }
+    fun evictHost(host: String) {
+        if (host.isBlank()) return
+        val prefix = "$host\n"
+        cache.snapshot().keys.forEach { k ->
+            if (k.startsWith(prefix)) cache.remove(k)
         }
     }
     fun clear() {

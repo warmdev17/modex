@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/warmdev/modex/internal/bridge"
@@ -62,7 +63,7 @@ type Router struct {
 	processCtx           context.Context
 	processCancel        context.CancelFunc
 	processStarting      chan struct{}
-	lastManagedActivity  time.Time
+	lastManagedActivity  atomic.Int64
 	idleProcessTTL       time.Duration
 	idleReaperStarted    bool
 	reapWG               sync.WaitGroup
@@ -76,7 +77,7 @@ type Router struct {
 	externalHTTP         *http.Client
 	externalWorkspaces   map[string]*managedWorkspace
 	subagents            map[string]subagentRef
-	emit                 func(string, json.RawMessage)
+	emitFn               atomic.Pointer[func(string, json.RawMessage)]
 	readinessTTL         time.Duration
 	readinessMu          sync.Mutex
 	readinessCache       map[string]readinessCacheEntry
@@ -256,35 +257,61 @@ func (r *Router) runIdleReaper(initialTTL time.Duration) {
 	}
 }
 
+func (r *Router) setEmit(fn func(string, json.RawMessage)) {
+	if fn == nil {
+		r.emitFn.Store(nil)
+		return
+	}
+	f := fn
+	r.emitFn.Store(&f)
+}
+
+func (r *Router) getEmit() func(string, json.RawMessage) {
+	if p := r.emitFn.Load(); p != nil {
+		return *p
+	}
+	return nil
+}
+
+func (r *Router) touchManagedActivity() {
+	r.lastManagedActivity.Store(time.Now().UnixNano())
+}
+
 // ReapIdleProcessNow shuts down the managed OpenCode server if it has been idle
 // for at least idleProcessTTL with no active work, pending decisions, or native leases.
+// It never holds Router.mu across workspace sub-locks (synth, decisions, stream.nativeMu)
+// so concurrent callbacks into emitEventForSource cannot trigger ABBA deadlocks.
 func (r *Router) ReapIdleProcessNow() bool {
 	if r == nil {
 		return false
 	}
 	r.mu.Lock()
 	ttl := r.idleProcessTTL
-	if r.closing || ttl <= 0 || r.process == nil || r.processStarting != nil {
+	lastActivity := r.lastManagedActivity.Load()
+	if r.closing || ttl <= 0 || r.process == nil || r.processStarting != nil || lastActivity <= 0 {
 		r.mu.Unlock()
 		return false
 	}
-	if r.lastManagedActivity.IsZero() || time.Since(r.lastManagedActivity) < ttl {
+	if time.Since(time.Unix(0, lastActivity)) < ttl {
 		r.mu.Unlock()
 		return false
 	}
+	proc := r.process
 	ws := make([]*managedWorkspace, 0, len(r.workspaces))
+	wsSet := make(map[*managedWorkspace]struct{}, len(r.workspaces))
 	for _, w := range r.workspaces {
 		if w != nil {
 			ws = append(ws, w)
+			wsSet[w] = struct{}{}
 		}
 	}
+	r.mu.Unlock()
+
 	for _, w := range ws {
 		if w.synth != nil && w.synth.HasActiveWork() {
-			r.mu.Unlock()
 			return false
 		}
 		if w.decisions != nil && w.decisions.HasAnyPending() {
-			r.mu.Unlock()
 			return false
 		}
 		if w.stream != nil {
@@ -298,9 +325,23 @@ func (r *Router) ReapIdleProcessNow() bool {
 			}
 			w.stream.nativeMu.Unlock()
 			if busy {
-				r.mu.Unlock()
 				return false
 			}
+		}
+	}
+
+	r.mu.Lock()
+	if r.closing || r.process != proc || r.processStarting != nil || r.lastManagedActivity.Load() != lastActivity || len(r.workspaces) != len(ws) {
+		r.mu.Unlock()
+		return false
+	}
+	for _, w := range r.workspaces {
+		if w == nil {
+			continue
+		}
+		if _, checked := wsSet[w]; !checked {
+			r.mu.Unlock()
+			return false
 		}
 	}
 	p := r.process
@@ -560,7 +601,7 @@ func (r *Router) workspace(path string) (*managedWorkspace, error) {
 			r.workspaces = map[string]*managedWorkspace{}
 		}
 		if w := r.workspaces[path]; w != nil {
-			r.lastManagedActivity = time.Now()
+			r.touchManagedActivity()
 			r.mu.Unlock()
 			return w, nil
 		}
@@ -571,7 +612,7 @@ func (r *Router) workspace(path string) (*managedWorkspace, error) {
 			}
 			w := r.newWorkspaceLocked(sourceManaged, path, r.process.BaseURL(), r.process.Client(), pCtx)
 			r.workspaces[path] = w
-			r.lastManagedActivity = time.Now()
+			r.touchManagedActivity()
 			r.mu.Unlock()
 			return w, nil
 		}
@@ -620,7 +661,7 @@ func (r *Router) workspace(path string) (*managedWorkspace, error) {
 			r.workspaces = map[string]*managedWorkspace{}
 		}
 		if w := r.workspaces[path]; w != nil {
-			r.lastManagedActivity = time.Now()
+			r.touchManagedActivity()
 			r.mu.Unlock()
 			return w, nil
 		}
@@ -630,7 +671,7 @@ func (r *Router) workspace(path string) (*managedWorkspace, error) {
 		}
 		w := r.newWorkspaceLocked(sourceManaged, path, r.process.BaseURL(), r.process.Client(), pCtx)
 		r.workspaces[path] = w
-		r.lastManagedActivity = time.Now()
+		r.touchManagedActivity()
 		r.mu.Unlock()
 		return w, nil
 	}
@@ -656,9 +697,7 @@ func (r *Router) emitEvent(workspace, method string, raw json.RawMessage) {
 }
 func (r *Router) emitEventForSource(source, workspace, method string, raw json.RawMessage) {
 	if source == sourceManaged {
-		r.mu.Lock()
-		r.lastManagedActivity = time.Now()
-		r.mu.Unlock()
+		r.touchManagedActivity()
 	}
 	var p map[string]any
 	if json.Unmarshal(raw, &p) != nil {
@@ -703,10 +742,7 @@ func (r *Router) emitEventForSource(source, workspace, method string, raw json.R
 	if err != nil {
 		return
 	}
-	r.mu.Lock()
-	emit := r.emit
-	r.mu.Unlock()
-	if emit != nil {
+	if emit := r.getEmit(); emit != nil {
 		emit(method, encoded)
 	}
 }
@@ -953,8 +989,8 @@ func (r *Router) handleInternal(ctx context.Context, cmd bridge.Command, emit fu
 	id := str("thread_id")
 	decision := str("decision_id")
 	if cmd.Method == "client/attached" {
+		r.setEmit(emit)
 		r.mu.Lock()
-		r.emit = emit
 		ws := make([]*managedWorkspace, 0, len(r.workspaces)+len(r.externalWorkspaces))
 		for _, w := range r.workspaces {
 			ws = append(ws, w)
@@ -971,9 +1007,7 @@ func (r *Router) handleInternal(ctx context.Context, cmd bridge.Command, emit fu
 		return nil, false, nil
 	}
 	if strings.HasPrefix(id, subagentPrefix) || strings.HasPrefix(decision, subagentPrefix) {
-		r.mu.Lock()
-		r.emit = emit
-		r.mu.Unlock()
+		r.setEmit(emit)
 		if r.loadErr != nil {
 			return nil, true, r.loadErr
 		}
@@ -982,9 +1016,7 @@ func (r *Router) handleInternal(ctx context.Context, cmd bridge.Command, emit fu
 	if !(cmd.Method == "threads/start" && agent == "opencode") && !(cmd.Method == "models/list" && agent == "opencode") && !strings.HasPrefix(id, "oc:") && !strings.HasPrefix(decision, "oc:") {
 		return nil, false, nil
 	}
-	r.mu.Lock()
-	r.emit = emit
-	r.mu.Unlock()
+	r.setEmit(emit)
 	if r.loadErr != nil {
 		return nil, true, r.loadErr
 	}

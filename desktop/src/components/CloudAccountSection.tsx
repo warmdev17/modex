@@ -18,7 +18,7 @@ import { Skeleton, SkeletonLines } from './Skeleton';
 import type { Dict } from '../i18n/strings';
 import type { SettingsStrings } from '../i18n/settingsStrings';
 import { isTauriRuntime } from '../lib/bridgeConfig';
-import { openExternalUrl } from '../lib/tauriNative';
+import { openExternalUrl, safeBrowserUrl } from '../lib/tauriNative';
 import type {
   CloudHostLinkResponse,
   CloudLoginStatusResponse,
@@ -48,23 +48,6 @@ function shortenFingerprint(fp?: string): string {
   const clean = (fp ?? '').trim();
   if (clean.length <= 24) return clean;
   return `${clean.slice(0, 16)}…${clean.slice(-6)}`;
-}
-
-function safeBrowserUrl(raw?: string): string | undefined {
-  const trimmed = (raw ?? '').trim();
-  if (!trimmed) return undefined;
-  try {
-    const u = new URL(trimmed);
-    if (u.username || u.password) return undefined;
-    const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
-    if (u.protocol === 'https:') return u.toString();
-    if (u.protocol === 'http:' && (host === '127.0.0.1' || host === 'localhost' || host === '::1')) {
-      return u.toString();
-    }
-    return undefined;
-  } catch {
-    return undefined;
-  }
 }
 
 function normalizeControlBase(raw?: string): string {

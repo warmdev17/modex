@@ -53,6 +53,59 @@ internal fun onTranscriptDiffExpanded(
     showPreviousPrompt = false,
 )
 
+internal data class PreviousPromptScrollDecision(
+    val accumulatedPx: Int,
+    val scrolledUp: Boolean,
+    val scrolledDown: Boolean,
+)
+
+internal fun computeReversedScrollDeltaPx(
+    prevIndex: Int,
+    prevOffset: Int,
+    prevItemSize: Int,
+    curIndex: Int,
+    curOffset: Int,
+    curItemSize: Int,
+    fallbackJumpPx: Int,
+): Int {
+    val safeFallback = fallbackJumpPx.coerceAtLeast(1)
+    return when {
+        curIndex == prevIndex -> curOffset - prevOffset
+        curIndex == prevIndex + 1 ->
+            if (prevItemSize > 0) ((prevItemSize - prevOffset).coerceAtLeast(0) + curOffset).coerceAtLeast(1) else safeFallback
+        curIndex == prevIndex - 1 ->
+            if (curItemSize > 0) -(((curItemSize - curOffset).coerceAtLeast(0) + prevOffset).coerceAtLeast(1)) else -safeFallback
+        curIndex > prevIndex + 1 -> safeFallback
+        else -> -safeFallback
+    }
+}
+
+internal fun advancePreviousPromptScrollHysteresis(
+    currentlyShown: Boolean,
+    accumulatedPx: Int,
+    deltaPx: Int,
+    showUpThresholdPx: Int,
+    hideDownThresholdPx: Int,
+): PreviousPromptScrollDecision {
+    if (deltaPx == 0) {
+        return PreviousPromptScrollDecision(accumulatedPx, scrolledUp = false, scrolledDown = false)
+    }
+    if (!currentlyShown) {
+        val next = (accumulatedPx.coerceAtLeast(0) + deltaPx).coerceAtLeast(0)
+        return if (next >= showUpThresholdPx.coerceAtLeast(1)) {
+            PreviousPromptScrollDecision(accumulatedPx = 0, scrolledUp = true, scrolledDown = false)
+        } else {
+            PreviousPromptScrollDecision(accumulatedPx = next, scrolledUp = false, scrolledDown = false)
+        }
+    }
+    val next = (accumulatedPx.coerceAtMost(0) + deltaPx).coerceAtMost(0)
+    return if (next <= -hideDownThresholdPx.coerceAtLeast(1)) {
+        PreviousPromptScrollDecision(accumulatedPx = 0, scrolledUp = false, scrolledDown = true)
+    } else {
+        PreviousPromptScrollDecision(accumulatedPx = next, scrolledUp = false, scrolledDown = false)
+    }
+}
+
 internal fun reduceTranscriptScrollState(
     state: TranscriptScrollOverlayState,
     inProgress: Boolean,
@@ -462,9 +515,14 @@ internal fun ChatPane(
             )
         }
     }
-    LaunchedEffect(selected, promptJump.active) {
+    LaunchedEffect(selected, promptJump.active, density) {
+        val showUpThresholdPx = with(density) { 64.dp.roundToPx() }
+        val hideDownThresholdPx = with(density) { 48.dp.roundToPx() }
+        val fallbackJumpPx = maxOf(showUpThresholdPx, hideDownThresholdPx)
         var prevIndex = scroll.firstVisibleItemIndex
         var prevOffset = scroll.firstVisibleItemScrollOffset
+        var prevItemSize = scroll.layoutInfo.visibleItemsInfo.firstOrNull { it.index == prevIndex }?.size ?: 0
+        var accumulatedPx = 0
         var wasInProgress = false
         snapshotFlow {
             if (autoScrolling || anchoringScroll) null else Triple(
@@ -476,14 +534,36 @@ internal fun ChatPane(
             if (gesture == null) {
                 prevIndex = scroll.firstVisibleItemIndex
                 prevOffset = scroll.firstVisibleItemScrollOffset
+                prevItemSize = scroll.layoutInfo.visibleItemsInfo.firstOrNull { it.index == prevIndex }?.size ?: 0
+                accumulatedPx = 0
                 wasInProgress = false
                 return@collect
             }
             val (inProgress, canScrollDown, pos) = gesture
             val (curIndex, curOffset) = pos
+            val curItemSize = scroll.layoutInfo.visibleItemsInfo.firstOrNull { it.index == curIndex }?.size ?: 0
             // In reverseLayout = true, higher index / larger offset moves visually UP toward older history.
-            val scrolledUp = curIndex > prevIndex || (curIndex == prevIndex && curOffset > prevOffset)
-            val scrolledDown = curIndex < prevIndex || (curIndex == prevIndex && curOffset < prevOffset)
+            val deltaPx = computeReversedScrollDeltaPx(
+                prevIndex = prevIndex,
+                prevOffset = prevOffset,
+                prevItemSize = prevItemSize,
+                curIndex = curIndex,
+                curOffset = curOffset,
+                curItemSize = curItemSize,
+                fallbackJumpPx = fallbackJumpPx,
+            )
+            val decision = if (!canScrollDown || (!inProgress && !wasInProgress)) {
+                PreviousPromptScrollDecision(accumulatedPx = 0, scrolledUp = false, scrolledDown = false)
+            } else {
+                advancePreviousPromptScrollHysteresis(
+                    currentlyShown = scrollState.showPreviousPrompt,
+                    accumulatedPx = accumulatedPx,
+                    deltaPx = deltaPx,
+                    showUpThresholdPx = showUpThresholdPx,
+                    hideDownThresholdPx = hideDownThresholdPx,
+                )
+            }
+            accumulatedPx = decision.accumulatedPx
             val lastVisible = scroll.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
             val atTop = scroll.layoutInfo.totalItemsCount > 0 && lastVisible >= scroll.layoutInfo.totalItemsCount - 1
             scrollState = reduceTranscriptScrollState(
@@ -491,13 +571,14 @@ internal fun ChatPane(
                 inProgress = inProgress,
                 wasInProgress = wasInProgress,
                 canScrollForward = canScrollDown,
-                scrolledUp = scrolledUp,
-                scrolledDown = scrolledDown,
+                scrolledUp = decision.scrolledUp,
+                scrolledDown = decision.scrolledDown,
                 atTop = atTop,
                 promptJumpActive = promptJump.active,
             )
             prevIndex = curIndex
             prevOffset = curOffset
+            prevItemSize = curItemSize
             wasInProgress = inProgress
         }
     }

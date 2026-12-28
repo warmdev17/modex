@@ -1,7 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
-import { openUrl } from '@tauri-apps/plugin-opener';
 import { isTauriRuntime } from './bridgeConfig';
 import type { NotificationClickPayload } from './notifications';
 
@@ -46,13 +45,30 @@ export function isExternalHttpUrl(rawUrl: string): boolean {
   }
 }
 
+export function safeBrowserUrl(raw?: string): string | undefined {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed) return undefined;
+  try {
+    const u = new URL(trimmed);
+    if (u.username || u.password) return undefined;
+    const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    if (u.protocol === 'https:') return u.toString();
+    if (u.protocol === 'http:' && (host === '127.0.0.1' || host === 'localhost' || host === '::1')) {
+      return u.toString();
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function openExternalUrl(rawUrl: string): Promise<boolean> {
   if (!isExternalHttpUrl(rawUrl)) {
     return false;
   }
   const safe = new URL(rawUrl).toString();
   if (isTauriRuntime()) {
-    await openUrl(safe);
+    await invoke('open_external_url', { url: safe });
     return true;
   }
   if (typeof window !== 'undefined' && typeof window.open === 'function') {

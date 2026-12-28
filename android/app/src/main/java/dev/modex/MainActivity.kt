@@ -81,7 +81,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-        handleLaunchIntent(intent, consumeShare = savedInstanceState == null)
+        handleLaunchIntent(intent, consumeShare = savedInstanceState == null, consumeAuth = savedInstanceState == null)
         val app = application as ModexApplication
         val initialSystemDark = isSystemDarkConfiguration(resources.configuration)
         val initialPalette = resolveThemeAndSyntax(
@@ -184,7 +184,15 @@ class MainActivity : ComponentActivity() {
         super.onPause()
     }
 
-    private fun handleLaunchIntent(intent: android.content.Intent?, consumeShare: Boolean = true) {
+    private val consumedOAuthTickets = object : LinkedHashSet<String>() {
+        override fun toString(): String = super.toString()
+    }
+
+    private fun handleLaunchIntent(
+        intent: android.content.Intent?,
+        consumeShare: Boolean = true,
+        consumeAuth: Boolean = true,
+    ) {
         val app = application as ModexApplication
         notificationTargetFromIntent(intent)?.let { target ->
             app.pendingNotificationTarget = target
@@ -194,11 +202,18 @@ class MainActivity : ComponentActivity() {
                 ModexShareQueue.pendingSharePayload = payload
             }
         }
+        if (!consumeAuth) return
         val data = intent?.data ?: return
         if (data.scheme == "modex" && data.host == "auth") {
             val ticket = data.getQueryParameter("ticket").orEmpty()
-            if (ticket.isNotBlank()) {
-                app.cloudAccount.completeOAuthTicket(ticket)
+            val clientState = data.getQueryParameter("client_state").orEmpty()
+            intent.data = null
+            if (ticket.isNotBlank() && consumedOAuthTickets.add(ticket)) {
+                while (consumedOAuthTickets.size > 32) {
+                    val it = consumedOAuthTickets.iterator()
+                    if (it.hasNext()) { it.next(); it.remove() } else break
+                }
+                app.cloudAccount.completeOAuthTicket(ticket, clientState)
             }
         }
     }

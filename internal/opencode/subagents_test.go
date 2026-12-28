@@ -386,16 +386,16 @@ func TestRouterSubagentReadOnlyWorkspaceIsolationLazyLookupAndEventRewriting(t *
 			wsA: {client: client, synth: synth, stream: stream},
 			wsB: {client: NewClient(server.URL, server.Client(), wsB), synth: NewSynthesizer(wsB, nil)},
 		},
-		emit: func(_ string, raw json.RawMessage) {
-			var m map[string]any
-			_ = json.Unmarshal(raw, &m)
-			emitted = append(emitted, m)
-		},
 	}
+	router.setEmit(func(_ string, raw json.RawMessage) {
+		var m map[string]any
+		_ = json.Unmarshal(raw, &m)
+		emitted = append(emitted, m)
+	})
 
 	// 1. Parent threads/read rewrites targets to oc-sub:<child> and starts watching active child.
 	parentParams, _ := json.Marshal(map[string]any{"thread_id": parentChat.ID, "workspace": wsA, "include_turns": true, "limit": 10})
-	parentRaw, handled, err := router.Handle(context.Background(), bridge.Command{Method: "threads/read", Params: parentParams}, router.emit)
+	parentRaw, handled, err := router.Handle(context.Background(), bridge.Command{Method: "threads/read", Params: parentParams}, router.getEmit())
 	if !handled || err != nil {
 		t.Fatalf("parent threads/read failed: handled=%v err=%v", handled, err)
 	}
@@ -418,7 +418,7 @@ func TestRouterSubagentReadOnlyWorkspaceIsolationLazyLookupAndEventRewriting(t *
 
 	// 2. Reading oc-sub:ses_c1 succeeds, rewrites thread id/agent, and supports pagination.
 	subParams, _ := json.Marshal(map[string]any{"thread_id": "oc-sub:ses_c1", "workspace": wsA, "include_turns": true, "limit": 10})
-	subRaw, handled, err := router.Handle(context.Background(), bridge.Command{Method: "threads/read", Params: subParams}, router.emit)
+	subRaw, handled, err := router.Handle(context.Background(), bridge.Command{Method: "threads/read", Params: subParams}, router.getEmit())
 	if !handled || err != nil {
 		t.Fatalf("subagent threads/read failed: handled=%v err=%v", handled, err)
 	}
@@ -430,7 +430,7 @@ func TestRouterSubagentReadOnlyWorkspaceIsolationLazyLookupAndEventRewriting(t *
 
 	// 3. Mutations (including decision/respond) on oc-sub:ses_c1 are strictly rejected.
 	for _, method := range []string{"turn/start", "turn/steer", "turn/interrupt", "threads/mode", "threads/delete", "threads/rename", "threads/archive"} {
-		_, handled, err := router.Handle(context.Background(), bridge.Command{Method: method, Params: subParams}, router.emit)
+		_, handled, err := router.Handle(context.Background(), bridge.Command{Method: method, Params: subParams}, router.getEmit())
 		if !handled || err == nil || !strings.Contains(err.Error(), "read-only") {
 			t.Fatalf("%s on subagent must fail read-only: handled=%v err=%v", method, handled, err)
 		}
@@ -438,7 +438,7 @@ func TestRouterSubagentReadOnlyWorkspaceIsolationLazyLookupAndEventRewriting(t *
 	if _, handled, err := router.Handle(context.Background(), bridge.Command{
 		Method: "decision/respond",
 		Params: json.RawMessage(`{"decision_id":"oc-sub:ses_c1/req_1","result":{"decision":"accept"}}`),
-	}, router.emit); !handled || err == nil || !strings.Contains(err.Error(), "read-only") {
+	}, router.getEmit()); !handled || err == nil || !strings.Contains(err.Error(), "read-only") {
 		t.Fatalf("decision/respond on oc-sub must fail read-only: handled=%v err=%v", handled, err)
 	}
 
@@ -454,13 +454,13 @@ func TestRouterSubagentReadOnlyWorkspaceIsolationLazyLookupAndEventRewriting(t *
 		`{"thread_id":"oc-sub:a%20b"}`,
 		`{"thread_id":"oc-sub:bad\u001bctrl"}`,
 	} {
-		_, handled, err := router.Handle(context.Background(), bridge.Command{Method: "threads/read", Params: json.RawMessage(bad)}, router.emit)
+		_, handled, err := router.Handle(context.Background(), bridge.Command{Method: "threads/read", Params: json.RawMessage(bad)}, router.getEmit())
 		if !handled || err == nil {
 			t.Fatalf("invalid id %s must fail: handled=%v err=%v", bad, handled, err)
 		}
 	}
 	wrongWS, _ := json.Marshal(map[string]any{"thread_id": "oc-sub:ses_c1", "workspace": wsB})
-	if _, handled, err := router.Handle(context.Background(), bridge.Command{Method: "threads/read", Params: wrongWS}, router.emit); !handled || err == nil {
+	if _, handled, err := router.Handle(context.Background(), bridge.Command{Method: "threads/read", Params: wrongWS}, router.getEmit()); !handled || err == nil {
 		t.Fatalf("cross-workspace read must fail: handled=%v err=%v", handled, err)
 	}
 
@@ -469,12 +469,12 @@ func TestRouterSubagentReadOnlyWorkspaceIsolationLazyLookupAndEventRewriting(t *
 	router.subagents = nil
 	router.mu.Unlock()
 	noWSParams, _ := json.Marshal(map[string]any{"thread_id": "oc-sub:ses_c1", "include_turns": true, "limit": 10})
-	if _, handled, err := router.Handle(context.Background(), bridge.Command{Method: "threads/read", Params: noWSParams}, router.emit); !handled || err != nil {
+	if _, handled, err := router.Handle(context.Background(), bridge.Command{Method: "threads/read", Params: noWSParams}, router.getEmit()); !handled || err != nil {
 		t.Fatalf("post-restart lazy lookup without workspace failed: handled=%v err=%v", handled, err)
 	}
 	// Orphan child (whose parentID is not in registry) must still be rejected.
 	orphanParams, _ := json.Marshal(map[string]any{"thread_id": "oc-sub:ses_orphan", "workspace": wsA})
-	if _, handled, err := router.Handle(context.Background(), bridge.Command{Method: "threads/read", Params: orphanParams}, router.emit); !handled || err == nil {
+	if _, handled, err := router.Handle(context.Background(), bridge.Command{Method: "threads/read", Params: orphanParams}, router.getEmit()); !handled || err == nil {
 		t.Fatalf("orphan subagent must be rejected: handled=%v err=%v", handled, err)
 	}
 
@@ -500,7 +500,7 @@ func TestRouterSubagentReadOnlyWorkspaceIsolationLazyLookupAndEventRewriting(t *
 	if _, ok := router.registerSubagent(parentChat, "ses_c_after_delete"); ok {
 		t.Fatalf("deleted parent must not allow subagent registration")
 	}
-	if _, handled, err := router.Handle(context.Background(), bridge.Command{Method: "threads/read", Params: subParams}, router.emit); !handled || err == nil {
+	if _, handled, err := router.Handle(context.Background(), bridge.Command{Method: "threads/read", Params: subParams}, router.getEmit()); !handled || err == nil {
 		t.Fatalf("cached subagent of deleted parent must be rejected: handled=%v err=%v", handled, err)
 	}
 	router.pruneSubagentsForParent(parentChat.ID)

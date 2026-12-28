@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -148,20 +149,47 @@ func loadWorkspaceFilesSnapshot(ctx context.Context, root string) workspaceFiles
 	return snap
 }
 
+func cleanIndexGitEnv() []string {
+	env := make([]string, 0, len(os.Environ())+1)
+	for _, entry := range os.Environ() {
+		if strings.HasPrefix(entry, "GIT_") {
+			continue
+		}
+		env = append(env, entry)
+	}
+	return append(env, "GIT_TERMINAL_PROMPT=0")
+}
+
 func indexWorkspaceViaGit(ctx context.Context, root string) ([]WorkspaceFileEntry, bool, bool) {
 	if _, err := os.Stat(filepath.Join(root, ".git")); err != nil {
 		return nil, false, false
 	}
 	gitCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(gitCtx, "git", "-C", root, "ls-files", "--cached", "--others", "--exclude-standard", "-z")
-	out, err := cmd.Output()
+	cmd := exec.CommandContext(gitCtx, "git", "-c", "core.fsmonitor=false", "-C", root, "ls-files", "--cached", "--others", "--exclude-standard", "-z")
+	cmd.Env = cleanIndexGitEnv()
+	stdout, err := cmd.StdoutPipe()
 	if err != nil {
+		return nil, false, false
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, false, false
+	}
+	const maxIndexStdoutBytes = 8 * 1024 * 1024
+	out, readErr := io.ReadAll(io.LimitReader(stdout, maxIndexStdoutBytes+1))
+	hitByteLimit := int64(len(out)) > maxIndexStdoutBytes
+	if hitByteLimit {
+		out = out[:maxIndexStdoutBytes]
+		cancel()
+	}
+	_ = stdout.Close()
+	waitErr := cmd.Wait()
+	if readErr != nil || (waitErr != nil && !hitByteLimit) {
 		return nil, false, false
 	}
 	parts := bytes.Split(out, []byte{0})
 	entries := make([]WorkspaceFileEntry, 0, min(len(parts), workspaceFilesMaxIndex))
-	truncated := false
+	truncated := hitByteLimit
 	for _, raw := range parts {
 		if len(raw) == 0 {
 			continue

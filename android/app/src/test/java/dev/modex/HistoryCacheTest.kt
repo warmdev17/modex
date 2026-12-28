@@ -412,6 +412,56 @@ class HistoryCacheTest {
         assertFalse(jumpedIdleBottom.showPreviousPrompt)
     }
 
+    @Test fun previousPromptScrollHysteresisIgnoresJitterAndRequiresSustainedTravel() {
+        val showThreshold = 64
+        val hideThreshold = 48
+
+        // 1. Small upward scroll < 64px does not reveal the pill.
+        var decision = advancePreviousPromptScrollHysteresis(false, 0, 20, showThreshold, hideThreshold)
+        assertFalse(decision.scrolledUp)
+        assertFalse(decision.scrolledDown)
+        assertEquals(20, decision.accumulatedPx)
+
+        // 2. Sustained upward scroll with interleaved small downward tremors still reaches 64px cleanly.
+        var acc = 0
+        var shown = false
+        for (delta in listOf(30, -8, 25, -5, 30)) {
+            val step = advancePreviousPromptScrollHysteresis(shown, acc, delta, showThreshold, hideThreshold)
+            acc = step.accumulatedPx
+            if (step.scrolledUp) shown = true
+        }
+        assertTrue("Expected sustained noisy upward drag to reveal pill", shown)
+        assertEquals(0, acc)
+
+        // 3. Once shown, repeated small downward jitters never flicker the pill off.
+        for (delta in listOf(-10, 5, -15, 20, -20)) {
+            decision = advancePreviousPromptScrollHysteresis(true, acc, delta, showThreshold, hideThreshold)
+            acc = decision.accumulatedPx
+            assertFalse("Expected jitter delta=$delta NOT to hide pill (acc=$acc)", decision.scrolledDown)
+        }
+
+        // 4. Deliberate downward travel >= 48px hides the pill cleanly and resets accumulator.
+        acc = 0
+        var hidden = false
+        for (delta in listOf(-24, -24)) {
+            decision = advancePreviousPromptScrollHysteresis(true, acc, delta, showThreshold, hideThreshold)
+            acc = decision.accumulatedPx
+            if (decision.scrolledDown) hidden = true
+        }
+        assertTrue("Expected deliberate downward drag to hide pill", hidden)
+        assertEquals(0, acc)
+
+        // 5. Item boundary crossings in reverseLayout yield signed pixel deltas.
+        assertEquals(
+            45,
+            computeReversedScrollDeltaPx(prevIndex = 2, prevOffset = 80, prevItemSize = 100, curIndex = 3, curOffset = 25, curItemSize = 120, fallbackJumpPx = 64),
+        )
+        assertEquals(
+            -45,
+            computeReversedScrollDeltaPx(prevIndex = 3, prevOffset = 25, prevItemSize = 120, curIndex = 2, curOffset = 80, curItemSize = 100, fallbackJumpPx = 64),
+        )
+    }
+
     @Test fun autoBackfillTriggersOnlyForPureActivityPagesWithCursorAndBudget() {
         val pureActivity = listOf(
             ChatEntry(id = "r1", role = "reasoning", text = "thinking..."),

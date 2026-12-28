@@ -25,11 +25,12 @@ func TestManagedEventsRewriteDecisionAndRejectOtherWorkspace(t *testing.T) {
 		t.Fatal(err)
 	}
 	events := []map[string]any{}
-	router := &Router{registry: registry, emit: func(_ string, raw json.RawMessage) {
+	router := &Router{registry: registry}
+	router.setEmit(func(_ string, raw json.RawMessage) {
 		var v map[string]any
 		_ = json.Unmarshal(raw, &v)
 		events = append(events, v)
-	}}
+	})
 	router.emitEvent("/other", "decision/required", json.RawMessage(`{"thread_id":"native","decision_id":"native/request"}`))
 	router.emitEvent("/work", "decision/required", json.RawMessage(`{"thread_id":"native","decision_id":"native/request"}`))
 	router.emitEvent("/work", "decision/resolved", json.RawMessage(`{"decision_id":"native/request"}`))
@@ -186,7 +187,7 @@ func TestRouterDrainProbesPendingStartingAndNativeCLI(t *testing.T) {
 	r.process = &Process{cmd: nil, waitDone: make(chan struct{})}
 	close(r.process.waitDone)
 	r.idleProcessTTL = 50 * time.Millisecond
-	r.lastManagedActivity = time.Now().Add(-time.Second)
+	r.lastManagedActivity.Store(time.Now().Add(-time.Second).UnixNano())
 	if r.ReapIdleProcessNow() {
 		t.Fatal("expected ReapIdleProcessNow to block while pending decision and native lease are active")
 	}
@@ -206,5 +207,74 @@ func TestRouterDrainProbesPendingStartingAndNativeCLI(t *testing.T) {
 	}
 	if r.process != nil || len(r.workspaces) != 0 || pCtx.Err() == nil {
 		t.Fatalf("expected process nil, workspaces cleared, and processCtx cancelled after reap")
+	}
+}
+
+func TestReapIdleProcessConcurrentEmitNoDeadlock(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	registry, err := openRegistry(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := registry.add("ses_1", dir, "p", false); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r := &Router{
+		ctx:            ctx,
+		registry:       registry,
+		idleProcessTTL: time.Millisecond,
+		process:        &Process{cmd: nil, waitDone: make(chan struct{})},
+	}
+	close(r.process.waitDone)
+	r.setEmit(func(string, json.RawMessage) {})
+	synth := NewSynthesizer(dir, func(m string, raw json.RawMessage) {
+		r.emitEvent(dir, m, raw)
+	})
+	dec := NewDecisions(dir, func(m string, raw json.RawMessage) {
+		r.emitEvent(dir, m, raw)
+	}, synth.TurnID, nil)
+	stream := NewStream(nil, synth, nil)
+	r.workspaces = map[string]*managedWorkspace{dir: {synth: synth, decisions: dec, stream: stream}}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		payload := json.RawMessage(`{"threadId":"ses_1","turnId":"t1"}`)
+		for i := 0; i < 200; i++ {
+			synth.mu.Lock()
+			r.emitEvent(dir, "item/completed", payload)
+			synth.mu.Unlock()
+			dec.mu.Lock()
+			r.emitEvent(dir, "decision/resolved", json.RawMessage(`{"decision_id":"ses_1/req"}`))
+			dec.mu.Unlock()
+		}
+	}()
+	reapDone := make(chan struct{})
+	go func() {
+		defer close(reapDone)
+		for i := 0; i < 200; i++ {
+			r.lastManagedActivity.Store(time.Now().Add(-time.Second).UnixNano())
+			r.ReapIdleProcessNow()
+			r.mu.Lock()
+			if r.process == nil {
+				r.process = &Process{cmd: nil, waitDone: make(chan struct{})}
+				close(r.process.waitDone)
+				r.workspaces = map[string]*managedWorkspace{dir: {synth: synth, decisions: dec, stream: stream}}
+			}
+			r.mu.Unlock()
+		}
+	}()
+	deadline := time.After(5 * time.Second)
+	for _, ch := range []chan struct{}{done, reapDone} {
+		select {
+		case <-ch:
+		case <-deadline:
+			t.Fatal("ABBA deadlock detected between ReapIdleProcessNow and emitEvent")
+		}
 	}
 }

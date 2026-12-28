@@ -11,7 +11,7 @@ import {
 import type { Dict } from '../i18n/strings';
 import type { SettingsStrings } from '../i18n/settingsStrings';
 import { isTauriRuntime } from '../lib/bridgeConfig';
-import { openExternalUrl } from '../lib/tauriNative';
+import { openExternalUrl, safeBrowserUrl } from '../lib/tauriNative';
 import type {
   AccountLoginSession,
   AccountOption,
@@ -342,23 +342,27 @@ export function AccountsSection({
                   </button>
                 </div>
               )}
-              {activeLogin.verificationUrl && (
-                <a
-                  href={activeLogin.verificationUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5, color: 'var(--mx-accent)' }}
-                  onClick={(e) => {
-                    if (isTauriRuntime() && activeLogin.verificationUrl) {
-                      e.preventDefault();
-                      void openExternalUrl(activeLogin.verificationUrl);
-                    }
-                  }}
-                >
+              {(() => {
+                const safeVerifyUrl = safeBrowserUrl(activeLogin.verificationUrl);
+                if (!safeVerifyUrl) return null;
+                return (
+                  <a
+                    href={safeVerifyUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5, color: 'var(--mx-accent)' }}
+                    onClick={(e) => {
+                      if (isTauriRuntime()) {
+                        e.preventDefault();
+                        void openExternalUrl(safeVerifyUrl);
+                      }
+                    }}
+                  >
                   <ExternalLink size={13} />
-                  <span style={{ wordBreak: 'break-all' }}>{activeLogin.verificationUrl}</span>
+                  <span style={{ wordBreak: 'break-all' }}>{safeVerifyUrl}</span>
                 </a>
-              )}
+                );
+              })()}
             </div>
           )}
 

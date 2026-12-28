@@ -21,9 +21,7 @@ func (r *Router) isClosing() bool {
 
 func (r *Router) emitGoalEvent(emit func(string, json.RawMessage), method string, payload map[string]any) {
 	if emit == nil {
-		r.mu.Lock()
-		emit = r.emit
-		r.mu.Unlock()
+		emit = r.getEmit()
 	}
 	if emit == nil {
 		return
@@ -220,9 +218,7 @@ func (r *Router) scheduleGoalContinuation(threadID string, expectedGen uint64, i
 
 		prompt := goal.FormatPrompt(chat.Goal, chat.Goal.AutoTurns == 0)
 
-		r.mu.Lock()
-		emit := r.emit
-		r.mu.Unlock()
+		emit := r.getEmit()
 		params, _ := json.Marshal(map[string]any{
 			"thread_id": chat.ID,
 			"workspace": chat.Workspace,

@@ -315,11 +315,33 @@ func TestRequireVerifiedOAuthEmailEnforcement(t *testing.T) {
 		}
 		sr.Body.Close()
 		loc, _ := url.Parse(sr.Header.Get("Location"))
-		cb, err := noRedirect.Get(ts.URL + "/v1/auth/oauth/github/callback?code=c&state=" + url.QueryEscape(loc.Query().Get("state")))
+		cbReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/v1/auth/oauth/github/callback?code=c&state="+url.QueryEscape(loc.Query().Get("state")), nil)
+		for _, c := range sr.Cookies() {
+			if c.Name == oauthBindCookieName {
+				cbReq.AddCookie(c)
+			}
+		}
+		cb, err := noRedirect.Do(cbReq)
 		if err != nil {
 			t.Fatalf("callback: %v", err)
 		}
 		return cb
+	}
+
+	// Missing cookie binding must fail closed with 400.
+	srBad, err := noRedirect.Get(ts.URL + "/v1/auth/oauth/github/start?mobile=1")
+	if err != nil || srBad.StatusCode != http.StatusFound {
+		t.Fatalf("start bad: err=%v resp=%v", err, srBad)
+	}
+	srBad.Body.Close()
+	badLoc, _ := url.Parse(srBad.Header.Get("Location"))
+	badCB, err := noRedirect.Get(ts.URL + "/v1/auth/oauth/github/callback?code=c&state=" + url.QueryEscape(badLoc.Query().Get("state")))
+	if err != nil {
+		t.Fatalf("bad callback: %v", err)
+	}
+	badCB.Body.Close()
+	if badCB.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for missing oauth bind cookie, got %d", badCB.StatusCode)
 	}
 
 	// New account without verified email rejected with 403.

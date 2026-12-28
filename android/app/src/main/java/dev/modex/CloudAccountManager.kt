@@ -19,6 +19,8 @@ import org.json.JSONObject
 /** Manages the signed-in Modex Cloud account, on-device Ed25519 SSH key, and synced Cloud hosts. */
 internal class CloudAccountManager(private val app: ModexApplication) {
     private val store = SavedHost(app, "cloud_account")
+    private val oauthPendingStore = SavedHost(app, "cloud_oauth_pending")
+    private var pendingOAuthState: PendingOAuthState? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val persistDispatcher = Dispatchers.IO.limitedParallelism(1)
 
@@ -158,20 +160,46 @@ internal class CloudAccountManager(private val app: ModexApplication) {
         }
     }
 
-    fun prepareOAuth(serverUrl: String): String? {
+    fun prepareOAuth(serverUrl: String, provider: String = ""): String? {
         val base = normalizeCloudServerUrl(serverUrl)
         if (!validCloudServerUrl(base)) {
             error = "Enter a valid https:// Modex Cloud URL."
             return null
         }
+        val state = PendingOAuthState(
+            serverUrl = base,
+            nonce = generateOAuthClientState(),
+            expiresAtMs = System.currentTimeMillis() + 10L * 60L * 1000L,
+        )
+        pendingOAuthState = state
         pendingOAuthServerUrl = base
+        runCatching { oauthPendingStore.save(state.toJson()) }
         error = ""
-        return base
+        return if (provider.isNotBlank()) buildOAuthStartUrl(base, provider, state.nonce) else base
     }
 
-    fun completeOAuthTicket(ticket: String) {
-        val base = pendingOAuthServerUrl.ifBlank { defaultServerUrl }
-        if (ticket.isBlank() || !validCloudServerUrl(base)) return
+    fun completeOAuthTicket(ticket: String, returnedClientState: String = "") {
+        if (ticket.isBlank()) return
+        val pending = pendingOAuthState ?: runCatching {
+            readPendingOAuthState(oauthPendingStore.load())
+        }.getOrNull()
+        pendingOAuthState = null
+        pendingOAuthServerUrl = ""
+        runCatching { oauthPendingStore.clear() }
+        val base = verifyPendingOAuthCallback(
+            pending = pending,
+            hasActiveSession = session != null,
+            returnedClientState = returnedClientState,
+        )
+        if (base == null) {
+            errorIsOffline = false
+            error = if (session != null) {
+                trNow("Sign out before switching Modex Cloud accounts.", "Hãy đăng xuất trước khi đổi tài khoản Modex Cloud.")
+            } else {
+                trNow("OAuth sign-in request expired or did not match. Please try again.", "Phiên đăng nhập OAuth đã hết hạn hoặc không khớp. Vui lòng thử lại.")
+            }
+            return
+        }
         authenticate(base) { resolved ->
             CloudApiClient.exchangeOAuthTicket(resolved, ticket, deviceLabel())
         }
@@ -279,6 +307,7 @@ internal class CloudAccountManager(private val app: ModexApplication) {
                     )
                 }
             } finally {
+                existingPriv?.fill(0)
                 if (activeGen == sessionGeneration) loading = false
             }
         }
@@ -596,8 +625,14 @@ internal class CloudAccountManager(private val app: ModexApplication) {
         devicePrivateKey?.fill(0)
         devicePrivateKey = null
         devicePublicKeyLine = ""
+        pendingOAuthState = null
+        pendingOAuthServerUrl = ""
+        AttachmentImageMemoryCache.clear()
+        clearTransientHostCaches(app.cacheDir)
+        clearDownloadLedger(app)
         scope.launch(persistDispatcher + NonCancellable) {
             runCatching { store.clear() }
+            runCatching { oauthPendingStore.clear() }
         }
     }
 

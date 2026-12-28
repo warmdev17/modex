@@ -6,7 +6,7 @@ import { DesktopUpdateCard } from './DesktopUpdateCard';
 import type { Dict } from '../../i18n/strings';
 import type { SettingsStrings } from '../../i18n/settingsStrings';
 import { isTauriRuntime } from '../../lib/bridgeConfig';
-import { openExternalUrl } from '../../lib/tauriNative';
+import { openExternalUrl, safeBrowserUrl } from '../../lib/tauriNative';
 import type { DesktopUpdateCheck } from '../../lib/types';
 import type { ModexWSClient } from '../../lib/wsClient';
 import { fmtBytes } from './SettingsControls';
@@ -440,22 +440,26 @@ export function HostDiagnosticsTab({
                 {updateInfo.releaseNotes}
               </pre>
             )}
-            {updateInfo.releaseUrl && (
-              <a
-                href={updateInfo.releaseUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                style={{ color: 'var(--mx-accent)' }}
-                onClick={(e) => {
-                  if (isTauriRuntime() && updateInfo.releaseUrl) {
-                    e.preventDefault();
-                    void openExternalUrl(updateInfo.releaseUrl);
-                  }
-                }}
-              >
-                {updateInfo.releaseUrl}
+            {(() => {
+              const safeRelUrl = safeBrowserUrl(updateInfo.releaseUrl);
+              if (!safeRelUrl) return null;
+              return (
+                <a
+                  href={safeRelUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  style={{ color: 'var(--mx-accent)' }}
+                  onClick={(e) => {
+                    if (isTauriRuntime()) {
+                      e.preventDefault();
+                      void openExternalUrl(safeRelUrl);
+                    }
+                  }}
+                >
+                {safeRelUrl}
               </a>
-            )}
+              );
+            })()}
           </div>
         ) : checkingUpdate ? (
           <div className="mx-skeleton-card" aria-busy="true" aria-label="Checking host updates">

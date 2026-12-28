@@ -122,7 +122,8 @@ func TestNativeWatchAdoptsPromptDecisionsCompletionAndHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	router := &Router{binary: binary, registry: registry, process: &Process{baseURL: server.URL, password: "private"}, emit: collector.emit}
+	router := &Router{binary: binary, registry: registry, process: &Process{baseURL: server.URL, password: "private"}}
+	router.setEmit(collector.emit)
 	client := NewClient(server.URL, server.Client(), workspace)
 	emit := func(method string, raw json.RawMessage) { router.emitEvent(workspace, method, raw) }
 	synth := NewSynthesizer(workspace, emit)
@@ -232,7 +233,8 @@ func TestNativeWatchDoesNotDuplicateConcurrentModexPrompt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	router := &Router{binary: binary, registry: registry, process: &Process{baseURL: server.URL, password: "private"}, emit: collector.emit}
+	router := &Router{binary: binary, registry: registry, process: &Process{baseURL: server.URL, password: "private"}}
+	router.setEmit(collector.emit)
 	client := NewClient(server.URL, server.Client(), workspace)
 	emit := func(method string, raw json.RawMessage) { router.emitEvent(workspace, method, raw) }
 	synth := NewSynthesizer(workspace, emit)
@@ -402,7 +404,8 @@ func TestNativeCompletedBacklogPrecedesImmediatePhoneTurn(t *testing.T) {
 	}))
 	defer server.Close()
 	collector := &eventCollector{}
-	router := &Router{registry: registry, emit: collector.emit}
+	router := &Router{registry: registry}
+	router.setEmit(collector.emit)
 	emit := func(method string, raw json.RawMessage) { router.emitEvent(workspace, method, raw) }
 	synth := NewSynthesizer(workspace, emit)
 	client := NewClient(server.URL, server.Client(), workspace)

@@ -570,4 +570,69 @@ class CloudAccountTest {
             worker.join(2000L)
         }
     }
+
+    @Test
+    fun oauthCallbackRequiresPendingFlowMatchesStateAndRejectsActiveSession() {
+        val pending = PendingOAuthState(
+            serverUrl = "https://selfhost.modex.example",
+            nonce = "0123456789abcdef0123456789abcdef",
+            expiresAtMs = 10_000L,
+        )
+        // Unsolicited deep link without initiated flow must be rejected.
+        assertNull(verifyPendingOAuthCallback(null, hasActiveSession = false, returnedClientState = pending.nonce, nowMs = 5_000L))
+        // Expired flow must be rejected.
+        assertNull(verifyPendingOAuthCallback(pending, hasActiveSession = false, returnedClientState = pending.nonce, nowMs = 10_001L))
+        // Active session must not be silently overwritten.
+        assertNull(verifyPendingOAuthCallback(pending, hasActiveSession = true, returnedClientState = pending.nonce, nowMs = 5_000L))
+        // Mismatched client_state must be rejected.
+        assertNull(verifyPendingOAuthCallback(pending, hasActiveSession = false, returnedClientState = "wrong-state-value-123456789", nowMs = 5_000L))
+        // Matching state routes to the persisted self-hosted serverUrl (never Community Relay).
+        assertEquals(
+            "https://selfhost.modex.example",
+            verifyPendingOAuthCallback(pending, hasActiveSession = false, returnedClientState = pending.nonce, nowMs = 5_000L),
+        )
+        // Round-trip persistence check simulates process death between /start and callback.
+        val restored = readPendingOAuthState(pending.toJson())
+        assertEquals(pending, restored)
+        assertTrue(buildOAuthStartUrl(pending.serverUrl, "github", pending.nonce).contains("client_state=${pending.nonce}"))
+    }
+
+    @Test
+    fun cloudApiClientRejectsUnexpectedRedirect() {
+        val server = ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"))
+        val running = AtomicBoolean(true)
+        val worker = thread(isDaemon = true) {
+            while (running.get()) {
+                try {
+                    server.accept().use { sock ->
+                        val reader = BufferedReader(InputStreamReader(sock.getInputStream()))
+                        while (true) {
+                            val line = reader.readLine() ?: break
+                            if (line.isEmpty()) break
+                        }
+                        val resp = "HTTP/1.1 307 Temporary Redirect\r\nLocation: https://evil.example/steal\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        sock.getOutputStream().apply {
+                            write(resp.toByteArray(Charsets.UTF_8))
+                            flush()
+                        }
+                    }
+                } catch (_: Exception) {
+                    // ignore shutdown
+                }
+            }
+        }
+        try {
+            var threw = false
+            try {
+                CloudApiClient.fetchAccount("http://127.0.0.1:${server.localPort}", "mxc_tok")
+            } catch (e: CloudApiException) {
+                threw = e.status == 307
+            }
+            assertTrue("Expected CloudApiClient to reject 307 redirect without following", threw)
+        } finally {
+            running.set(false)
+            runCatching { server.close() }
+            worker.join(2000L)
+        }
+    }
 }

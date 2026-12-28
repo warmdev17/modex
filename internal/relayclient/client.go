@@ -26,7 +26,40 @@ const (
 	defaultPingTimeout     = 10 * time.Second
 	defaultPingMaxMisses   = 2
 	defaultIPCheckInterval = 2 * time.Second
+	maxOpenStreams         = 128
+	maxConcurrentPOPDials  = 64
 )
+
+func isLoopbackHostname(host string) bool {
+	h := strings.ToLower(strings.TrimSuffix(strings.TrimPrefix(host, "["), "]"))
+	return h == "127.0.0.1" || h == "localhost" || h == "::1"
+}
+
+func validateRelayEndpointURL(raw string, ws bool) (*url.URL, error) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" || u.User != nil {
+		return nil, fmt.Errorf("invalid relay endpoint URL")
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if ws {
+		if scheme == "wss" || (scheme == "ws" && isLoopbackHostname(u.Hostname())) {
+			return u, nil
+		}
+		return nil, fmt.Errorf("relay WebSocket URL must use wss:// (or ws:// on loopback)")
+	}
+	if scheme == "https" || (scheme == "http" && isLoopbackHostname(u.Hostname())) {
+		return u, nil
+	}
+	return nil, fmt.Errorf("relay HTTP URL must use https:// (or http:// on loopback)")
+}
+
+func validateOptionalTLSPin(pin string) error {
+	trimmed := strings.TrimSpace(pin)
+	if trimmed != "" && !relayproto.ValidTLSPin(trimmed) {
+		return fmt.Errorf("invalid relay TLS pin format")
+	}
+	return nil
+}
 
 type Client struct {
 	cfg             Config
@@ -35,6 +68,8 @@ type Client struct {
 	pingMaxMisses   int
 	ipCheckInterval time.Duration
 	hasLocalIP      func(netip.Addr) bool
+	authKeysMu      sync.Mutex
+	authKeysSeq     atomic.Uint64
 }
 
 func New(cfg Config) (*Client, error) {
@@ -253,9 +288,31 @@ func (c *Client) syncAuthorizedKeys(keys []relayproto.SSHKeySummary) {
 	if c.cfg.NoSyncSSHKeys {
 		return
 	}
+	c.authKeysMu.Lock()
+	defer c.authKeysMu.Unlock()
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
 		_ = SyncAuthorizedKeys(home, keys)
 	}
+}
+
+func (c *Client) syncAuthorizedKeysIfSeq(seq uint64, keys []relayproto.SSHKeySummary) bool {
+	if c.cfg.NoSyncSSHKeys {
+		return false
+	}
+	c.authKeysMu.Lock()
+	defer c.authKeysMu.Unlock()
+	if c.authKeysSeq.Load() != seq {
+		return false
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		_ = SyncAuthorizedKeys(home, keys)
+	}
+	return true
+}
+
+func (c *Client) syncAuthorizedKeysPush(keys []relayproto.SSHKeySummary) {
+	c.authKeysSeq.Add(1)
+	c.syncAuthorizedKeys(keys)
 }
 
 // ProbePOPs concurrently measures RTT in milliseconds to each healthy POP.
@@ -265,6 +322,12 @@ func (c *Client) ProbePOPs(ctx context.Context, pops []relayproto.RelayPOP) map[
 	var wg sync.WaitGroup
 	for _, pop := range pops {
 		if !pop.Healthy || pop.PingURL == "" {
+			continue
+		}
+		if _, err := validateRelayEndpointURL(pop.PingURL, false); err != nil {
+			continue
+		}
+		if err := validateOptionalTLSPin(pop.TLSPin); err != nil {
 			continue
 		}
 		wg.Add(1)
@@ -375,9 +438,15 @@ func (c *Client) runOnce(ctx context.Context) error {
 	if chosen.WSURL == "" {
 		chosen = c.fallbackPOP()
 	}
+	if _, err := validateRelayEndpointURL(chosen.WSURL, true); err != nil {
+		return err
+	}
 	pin := chosen.TLSPin
 	if pin == "" && sameHost(chosen.WSURL, c.cfg.ControlURL) {
 		pin = c.cfg.TLSPin
+	}
+	if err := validateOptionalTLSPin(pin); err != nil {
+		return err
 	}
 
 	var boundIP atomic.Pointer[netip.Addr]
@@ -476,18 +545,22 @@ func (c *Client) runOnce(ctx context.Context) error {
 	}
 	if !c.cfg.NoSyncSSHKeys {
 		go func() {
+			seq := c.authKeysSeq.Load()
 			if keys, err := c.FetchAuthorizedKeys(sessCtx); err == nil {
-				c.syncAuthorizedKeys(keys)
+				c.syncAuthorizedKeysIfSeq(seq, keys)
 			}
 		}()
 	}
 
 	var streamMu sync.Mutex
 	streams := map[uint32]net.Conn{}
+	reservedStreams := map[uint32]struct{}{}
+	popDialSem := make(chan struct{}, maxConcurrentPOPDials)
 	closeStream := func(id uint32, notify bool) {
 		streamMu.Lock()
 		tc, ok := streams[id]
 		delete(streams, id)
+		delete(reservedStreams, id)
 		streamMu.Unlock()
 		if ok && tc != nil {
 			_ = tc.Close()
@@ -556,10 +629,31 @@ func (c *Client) runOnce(ctx context.Context) error {
 			// Heartbeat response; connection is healthy.
 		case relayproto.FrameOpen:
 			id := frame.StreamID
+			streamMu.Lock()
+			if _, exists := streams[id]; exists {
+				streamMu.Unlock()
+				_ = sendFrame(relayproto.Frame{Type: relayproto.FrameOpenErr, StreamID: id, Payload: []byte("duplicate stream id")})
+				continue
+			}
+			if _, dialing := reservedStreams[id]; dialing {
+				streamMu.Unlock()
+				_ = sendFrame(relayproto.Frame{Type: relayproto.FrameOpenErr, StreamID: id, Payload: []byte("duplicate stream id")})
+				continue
+			}
+			if len(streams)+len(reservedStreams) >= maxOpenStreams {
+				streamMu.Unlock()
+				_ = sendFrame(relayproto.Frame{Type: relayproto.FrameOpenErr, StreamID: id, Payload: []byte("stream limit reached")})
+				continue
+			}
+			reservedStreams[id] = struct{}{}
+			streamMu.Unlock()
 			go func() {
 				d := net.Dialer{Timeout: 3 * time.Second}
 				tc, err := d.DialContext(sessCtx, "tcp", c.cfg.TargetAddr)
 				if err != nil {
+					streamMu.Lock()
+					delete(reservedStreams, id)
+					streamMu.Unlock()
 					_ = sendFrame(relayproto.Frame{Type: relayproto.FrameOpenErr, StreamID: id, Payload: []byte("local target unreachable")})
 					return
 				}
@@ -569,9 +663,16 @@ func (c *Client) runOnce(ctx context.Context) error {
 					_ = tcp.SetKeepAlivePeriod(30 * time.Second)
 				}
 				streamMu.Lock()
+				delete(reservedStreams, id)
 				if sessCtx.Err() != nil {
 					streamMu.Unlock()
 					_ = tc.Close()
+					return
+				}
+				if _, exists := streams[id]; exists {
+					streamMu.Unlock()
+					_ = tc.Close()
+					_ = sendFrame(relayproto.Frame{Type: relayproto.FrameOpenErr, StreamID: id, Payload: []byte("duplicate stream id")})
 					return
 				}
 				streams[id] = tc
@@ -611,21 +712,41 @@ func (c *Client) runOnce(ctx context.Context) error {
 		case relayproto.FrameDialPOP:
 			var cmd relayproto.DialPOPCommand
 			if json.Unmarshal(frame.Payload, &cmd) == nil && cmd.POPURL != "" && cmd.Ticket != "" {
-				go c.handleDialPOP(sessCtx, cmd)
+				if _, err := validateRelayEndpointURL(cmd.POPURL, true); err != nil {
+					continue
+				}
+				if err := validateOptionalTLSPin(cmd.TLSPin); err != nil {
+					continue
+				}
+				select {
+				case popDialSem <- struct{}{}:
+					go func(command relayproto.DialPOPCommand) {
+						defer func() { <-popDialSem }()
+						c.handleDialPOP(sessCtx, command)
+					}(cmd)
+				default:
+					// Concurrent POP dial cap reached; drop excess request safely.
+				}
 			}
 		case relayproto.FrameAuthorizedKeys:
 			var payload relayproto.AuthorizedKeysPayload
 			if json.Unmarshal(frame.Payload, &payload) == nil {
-				go c.syncAuthorizedKeys(payload.Keys)
+				go c.syncAuthorizedKeysPush(payload.Keys)
 			}
 		}
 	}
 }
 
 func (c *Client) handleDialPOP(ctx context.Context, cmd relayproto.DialPOPCommand) {
+	if _, err := validateRelayEndpointURL(cmd.POPURL, true); err != nil {
+		return
+	}
 	pin := cmd.TLSPin
 	if pin == "" {
 		pin = c.cfg.TLSPin
+	}
+	if err := validateOptionalTLSPin(pin); err != nil {
+		return
 	}
 	hc := c.httpClient(pin)
 	defer hc.CloseIdleConnections()
@@ -640,7 +761,7 @@ func (c *Client) handleDialPOP(ctx context.Context, cmd relayproto.DialPOPComman
 		_ = tcp.SetNoDelay(true)
 	}
 
-	wsURL := strings.TrimRight(cmd.POPURL, "/") + "/v1/tunnel/host?ticket=" + cmd.Ticket
+	wsURL := strings.TrimRight(cmd.POPURL, "/") + "/v1/tunnel/host?ticket=" + url.QueryEscape(cmd.Ticket)
 	wsConn, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
 		HTTPClient:      hc,
 		HTTPHeader:      http.Header{"Authorization": []string{"Bearer " + c.cfg.HostToken}},

@@ -308,6 +308,57 @@ internal fun readBoundedUtf8(stream: java.io.InputStream, maxBytes: Int = MAX_CL
     return out.toString(StandardCharsets.UTF_8.name())
 }
 
+internal data class PendingOAuthState(
+    val serverUrl: String,
+    val nonce: String,
+    val expiresAtMs: Long,
+) {
+    fun toJson(): JSONObject = JSONObject()
+        .put("server_url", serverUrl)
+        .put("nonce", nonce)
+        .put("expires_at_ms", expiresAtMs)
+}
+
+internal fun readPendingOAuthState(json: JSONObject?): PendingOAuthState? {
+    if (json == null) return null
+    val serverUrl = normalizeCloudServerUrl(json.optString("server_url"))
+    val nonce = json.optString("nonce").trim()
+    val expiresAtMs = json.optLong("expires_at_ms", 0L)
+    if (serverUrl.isBlank() || !validCloudServerUrl(serverUrl) || nonce.length < 16 || expiresAtMs <= 0L) return null
+    return PendingOAuthState(serverUrl, nonce, expiresAtMs)
+}
+
+internal fun buildOAuthStartUrl(baseUrl: String, provider: String, clientState: String): String {
+    val cleanBase = normalizeCloudServerUrl(baseUrl)
+    val encodedState = java.net.URLEncoder.encode(clientState, StandardCharsets.UTF_8.name())
+    return "$cleanBase/v1/auth/oauth/$provider/start?mobile=1&client_state=$encodedState"
+}
+
+internal fun generateOAuthClientState(): String {
+    val bytes = ByteArray(24)
+    java.security.SecureRandom().nextBytes(bytes)
+    return bytes.joinToString("") { "%02x".format(it) }
+}
+
+internal fun verifyPendingOAuthCallback(
+    pending: PendingOAuthState?,
+    hasActiveSession: Boolean,
+    returnedClientState: String,
+    nowMs: Long = System.currentTimeMillis(),
+): String? {
+    if (hasActiveSession || pending == null || nowMs > pending.expiresAtMs) return null
+    if (!validCloudServerUrl(pending.serverUrl)) return null
+    val returned = returnedClientState.trim()
+    if (returned.isNotEmpty()) {
+        val ok = java.security.MessageDigest.isEqual(
+            returned.toByteArray(StandardCharsets.UTF_8),
+            pending.nonce.toByteArray(StandardCharsets.UTF_8),
+        )
+        if (!ok) return null
+    }
+    return pending.serverUrl
+}
+
 internal object CloudApiClient {
     private fun requestJson(
         method: String,
@@ -321,6 +372,7 @@ internal object CloudApiClient {
         require(validCloudServerUrl(base)) { "Enter a valid https:// Modex Cloud URL." }
         val conn = (URL(base + path).openConnection() as HttpURLConnection).apply {
             requestMethod = method
+            instanceFollowRedirects = false
             connectTimeout = timeoutMs
             readTimeout = timeoutMs
             useCaches = false
@@ -337,6 +389,9 @@ internal object CloudApiClient {
                 conn.outputStream.use { it.write(bytes) }
             }
             val code = conn.responseCode
+            if (code in 300..399) {
+                throw CloudApiException(code, "Modex Cloud returned an unexpected redirect (HTTP $code).")
+            }
             val stream = if (code in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
             val text = stream?.use { readBoundedUtf8(it, MAX_CLOUD_RESPONSE_BYTES) }.orEmpty()
             val parsed = runCatching { if (text.isBlank()) JSONObject() else JSONObject(text) }.getOrNull()

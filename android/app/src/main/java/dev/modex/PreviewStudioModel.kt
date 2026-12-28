@@ -614,6 +614,7 @@ internal fun isAllowedPreviewSubresource(
                 (normalizedHost == "127.0.0.1" || normalizedHost == "localhost") &&
                 uri.port == activeLocalPort
         }
+        if (isBlockedReferenceHost(host)) return false
         scheme == "https" || scheme == "wss"
     } catch (_: Exception) {
         false

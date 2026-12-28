@@ -699,12 +699,13 @@ describe('Live Preview Studio model & components', () => {
     fireEvent.click(screen.getAllByRole('button', { name: t.previewRefOpen })[1]);
     await waitFor(() => expect(openReferencePreview).toHaveBeenCalledWith({ url: 'https://linear.app/' }));
     const refFrame = await screen.findByTitle('linear.app') as HTMLIFrameElement;
+    expect(refFrame.getAttribute('sandbox')).toBe('allow-scripts');
 
-    // Emit authenticated element_picked with computed styles.
+    // Emit authenticated element_picked with computed styles from opaque null origin.
     act(() => {
       window.dispatchEvent(
         new MessageEvent('message', {
-          origin: refSession.origin,
+          origin: 'null',
           source: refFrame.contentWindow,
           data: {
             __modexPreview: true,
@@ -725,6 +726,27 @@ describe('Live Preview Studio model & components', () => {
     });
     await waitFor(() => expect(screen.getByText(/140x38px/)).toBeTruthy());
     expect(screen.getByText(/#5E6AD2/)).toBeTruthy();
+
+    // open_reference_url from iframe MUST require explicit confirmation instead of auto-opening.
+    openReferencePreview.mockClear();
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          origin: 'null',
+          source: refFrame.contentWindow,
+          data: {
+            __modexPreview: true,
+            mode: 'reference',
+            token: refSession.bridge_token,
+            type: 'open_reference_url',
+            url: 'https://vercel.com/',
+          },
+        }),
+      );
+    });
+    expect(openReferencePreview).not.toHaveBeenCalled();
+    const banner = await screen.findByRole('alert');
+    expect(banner.textContent).toContain('vercel.com');
 
     // Switch back to Live App and confirm Live tunnel state is still present!
     fireEvent.click(screen.getByRole('button', { name: t.previewModeLive }));
