@@ -1699,5 +1699,13 @@ class GlassyPressAndContrastTest {
             "ModexDropdownMenu must wrap content in a single Surface",
             popupMenu.contains("Surface(\n            shape = ModexPopoverShape,"),
         )
+        assertFalse(
+            "AntigravityOptions mode circle must remain borderless soft-tonal",
+            java.io.File(mainDir, "AntigravityOptions.kt").readText().contains(".border(chipBorder, CircleShape)"),
+        )
+        assertFalse(
+            "WorkspaceShell OpenCode mode circle must remain borderless soft-tonal",
+            java.io.File(mainDir, "WorkspaceShell.kt").readText().contains(".border(chipBorder, CircleShape)"),
+        )
     }
 }

@@ -1192,11 +1192,10 @@ internal fun PromptComposer(
                                 ChatGlyph(ChatIcon.Attach, color = palette.text)
                             }
                         }
-                        Spacer(Modifier.width(2.dp))
-                        Row(
+                        Spacer(Modifier.width(4.dp))
+                        Box(
                             Modifier.weight(1f),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            contentAlignment = Alignment.CenterStart,
                         ) {
                             val modelActionEnabled = expanded && modelEnabled && !modelLoading
                             val modelInteraction = remember { MutableInteractionSource() }
@@ -1207,7 +1206,7 @@ internal fun PromptComposer(
                                 val pulse = rememberSkeletonPulse("composerModelSkeleton")
                                 val loadingModelDesc = tr("Loading model…", "Đang tải mô hình…")
                                 Box(
-                                    Modifier.weight(1f, fill = false)
+                                    Modifier
                                         .heightIn(min = 48.dp)
                                         .semantics { contentDescription = loadingModelDesc },
                                     contentAlignment = Alignment.Center,
@@ -1231,7 +1230,7 @@ internal fun PromptComposer(
                                 }
                             } else {
                                 Box(
-                                    Modifier.weight(1f, fill = false)
+                                    Modifier
                                         .heightIn(min = 48.dp)
                                         .clickable(
                                             interactionSource = modelInteraction,
@@ -1267,6 +1266,12 @@ internal fun PromptComposer(
                                     }
                                 }
                             }
+                        }
+                        Spacer(Modifier.width(4.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(0.dp),
+                        ) {
                             if (agyModeControl != null) {
                                 agyModeControl(expanded)
                             } else if (showMode) {
@@ -1281,14 +1286,6 @@ internal fun PromptComposer(
                                     onClick = { if (control.refresh) onModeRefresh() else onMode(control.target) },
                                 )
                             }
-                        }
-                        if (agyModeControl == null && !showMode) {
-                            Spacer(Modifier.width(2.dp))
-                        }
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(0.dp),
-                        ) {
                             val showMicHere = (hasContent || busy) && (!showInlineQueueButton || config.screenWidthDp >= 420)
                             if (showMicHere) {
                                 val micInteraction = remember { MutableInteractionSource() }

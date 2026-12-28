@@ -1741,7 +1741,6 @@ private fun WorkspaceMainScaffold(
                         palette.surface
                     }
                     val chipBg = modexGlassInnerControlColor(baseChipBg, palette, accent = namedAccent)
-                    val chipBorder = modexGlassBorder(palette, accent = namedAccent?.copy(alpha = 0.45f))
                     val iconColor = when {
                         !available -> palette.subtext.copy(alpha = 0.65f)
                         runtime.modeUncertain -> palette.danger
@@ -1776,8 +1775,7 @@ private fun WorkspaceMainScaffold(
                                     .size(40.dp)
                                     .clip(CircleShape)
                                     .background(activeChipBg, CircleShape)
-                                    .modexGlassSheen(CircleShape, palette, strong = false)
-                                    .border(chipBorder, CircleShape),
+                                    .modexGlassSheen(CircleShape, palette, strong = false),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 when {
