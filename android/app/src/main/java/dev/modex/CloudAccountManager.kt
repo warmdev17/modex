@@ -39,8 +39,14 @@ internal class CloudAccountManager(private val app: ModexApplication) {
     var loading by mutableStateOf(false); private set
     var syncing by mutableStateOf(false); private set
     var error by mutableStateOf(""); private set
+    var errorIsOffline by mutableStateOf(false); private set
     var pendingOAuthServerUrl by mutableStateOf(""); private set
     internal var sessionStoreReadable by mutableStateOf(false); private set
+
+    fun clearError() {
+        error = ""
+        errorIsOffline = false
+    }
 
     private var devicePrivateKey: ByteArray? = null
     private var devicePublicKeyLine: String = ""
@@ -175,7 +181,14 @@ internal class CloudAccountManager(private val app: ModexApplication) {
         if (loading) return
         val base = normalizeCloudServerUrl(serverUrl)
         if (!validCloudServerUrl(base)) {
+            errorIsOffline = false
             error = "Enter a valid https:// Modex Cloud URL."
+            return
+        }
+        val initialNet = app.refreshNetworkStatusNow()
+        if (!initialNet.hasValidatedInternet) {
+            errorIsOffline = true
+            error = formatCloudError(null, initialNet, trNow("No internet access.", "Không có truy cập Internet."))
             return
         }
         var activeGen = sessionGeneration
@@ -184,6 +197,7 @@ internal class CloudAccountManager(private val app: ModexApplication) {
         val existingFp = session?.deviceKeyFingerprint.orEmpty()
         loading = true
         error = ""
+        errorIsOffline = false
         authJob?.cancel()
         val pendingSignOut = signOutJob
         authJob = scope.launch {
@@ -232,13 +246,19 @@ internal class CloudAccountManager(private val app: ModexApplication) {
                     hostsFromCache = false
                     hasSyncedHosts = true
                     error = ""
+                    errorIsOffline = false
                     persistSessionAsync(resolvedSession, persistCopy, devicePublicKeyLine, syncedHosts, activeGen)
                 } else {
                     hosts = emptyList()
                     hostsFromCache = false
                     hasSyncedHosts = false
-                    error = hostsResult.exceptionOrNull()?.message?.takeIf { it.isNotBlank() }
-                        ?: "Could not load your linked computers."
+                    val errNet = app.refreshNetworkStatusNow()
+                    errorIsOffline = !errNet.hasValidatedInternet
+                    error = formatCloudError(
+                        hostsResult.exceptionOrNull(),
+                        errNet,
+                        trNow("Could not load your linked computers.", "Không thể tải danh sách máy tính đã liên kết."),
+                    )
                     persistSessionAsync(resolvedSession, persistCopy, devicePublicKeyLine, emptyList(), activeGen)
                 }
                 app.pushManager.sync()
@@ -250,7 +270,13 @@ internal class CloudAccountManager(private val app: ModexApplication) {
                 keyForIo?.privateKeyPem?.fill(0)
                 existingPriv?.fill(0)
                 if (activeGen == sessionGeneration) {
-                    error = e.message?.takeIf { it.isNotBlank() } ?: "Could not sign in to Modex Cloud."
+                    val errNet = app.refreshNetworkStatusNow()
+                    errorIsOffline = !errNet.hasValidatedInternet
+                    error = formatCloudError(
+                        e,
+                        errNet,
+                        trNow("Could not sign in to Modex Cloud.", "Không thể đăng nhập Modex Cloud."),
+                    )
                 }
             } finally {
                 if (activeGen == sessionGeneration) loading = false
@@ -261,12 +287,20 @@ internal class CloudAccountManager(private val app: ModexApplication) {
     fun refresh() {
         val current = session ?: return
         if (syncing) return
+        val initialNet = app.refreshNetworkStatusNow()
+        if (!initialNet.hasValidatedInternet) {
+            errorIsOffline = true
+            error = formatCloudError(null, initialNet, trNow("No internet access.", "Không có truy cập Internet."))
+            if (hosts.isNotEmpty()) hostsFromCache = true
+            return
+        }
         val gen = sessionGeneration
         val existingPriv = devicePrivateKey?.copyOf()
         val existingPub = devicePublicKeyLine
         val existingFp = current.deviceKeyFingerprint
         syncing = true
         error = ""
+        errorIsOffline = false
         refreshJob?.cancel()
         refreshJob = scope.launch {
             var generatedKey: GeneratedSshKey? = null
@@ -317,6 +351,8 @@ internal class CloudAccountManager(private val app: ModexApplication) {
                 hosts = updatedHosts
                 hostsFromCache = false
                 hasSyncedHosts = true
+                error = ""
+                errorIsOffline = false
                 app.pushManager.sync()
             } catch (cancelled: CancellationException) {
                 generatedKey?.privateKeyPem?.fill(0)
@@ -333,16 +369,32 @@ internal class CloudAccountManager(private val app: ModexApplication) {
                         clearLocalSession()
                         app.connections.revokeCloudHosts(current.serverUrl, linkedHostIds, current.token)
                         app.pushManager.sync()
-                        error = "Your Modex Cloud session expired. Sign in again."
+                        errorIsOffline = false
+                        error = trNow(
+                            "Your Modex Cloud session expired. Sign in again.",
+                            "Phiên Modex Cloud đã hết hạn. Vui lòng đăng nhập lại.",
+                        )
                     } else {
-                        error = e.message ?: "Could not refresh Modex Cloud account."
+                        val errNet = app.refreshNetworkStatusNow()
+                        errorIsOffline = !errNet.hasValidatedInternet
+                        error = formatCloudError(
+                            e,
+                            errNet,
+                            trNow("Could not refresh Modex Cloud account.", "Không thể làm mới tài khoản Modex Cloud."),
+                        )
                     }
                 }
             } catch (e: Exception) {
                 generatedKey?.privateKeyPem?.fill(0)
                 existingPriv?.fill(0)
                 if (gen == sessionGeneration) {
-                    error = e.message?.takeIf { it.isNotBlank() } ?: "Could not reach Modex Cloud."
+                    val errNet = app.refreshNetworkStatusNow()
+                    errorIsOffline = !errNet.hasValidatedInternet
+                    error = formatCloudError(
+                        e,
+                        errNet,
+                        trNow("Could not reach Modex Cloud.", "Không thể kết nối tới Modex Cloud."),
+                    )
                 }
             } finally {
                 if (gen == sessionGeneration) syncing = false
@@ -353,9 +405,16 @@ internal class CloudAccountManager(private val app: ModexApplication) {
     fun unlinkHost(hostId: String) {
         val current = session ?: return
         if (syncing) return
+        val initialNet = app.refreshNetworkStatusNow()
+        if (!initialNet.hasValidatedInternet) {
+            errorIsOffline = true
+            error = formatCloudError(null, initialNet, trNow("No internet access.", "Không có truy cập Internet."))
+            return
+        }
         val gen = sessionGeneration
         syncing = true
         error = ""
+        errorIsOffline = false
         refreshJob?.cancel()
         refreshJob = scope.launch {
             try {
@@ -374,7 +433,13 @@ internal class CloudAccountManager(private val app: ModexApplication) {
                 throw cancelled
             } catch (e: Exception) {
                 if (gen == sessionGeneration) {
-                    error = e.message?.takeIf { it.isNotBlank() } ?: "Could not unlink computer."
+                    val errNet = app.refreshNetworkStatusNow()
+                    errorIsOffline = !errNet.hasValidatedInternet
+                    error = formatCloudError(
+                        e,
+                        errNet,
+                        trNow("Could not unlink computer.", "Không thể hủy liên kết máy tính."),
+                    )
                 }
             } finally {
                 if (gen == sessionGeneration) syncing = false
@@ -398,10 +463,17 @@ internal class CloudAccountManager(private val app: ModexApplication) {
     private fun revokeSshKeysInternal(targetIds: List<String>) {
         val current = session ?: return
         if (revokingKeys) return
+        val initialNet = app.refreshNetworkStatusNow()
+        if (!initialNet.hasValidatedInternet) {
+            errorIsOffline = true
+            error = formatCloudError(null, initialNet, trNow("No internet access.", "Không có truy cập Internet."))
+            return
+        }
         val gen = sessionGeneration
         val linkedHostIds = hosts.map { it.hostId }.toSet()
         revokingKeys = true
         error = ""
+        errorIsOffline = false
         scope.launch {
             try {
                 val (freshProfile, freshKeys) = withContext(Dispatchers.IO) {
@@ -427,14 +499,30 @@ internal class CloudAccountManager(private val app: ModexApplication) {
                         clearLocalSession()
                         app.connections.revokeCloudHosts(current.serverUrl, linkedHostIds, current.token)
                         app.pushManager.sync()
-                        error = "Your Modex Cloud session expired. Sign in again."
+                        errorIsOffline = false
+                        error = trNow(
+                            "Your Modex Cloud session expired. Sign in again.",
+                            "Phiên Modex Cloud đã hết hạn. Vui lòng đăng nhập lại.",
+                        )
                     } else {
-                        error = e.message ?: "Could not revoke SSH key."
+                        val errNet = app.refreshNetworkStatusNow()
+                        errorIsOffline = !errNet.hasValidatedInternet
+                        error = formatCloudError(
+                            e,
+                            errNet,
+                            trNow("Could not revoke SSH key.", "Không thể thu hồi khóa SSH."),
+                        )
                     }
                 }
             } catch (e: Exception) {
                 if (gen == sessionGeneration) {
-                    error = e.message?.takeIf { it.isNotBlank() } ?: "Could not revoke SSH key."
+                    val errNet = app.refreshNetworkStatusNow()
+                    errorIsOffline = !errNet.hasValidatedInternet
+                    error = formatCloudError(
+                        e,
+                        errNet,
+                        trNow("Could not revoke SSH key.", "Không thể thu hồi khóa SSH."),
+                    )
                 }
             } finally {
                 if (gen == sessionGeneration) revokingKeys = false
@@ -444,6 +532,14 @@ internal class CloudAccountManager(private val app: ModexApplication) {
 
     fun signOut() {
         val current = session
+        if (current != null) {
+            val net = app.refreshNetworkStatusNow()
+            if (!net.hasValidatedInternet) {
+                errorIsOffline = true
+                error = formatCloudError(null, net, trNow("No internet access.", "Không có truy cập Internet."))
+                return
+            }
+        }
         val linkedHostIds = hosts.map { it.hostId }.toSet()
         sessionGeneration++
         authJob?.cancel()
@@ -494,6 +590,7 @@ internal class CloudAccountManager(private val app: ModexApplication) {
         hasSyncedHosts = false
         hostsFromCache = false
         error = ""
+        errorIsOffline = false
         loading = false
         syncing = false
         devicePrivateKey?.fill(0)

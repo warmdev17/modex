@@ -84,6 +84,121 @@ internal fun shouldHideSavedHostUnderCloud(
 }
 
 @Composable
+internal fun NetworkOfflineBanner(
+    status: DeviceNetworkStatus,
+    modifier: Modifier = Modifier,
+    onRetry: (() -> Unit)? = null,
+) {
+    val palette = LocalModexPalette.current
+    val cardBase = modexGlassCardBase(palette, LocalModexUiStyle.current)
+    val title = when (status) {
+        DeviceNetworkStatus.CAPTIVE_PORTAL -> tr("Network login required", "Mạng cần đăng nhập")
+        DeviceNetworkStatus.NO_NETWORK -> tr("No network connection", "Không có kết nối mạng")
+        DeviceNetworkStatus.NO_INTERNET, DeviceNetworkStatus.ONLINE -> tr("No internet access", "Không có truy cập Internet")
+    }
+    val subtitle = when (status) {
+        DeviceNetworkStatus.CAPTIVE_PORTAL -> tr(
+            "Your mobile data plan may be out or this Wi-Fi requires sign-in. Restore internet access and retry.",
+            "Gói cước 4G/5G có thể đã hết hoặc Wi-Fi yêu cầu đăng nhập. Hãy khôi phục Internet rồi thử lại.",
+        )
+        DeviceNetworkStatus.NO_NETWORK -> tr(
+            "Turn on Wi-Fi or mobile data to sync Modex Cloud and connect to your hosts.",
+            "Bật Wi-Fi hoặc dữ liệu di động để đồng bộ Modex Cloud và kết nối tới máy chủ.",
+        )
+        DeviceNetworkStatus.NO_INTERNET, DeviceNetworkStatus.ONLINE -> tr(
+            "Connected to a network without internet access. Check your mobile data plan or Wi-Fi.",
+            "Đang kết nối mạng nhưng không có Internet. Kiểm tra gói cước 4G/5G hoặc Wi-Fi.",
+        )
+    }
+    ModexGlassCard(
+        shape = RoundedCornerShape(16.dp),
+        baseColor = cardBase,
+        accent = palette.warning.copy(alpha = 0.45f),
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            ChatGlyph(ChatIcon.Error, color = palette.warning, glyphSize = 20.dp)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = palette.warning)
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = palette.subtext)
+            }
+            if (onRetry != null) {
+                TextButton(
+                    onClick = onRetry,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text(tr("Retry", "Thử lại"), color = palette.accent, maxLines = 1, softWrap = false)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun CloudErrorBanner(
+    message: String,
+    modifier: Modifier = Modifier,
+    onRetry: (() -> Unit)? = null,
+    onDismiss: (() -> Unit)? = null,
+) {
+    val palette = LocalModexPalette.current
+    val cardBase = modexGlassCardBase(palette, LocalModexUiStyle.current)
+    ModexGlassCard(
+        shape = RoundedCornerShape(16.dp),
+        baseColor = cardBase,
+        accent = palette.danger.copy(alpha = 0.40f),
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                ChatGlyph(ChatIcon.Error, color = palette.danger, glyphSize = 18.dp)
+                Text(
+                    message,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.text,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            if (onRetry != null || onDismiss != null) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (onDismiss != null) {
+                        TextButton(
+                            onClick = onDismiss,
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) {
+                            Text(tr("Dismiss", "Ẩn"), color = palette.subtext, maxLines = 1, softWrap = false)
+                        }
+                    }
+                    if (onRetry != null) {
+                        TextButton(
+                            onClick = onRetry,
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) {
+                            Text(tr("Retry", "Thử lại"), color = palette.accent, maxLines = 1, softWrap = false)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun CloudHostSkeletonCard(palette: ModexPalette) {
     val glassy = LocalModexUiStyle.current == ModexUiStyle.GLASSY
     val cardBase = if (glassy && palette.isDark) palette.surface else palette.mantle
@@ -504,6 +619,8 @@ internal fun ConnectionHome(
             "Settings" -> tr("Settings", "Cài đặt")
             else -> page
         }
+        val networkStatus = app.networkStatus
+        val hasInternet = networkStatus.hasValidatedInternet
         ModexLiquidGlassScaffold(
             defaultTopClearance = 88.dp,
             defaultBottomClearance = 80.dp,
@@ -595,6 +712,9 @@ internal fun ConnectionHome(
                     revokingKeys = cloud.revokingKeys,
                     onRevokeKey = cloud::revokeSshKey,
                     onRevokeOtherKeys = cloud::revokeOtherSshKeys,
+                    networkStatus = networkStatus,
+                    errorIsOffline = cloud.errorIsOffline,
+                    onDismissError = cloud::clearError,
                     contentPadding = tabContentPadding,
                 )
                 "Activity" -> ActivityList(
@@ -668,6 +788,17 @@ internal fun ConnectionHome(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center,
                     ) {
+                        if (!hasInternet) {
+                            NetworkOfflineBanner(
+                                status = networkStatus,
+                                modifier = Modifier.padding(bottom = 12.dp),
+                                onRetry = {
+                                    if (app.refreshNetworkStatusNow().hasValidatedInternet && cloud.session != null) {
+                                        cloud.refresh()
+                                    }
+                                },
+                            )
+                        }
                         if (manager.error.isNotBlank()) {
                             Text(manager.error, color = palette.danger, modifier = Modifier.padding(bottom = 12.dp))
                         }
@@ -700,6 +831,18 @@ internal fun ConnectionHome(
                             bottom = tabContentPadding.calculateBottomPadding() + 10.dp,
                         ),
                     ) {
+                        if (!hasInternet) {
+                            item(key = "network-offline-banner") {
+                                NetworkOfflineBanner(
+                                    status = networkStatus,
+                                    onRetry = {
+                                        if (app.refreshNetworkStatusNow().hasValidatedInternet && cloud.session != null) {
+                                            cloud.refresh()
+                                        }
+                                    },
+                                )
+                            }
+                        }
                         if (manager.error.isNotBlank()) {
                             item(key = "manager-error") {
                                 Text(manager.error, color = palette.danger)
@@ -732,12 +875,12 @@ internal fun ConnectionHome(
                                     }
                                 }
                             }
-                            if (cloudSectionState == CloudHostsSectionState.HOSTS && cloud.error.isNotBlank()) {
+                            if (cloudSectionState == CloudHostsSectionState.HOSTS && cloud.error.isNotBlank() && !(cloud.errorIsOffline && !hasInternet)) {
                                 item(key = "cloud-sync-warning") {
-                                    Text(
-                                        cloud.error,
-                                        color = palette.danger,
-                                        style = MaterialTheme.typography.bodySmall,
+                                    CloudErrorBanner(
+                                        message = cloud.error,
+                                        onRetry = cloud::refresh,
+                                        onDismiss = cloud::clearError,
                                     )
                                 }
                             }
@@ -748,36 +891,13 @@ internal fun ConnectionHome(
                                     }
                                 }
                                 CloudHostsSectionState.LOAD_ERROR -> {
-                                    item(key = "cloud-error") {
-                                        ModexGlassCard(
-                                            shape = RoundedCornerShape(16.dp),
-                                            baseColor = cardBase,
-                                            modifier = Modifier.fillMaxWidth(),
-                                        ) {
-                                            Column(
-                                                Modifier.fillMaxWidth().padding(16.dp),
-                                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                                            ) {
-                                                Text(
-                                                    tr("Couldn't sync Modex Cloud", "Không thể đồng bộ Modex Cloud"),
-                                                    style = MaterialTheme.typography.titleSmall,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                )
-                                                Text(
-                                                    cloud.error,
-                                                    color = palette.subtext,
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                )
-                                                Row(Modifier.fillMaxWidth()) {
-                                                    Spacer(Modifier.weight(1f))
-                                                    Button(
-                                                        modifier = Modifier.heightIn(min = 48.dp),
-                                                        onClick = cloud::refresh,
-                                                    ) {
-                                                        Text(tr("Retry", "Thử lại"))
-                                                    }
-                                                }
-                                            }
+                                    if (hasInternet || !cloud.errorIsOffline) {
+                                        item(key = "cloud-error") {
+                                            CloudErrorBanner(
+                                                message = cloud.error,
+                                                onRetry = cloud::refresh,
+                                                onDismiss = cloud::clearError,
+                                            )
                                         }
                                     }
                                 }
@@ -838,6 +958,7 @@ internal fun ConnectionHome(
                                                 when {
                                                     busyConnecting -> CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
                                                     vm?.connected == true -> Text(tr("Connected", "Đã kết nối"), color = palette.accent, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                                    !hasInternet -> Text(tr("No internet", "Không có mạng"), color = palette.warning, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                                                     cloud.syncing && cloud.hostsFromCache -> Text(tr("Checking…", "Đang kiểm tra…"), color = palette.subtext, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                                                     cloud.hostsFromCache -> Text(tr("Unverified", "Chưa xác minh"), color = palette.subtext, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                                                     ch.online -> Text(tr("Online", "Trực tuyến"), color = palette.accent, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
@@ -874,7 +995,18 @@ internal fun ConnectionHome(
                                             Button(
                                                 onClick = {
                                                     cloudHostError = ""
-                                                    if (linkedProfile != null && hostActive) {
+                                                    if (!hasInternet && vm?.connected != true) {
+                                                        val hasCached = linkedProfile != null && vm != null && vm.historyCache.pages().any { it.second.entries.isNotEmpty() }
+                                                        if (hasCached) {
+                                                            editor = false; targetThread = ""; opened = linkedProfile.id
+                                                        } else {
+                                                            issue = (linkedProfile ?: HostProfile(ch.hostId, ch.name)) to formatCloudError(
+                                                                null,
+                                                                networkStatus,
+                                                                trNow("No internet access.", "Không có truy cập Internet."),
+                                                            )
+                                                        }
+                                                    } else if (linkedProfile != null && hostActive) {
                                                         editor = false; targetThread = ""; opened = linkedProfile.id
                                                         if (!vm.connected) {
                                                             val fresh = cloud.session?.let { sess ->
@@ -1104,9 +1236,28 @@ internal fun ConnectionHome(
     }
     }
     issue?.let { (host, message) ->
+        val knownProfile = manager.profiles.any { it.id == host.id }
+        val isCloudHost = knownProfile && manager.controller(host.id).savedConnection?.isCloudHost() == true
+        val internetNow = app.networkStatus.hasValidatedInternet
         ConnectionIssueDialog(
-            message, onClose = { issue = null }, hostName = host.name,
-            onEdit = { issue = null; opened = host.id; editor = true },
+            message = message,
+            onClose = { issue = null },
+            hostName = host.name,
+            onEdit = if (isCloudHost || !internetNow || !knownProfile) null else ({
+                issue = null; opened = host.id; editor = true
+            }),
+            onRetry = if (isCloudHost || !internetNow) ({
+                val target = host
+                issue = null
+                val latestNet = app.refreshNetworkStatusNow()
+                if (!latestNet.hasValidatedInternet) {
+                    issue = target to formatCloudError(null, latestNet, trNow("No internet access.", "Không có truy cập Internet."))
+                } else if (knownProfile) {
+                    manager.controller(target.id).savedConnection?.let { connectHost(target.id, it) }
+                } else if (cloud.session != null) {
+                    cloud.refresh()
+                }
+            }) else null,
         )
     }
     val orchHostProfile = manager.profiles.firstOrNull { it.id == settingsOrchestratorHostId }

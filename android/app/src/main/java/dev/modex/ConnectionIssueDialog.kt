@@ -20,6 +20,7 @@ internal fun ConnectionIssueDialog(
     onClose: () -> Unit,
     hostName: String? = null,
     onEdit: (() -> Unit)? = null,
+    onRetry: (() -> Unit)? = null,
 ) {
     val palette = LocalModexPalette.current
     ModexAlertDialog(
@@ -52,9 +53,14 @@ internal fun ConnectionIssueDialog(
             }
         },
         confirmButton = {
-            if (onEdit != null) Button(onClick = onEdit) { Text(tr("Edit host", "Sửa máy chủ")) }
-            else TextButton(onClick = onClose) { Text(tr("Close", "Đóng")) }
+            when {
+                onEdit != null -> Button(onClick = onEdit) { Text(tr("Edit host", "Sửa máy chủ")) }
+                onRetry != null -> Button(onClick = onRetry) { Text(tr("Retry", "Thử lại")) }
+                else -> TextButton(onClick = onClose) { Text(tr("Close", "Đóng")) }
+            }
         },
-        dismissButton = if (onEdit != null) ({ TextButton(onClick = onClose) { Text(tr("Close", "Đóng"), color = palette.subtext) } }) else null,
+        dismissButton = if (onEdit != null || onRetry != null) {
+            { TextButton(onClick = onClose) { Text(tr("Close", "Đóng"), color = palette.subtext) } }
+        } else null,
     )
 }

@@ -42,8 +42,13 @@ internal fun AccountScreen(
     revokingKeys: Boolean = false,
     onRevokeKey: (String) -> Unit = {},
     onRevokeOtherKeys: () -> Unit = {},
+    networkStatus: DeviceNetworkStatus = DeviceNetworkStatus.ONLINE,
+    errorIsOffline: Boolean = false,
+    onDismissError: () -> Unit = {},
     contentPadding: PaddingValues = PaddingValues(0.dp),
 ) {
+    val hasInternet = networkStatus.hasValidatedInternet
+    val showOnlineError = error.isNotBlank() && !(errorIsOffline && !hasInternet)
     val context = LocalContext.current
     val palette = LocalModexPalette.current
     val glassy = LocalModexUiStyle.current == ModexUiStyle.GLASSY
@@ -75,13 +80,16 @@ internal fun AccountScreen(
                 .padding(top = contentPadding.calculateTopPadding(), bottom = effectiveBottomPadding),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            if (!hasInternet) {
+                NetworkOfflineBanner(status = networkStatus, onRetry = { if (validCloudServerUrl(serverUrl)) onLoadProviders(serverUrl) })
+            }
             ModexGlassCard(
                 shape = RoundedCornerShape(16.dp),
                 baseColor = cardBase,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    val oauthEnabled = !loading && validCloudServerUrl(serverUrl)
+                    val oauthEnabled = !loading && hasInternet && validCloudServerUrl(serverUrl)
                     if (providers.password) {
                         if (providers.passwordRegistration) {
                             ModexSegmentedControl(
@@ -108,8 +116,8 @@ internal fun AccountScreen(
                             color = palette.subtext,
                             style = MaterialTheme.typography.bodySmall,
                         )
-                        if (error.isNotBlank()) {
-                            Text(error, color = palette.danger, style = MaterialTheme.typography.bodySmall)
+                        if (showOnlineError) {
+                            CloudErrorBanner(error, onDismiss = onDismissError)
                         }
                         if (creating) {
                             OutlinedTextField(
@@ -158,7 +166,7 @@ internal fun AccountScreen(
                             onToggleShowServer = { showServer = !showServer },
                             enabled = !loading,
                         )
-                        val canSubmit = !loading && email.contains('@') && password.length >= 8 && validCloudServerUrl(serverUrl)
+                        val canSubmit = !loading && hasInternet && email.contains('@') && password.length >= 8 && validCloudServerUrl(serverUrl)
                         Button(
                             onClick = {
                                 if (creating) onRegister(serverUrl, email, password, displayName)
@@ -215,8 +223,8 @@ internal fun AccountScreen(
                             color = palette.subtext,
                             style = MaterialTheme.typography.bodySmall,
                         )
-                        if (error.isNotBlank()) {
-                            Text(error, color = palette.danger, style = MaterialTheme.typography.bodySmall)
+                        if (showOnlineError) {
+                            CloudErrorBanner(error, onDismiss = onDismissError)
                         }
                         if (providers.github) {
                             Button(
@@ -292,8 +300,11 @@ internal fun AccountScreen(
             .padding(top = contentPadding.calculateTopPadding(), bottom = effectiveBottomPadding),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        if (error.isNotBlank()) {
-            Text(error, color = palette.danger, style = MaterialTheme.typography.bodySmall)
+        if (!hasInternet) {
+            NetworkOfflineBanner(status = networkStatus, onRetry = onRefresh)
+        }
+        if (showOnlineError) {
+            CloudErrorBanner(error, onRetry = onRefresh, onDismiss = onDismissError)
         }
         ModexGlassCard(
             shape = RoundedCornerShape(16.dp),
@@ -437,7 +448,7 @@ internal fun AccountScreen(
                                 if (!isCurrent) {
                                     IconButton(
                                         onClick = { confirmRevokeKey = item },
-                                        enabled = !revokingKeys,
+                                        enabled = !revokingKeys && hasInternet,
                                         modifier = Modifier.size(48.dp),
                                     ) {
                                         ChatGlyph(
@@ -454,7 +465,7 @@ internal fun AccountScreen(
                     if (otherKeys.isNotEmpty()) {
                         FilledTonalButton(
                             onClick = { confirmRevokeOtherKeys = true },
-                            enabled = !revokingKeys,
+                            enabled = !revokingKeys && hasInternet,
                             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                         ) {
                             Box(Modifier.size(16.dp), contentAlignment = Alignment.Center) {
@@ -478,7 +489,7 @@ internal fun AccountScreen(
                 Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
                         onClick = onRefresh,
-                        enabled = !syncing,
+                        enabled = !syncing && hasInternet,
                         modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                     ) {
                         if (syncing) {
@@ -497,26 +508,46 @@ internal fun AccountScreen(
     }
 
     if (confirmSignOut) {
-        ModexAlertDialog(
-            onDismissRequest = { confirmSignOut = false },
-            title = { Text(tr("Sign out of Modex Cloud?", "Đăng xuất khỏi Modex Cloud?")) },
-            text = {
-                Text(
-                    tr(
-                        "This revokes this phone's cloud session and device key. Manually added SSH hosts stay on this device.",
-                        "Thao tác này sẽ thu hồi phiên đám mây và khóa thiết bị của điện thoại. Các máy chủ SSH thêm thủ công vẫn được giữ lại.",
-                    ),
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = { confirmSignOut = false; onSignOut() }) {
-                    Text(tr("Sign out", "Đăng xuất"), color = palette.danger)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirmSignOut = false }) { Text(tr("Cancel", "Hủy"), color = palette.subtext) }
-            },
-        )
+        if (!hasInternet) {
+            ModexAlertDialog(
+                onDismissRequest = { confirmSignOut = false },
+                title = { Text(tr("No internet connection", "Không có kết nối Internet")) },
+                text = {
+                    Text(
+                        tr(
+                            "Signing out requires an internet connection so Modex can revoke this phone's SSH device key and push token on Modex Cloud. Restore your mobile data or Wi-Fi and try again.",
+                            "Cần có kết nối Internet để đăng xuất an toàn nhằm thu hồi khóa SSH thiết bị và push token trên Modex Cloud. Hãy khôi phục gói cước 4G/5G hoặc Wi-Fi rồi thử lại.",
+                        ),
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = { confirmSignOut = false }) {
+                        Text(tr("OK", "Đã hiểu"))
+                    }
+                },
+            )
+        } else {
+            ModexAlertDialog(
+                onDismissRequest = { confirmSignOut = false },
+                title = { Text(tr("Sign out of Modex Cloud?", "Đăng xuất khỏi Modex Cloud?")) },
+                text = {
+                    Text(
+                        tr(
+                            "This revokes this phone's cloud session and device key. Manually added SSH hosts stay on this device.",
+                            "Thao tác này sẽ thu hồi phiên đám mây và khóa thiết bị của điện thoại. Các máy chủ SSH thêm thủ công vẫn được giữ lại.",
+                        ),
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = { confirmSignOut = false; onSignOut() }) {
+                        Text(tr("Sign out", "Đăng xuất"), color = palette.danger)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { confirmSignOut = false }) { Text(tr("Cancel", "Hủy"), color = palette.subtext) }
+                },
+            )
+        }
     }
 
     confirmRevokeKey?.let { target ->

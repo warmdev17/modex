@@ -174,6 +174,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         val app = application as ModexApplication
+        app.refreshNetworkStatusNow()
         app.updateForegroundPresence(resumed = true)
         app.appUpdater.refreshInstallPermission(this)
     }

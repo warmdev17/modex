@@ -491,7 +491,9 @@ internal fun ChatWorkspace(
 
     val runningSubagents = remember(agents) { agents.count { it.status in setOf("running", "pendingInit") } }
     val effectiveSubagents = maxOf(chat.activeSubagentsCount, runningSubagents)
+    val networkStatus = appContext?.networkStatus ?: DeviceNetworkStatus.ONLINE
     val connectionStatus = when {
+        !connected && !networkStatus.hasValidatedInternet -> tr("No internet", "Không có Internet")
         connection.reconnecting -> tr("Reconnecting…", "Đang kết nối lại…")
         connection.connecting -> tr("Connecting…", "Đang kết nối…")
         !connected -> tr("Disconnected", "Đã ngắt kết nối")

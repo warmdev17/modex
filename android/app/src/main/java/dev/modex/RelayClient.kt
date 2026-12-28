@@ -38,6 +38,55 @@ internal data class RelayPop(
 
 internal class RelayConnectException(val code: String, message: String) : IOException(message)
 
+internal fun classifyRelaySocketConnectFailure(
+    err: Throwable,
+    networkStatus: DeviceNetworkStatus,
+): RelayConnectException {
+    if (!networkStatus.hasValidatedInternet) {
+        return RelayConnectException("offline_network", "No internet access.")
+    }
+    val msg = err.message.orEmpty().lowercase()
+    if (err is java.net.SocketTimeoutException || "timed out" in msg) {
+        return RelayConnectException("timeout", "Relay connection timed out.")
+    }
+    return RelayConnectException("connect", "Could not connect to Modex Cloud Relay.")
+}
+
+internal fun classifyTlsHandshakeFailure(
+    err: Throwable,
+    networkStatus: DeviceNetworkStatus,
+): RelayConnectException {
+    val chain = generateSequence(err) { it.cause }.take(12).toList()
+    chain.firstOrNull { it is RelayConnectException }?.let { return it as RelayConnectException }
+    val networkLike = chain.any { cause ->
+        cause is java.net.SocketTimeoutException ||
+            cause is EOFException ||
+            cause is java.net.SocketException ||
+            cause is java.net.UnknownHostException ||
+            cause is java.net.ConnectException ||
+            cause is java.net.NoRouteToHostException ||
+            cause.message.orEmpty().lowercase().let { m ->
+                "timed out" in m ||
+                    "connection reset" in m ||
+                    "broken pipe" in m ||
+                    "connection abort" in m ||
+                    "network is unreachable" in m ||
+                    "software caused" in m
+            }
+    }
+    if (networkLike) {
+        return if (!networkStatus.hasValidatedInternet) {
+            RelayConnectException("offline_network", "No internet access.")
+        } else {
+            RelayConnectException("timeout", "Relay connection timed out.")
+        }
+    }
+    if (!networkStatus.hasValidatedInternet) {
+        return RelayConnectException("offline_network", "No internet access or network login page blocked the connection.")
+    }
+    return RelayConnectException("tls", "Relay TLS handshake failed.")
+}
+
 internal fun certFingerprint(der: ByteArray): String {
     val digest = MessageDigest.getInstance("SHA-256").digest(der)
     return "SHA256:" + Base64.getEncoder().withoutPadding().encodeToString(digest)
@@ -329,7 +378,12 @@ internal object RelayClient {
         raw.keepAlive = true
         raw.soTimeout = timeoutMs
         onSocketCreated?.invoke(raw)
-        raw.connect(InetSocketAddress(host, port), timeoutMs)
+        try {
+            raw.connect(InetSocketAddress(host, port), timeoutMs)
+        } catch (err: IOException) {
+            runCatching { raw.close() }
+            throw classifyRelaySocketConnectFailure(err, NetworkStatusSnapshot.current)
+        }
         if (!secure) return raw to null
 
         val ssl = sslFactory(tlsPin).createSocket(raw, host, port, true) as SSLSocket
@@ -349,9 +403,7 @@ internal object RelayClient {
         } catch (err: Exception) {
             runCatching { raw.close() }
             runCatching { ssl.close() }
-            if (err is RelayConnectException) throw err
-            if (err.cause is RelayConnectException) throw err.cause as RelayConnectException
-            throw RelayConnectException("tls", "Relay TLS handshake failed.")
+            throw classifyTlsHandshakeFailure(err, NetworkStatusSnapshot.current)
         }
         return ssl to raw
     }

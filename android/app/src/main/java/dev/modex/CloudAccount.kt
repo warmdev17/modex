@@ -236,6 +236,62 @@ internal fun validCloudServerUrl(raw: String): Boolean {
 
 internal class CloudApiException(val status: Int, message: String) : IOException(message)
 
+internal fun formatCloudError(
+    err: Throwable?,
+    networkStatus: DeviceNetworkStatus,
+    fallback: String,
+): String {
+    if (err is CloudApiException && err.status in 400..599) {
+        return err.message?.takeIf { it.isNotBlank() } ?: fallback
+    }
+    when (networkStatus) {
+        DeviceNetworkStatus.NO_NETWORK ->
+            return trNow(
+                "No network connection. Check Wi-Fi or mobile data.",
+                "Không có kết nối mạng. Kiểm tra Wi-Fi hoặc dữ liệu di động.",
+            )
+        DeviceNetworkStatus.CAPTIVE_PORTAL ->
+            return trNow(
+                "Network requires sign-in or your mobile data plan is out of data.",
+                "Mạng yêu cầu đăng nhập hoặc gói cước 4G/5G đã hết dung lượng.",
+            )
+        DeviceNetworkStatus.NO_INTERNET ->
+            return trNow(
+                "No internet access. Check your mobile data plan or Wi-Fi.",
+                "Không có truy cập Internet. Kiểm tra gói cước 4G/5G hoặc Wi-Fi.",
+            )
+        DeviceNetworkStatus.ONLINE -> Unit
+    }
+    if (err == null) return fallback
+    val chain = generateSequence(err) { it.cause }.take(12).toList()
+    if (chain.any { it is java.net.SocketTimeoutException || "timed out" in it.message.orEmpty().lowercase() }) {
+        return trNow(
+            "Modex Cloud took too long to respond. Check your internet and try again.",
+            "Modex Cloud phản hồi quá lâu. Kiểm tra kết nối mạng rồi thử lại.",
+        )
+    }
+    if (chain.any {
+            it is java.net.UnknownHostException ||
+                it is java.net.ConnectException ||
+                it is java.net.NoRouteToHostException ||
+                it is java.net.SocketException ||
+                it is java.io.EOFException
+        }
+    ) {
+        return trNow(
+            "Could not reach Modex Cloud. Check your internet connection and try again.",
+            "Không thể kết nối tới Modex Cloud. Kiểm tra kết nối Internet rồi thử lại.",
+        )
+    }
+    if (chain.any { it is javax.net.ssl.SSLException }) {
+        return trNow(
+            "Secure connection to Modex Cloud failed. Check your mobile data plan, Wi-Fi login page, or device clock.",
+            "Kết nối bảo mật tới Modex Cloud thất bại. Kiểm tra gói cước 4G/5G, trang đăng nhập Wi-Fi hoặc giờ hệ thống.",
+        )
+    }
+    return fallback
+}
+
 internal const val MAX_CLOUD_RESPONSE_BYTES = 256 * 1024
 
 internal fun readBoundedUtf8(stream: java.io.InputStream, maxBytes: Int = MAX_CLOUD_RESPONSE_BYTES): String {
