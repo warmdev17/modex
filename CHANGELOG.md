@@ -17,7 +17,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Changed
 - **Borderless soft-tonal buttons & unified Liquid Glass UI (`DESIGN.md`):** Adopted borderless soft-tonal buttons, real Android Liquid Glass backdrop blur + AGSL lenses + aurora backdrop capture + aurora launch overlay, single-surface popups, 55 Lucide vector icons, accent-aligned switches without thumb gloss ears, unified composer right-cluster spacing across Codex/Antigravity/OpenCode, and soft edge fade across bars (`96c73e8`, `4affd13`, `4197e9f`, `02afe28`, `d160001`, `6c93f48`, `2ff0e0d`).
 - **Android Zero-Trust hardening, memory hygiene & lint cleanup:** Added Android 12+ `data_extraction_rules.xml` (`fullBackupContent="false"`), `onTrimMemory` cache pruning in `ModexApplication`, and cleared 76 Android lint warnings/hints (down to 18 external/logo warnings, **0 code/security warnings, 0 hints, 0 errors**).
-- **Release Android `versionCode` offset bump:** Updated `.github/workflows/release.yml` `MODEX_VERSION_CODE` offset `+1036 → +1050` (`versionCode 1086` at run `#36`, upgrading cleanly over `v0.1.0-dev.125` `1071` and local `preview.14` `1085`).
+- **Release Android `versionCode` offset bump:** Updated `.github/workflows/release.yml` `MODEX_VERSION_CODE` offset `+1036 → +1051` (`versionCode 1087` at run `#36`, upgrading cleanly over `v0.1.0-dev.125` `1071` and local `preview.15` `1086`).
 
 ### Performance
 - **Desktop hidden-tab timer throttling:** Paused `LiveTurnActivity` and `OrchestratorView` 1s tick intervals while `document.hidden` is true, catching up immediately on `visibilitychange` (`8473e72`).
@@ -26,6 +26,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Android `ChatPane` D8 `>256`-register spiller crash:** Grouped 28 optional `ChatPane` parameters into 3 `@Stable` config data classes and extracted `ChatEmptyStateHero` / `ChatTranscriptFloatingOverlays`, reducing `ChatPane` from 67 → 42 params and `registers` to `241` (`< 256`) so D8 no longer clobbers `promptJump` (`a58daed`).
 - **Android launcher icons, skeletons & security/UX hardening:** Restored `mipmap-anydpi-v26` adaptive launcher icons, added empty-chat agent & model skeletons preventing reconnect fallback flashes, hardened share target/non-destructive snippet sync, and improved Light+Glassy contrast (`35de748`, `8515e38`, `4700320`, `14e0ab5`).
 - **Host/TUI & Desktop safety fixes:** Hardened git hunk CRLF/typechange handling, snippet locking, cross-thread search jump scrolling, cached bookmarks, and Desktop `GitPanel` synchronous diff selection (`d150b3f`, `ded9aec`, `33cdf9d`).
+- **Android offline/captive-portal detection, sign-out guard & error clarity:** Added reactive `DeviceNetworkStatus` detection (`NetworkOfflineBanner`), hid stale `"Online"` cloud host badges offline, blocked offline Sign out to avoid orphaned Modex Cloud SSH keys, and replaced raw `"Read timed out"` / misleading `"Relay TLS verification failed"` messages (`ConnectionService.kt`, `RelayClient.kt`, `ConnectionFailure.kt`, `CloudAccount.kt`, `AccountScreen.kt`, `ConnectionHome.kt`, `WorkspaceShell.kt`).
+- **Desktop rounded-card scrollbar corner clipping:** Inset `.mx-steps-list-scroll` inside the clipping `.mx-steps-list` card and switched WebKitGTK scrollbars to floating inset pills with rounded-overlay track margins (`ActivitySteps.tsx`, `app.css`).
+- **Windows Go test env isolation:** Cleared `APPDATA`/`USERPROFILE` in `TestSnippetsDecodeDrainAndHandlers` unavailable-dir test (`cmd/modex-host/snippets_test.go`, `8ed6987`).
 
 ## [v0.1.0-dev.125] - 2026-12-27
 
