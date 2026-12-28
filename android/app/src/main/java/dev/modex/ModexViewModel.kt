@@ -153,6 +153,9 @@ class ModexViewModel(application: Application, internal val storageName: String 
     internal var backgroundSleepJob: Job? = null
     internal var connectFailure by mutableStateOf(""); internal set
     var error by mutableStateOf(""); internal set
+    var hostRestartNotice by mutableStateOf(""); internal set
+    internal var hadActiveTurnBeforeDrop = false
+    internal fun dismissHostRestartNotice() { hostRestartNotice = "" }
     var threads by mutableStateOf(listOf<String>()); internal set
     val selected: String get() = sessions.selected
     internal val messages: List<ChatEntry> get() = sessions.messages

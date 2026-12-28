@@ -135,6 +135,8 @@ func readEngineEndpoint(dir string) (engineipc.Endpoint, error) {
 	return ep, nil
 }
 
+var errInvalidEngineEndpoint = errors.New("invalid engine endpoint")
+
 func readEngineEndpointWaitable(dir string) (engineipc.Endpoint, error) {
 	var ep engineipc.Endpoint
 	engDir := engineDir(dir)
@@ -162,11 +164,11 @@ func readEngineEndpointWaitable(dir string) (engineipc.Endpoint, error) {
 	}
 	defer file.Close()
 	if json.NewDecoder(io.LimitReader(file, 8192)).Decode(&ep) != nil {
-		return ep, errors.New("invalid engine endpoint")
+		return ep, errInvalidEngineEndpoint
 	}
 	host, _, err := net.SplitHostPort(ep.Address)
 	if err != nil || host != "127.0.0.1" || ep.Token == "" || ep.EngineID == "" || ep.SpecHash == "" {
-		return ep, errors.New("invalid engine endpoint")
+		return ep, errInvalidEngineEndpoint
 	}
 	return ep, nil
 }

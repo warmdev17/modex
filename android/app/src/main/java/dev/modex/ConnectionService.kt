@@ -294,11 +294,14 @@ class ModexApplication : Application(), ViewModelStoreOwner {
                 triggerCloudRefresh &&
                 prev != DeviceNetworkStatus.ONLINE &&
                 next == DeviceNetworkStatus.ONLINE &&
-                appInForeground &&
-                cloudAccount.session != null &&
-                (cloudAccount.error.isNotBlank() || cloudAccount.hostsFromCache)
+                appInForeground
             ) {
-                cloudAccount.refresh()
+                if (cloudAccount.session != null && (cloudAccount.error.isNotBlank() || cloudAccount.hostsFromCache)) {
+                    cloudAccount.refresh()
+                }
+                if (sessions.isNotEmpty()) {
+                    connections.onNetworkChanged()
+                }
             }
         }
         if (Looper.myLooper() == Looper.getMainLooper()) {

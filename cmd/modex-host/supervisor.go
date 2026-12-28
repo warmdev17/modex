@@ -857,6 +857,22 @@ func ensureEngine(ctx context.Context, self, cwd string, b backendSpec, dir, gat
 		} else {
 			staleEngineID = existing.EngineID
 		}
+	} else if errors.Is(readErr, errInvalidEngineEndpoint) {
+		// Recover cleanly from a corrupt/truncated engine.json left by a sudden power loss
+		// only when no live engine process holds the exclusive engine directory lock.
+		release, lockErr := hoststate.Acquire(engineDir(dir))
+		if lockErr != nil {
+			return engineipc.Endpoint{}, nil, nil, nil, false, nil, readErr
+		}
+		epPath := engineEndpointPath(dir)
+		pathErr := checkPrivatePath(epPath, false)
+		if pathErr == nil {
+			_ = os.Remove(epPath)
+		}
+		release()
+		if pathErr != nil {
+			return engineipc.Endpoint{}, nil, nil, nil, false, nil, pathErr
+		}
 	} else if !errors.Is(readErr, os.ErrNotExist) {
 		return engineipc.Endpoint{}, nil, nil, nil, false, nil, readErr
 	}

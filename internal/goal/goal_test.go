@@ -91,3 +91,27 @@ func TestParseApplyAdvanceAndBridgeEncoding(t *testing.T) {
 		t.Fatalf("expected paused at max auto turns: %+v", gCap)
 	}
 }
+
+func TestNormalizeOnLoadPausesInterruptedActiveGoal(t *testing.T) {
+	if NormalizeOnLoad(nil) {
+		t.Fatal("expected nil record unchanged")
+	}
+
+	active := &Record{Objective: "Keep going", Status: "active", AutoTurns: 4, Gen: 0, UpdatedAt: 10}
+	if !NormalizeOnLoad(active) {
+		t.Fatal("expected active goal mutated on cold load")
+	}
+	if active.Status != "paused" || active.AutoTurns != 0 || active.Gen < 2 || active.UpdatedAt <= 10 {
+		t.Fatalf("unexpected normalized active goal: %+v", active)
+	}
+
+	for _, status := range []string{"paused", "blocked", "complete", "usageLimited", "budgetLimited"} {
+		g := &Record{Objective: "Stay", Status: status, Gen: 3, UpdatedAt: 50}
+		if NormalizeOnLoad(g) {
+			t.Fatalf("expected status %q unchanged", status)
+		}
+		if g.Status != status || g.Gen != 3 || g.UpdatedAt != 50 {
+			t.Fatalf("unexpected mutation for %q: %+v", status, g)
+		}
+	}
+}

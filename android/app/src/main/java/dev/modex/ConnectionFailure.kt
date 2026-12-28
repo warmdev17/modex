@@ -20,7 +20,8 @@ internal fun shouldAutoReconnect(
     wasConnectedOrRetrying: Boolean,
     retryable: Boolean,
     attempt: Int,
-): Boolean = appInForeground && reconnectAllowed && !manualDisconnect &&
+    hasValidatedInternet: Boolean = true,
+): Boolean = appInForeground && hasValidatedInternet && reconnectAllowed && !manualDisconnect &&
     wasConnectedOrRetrying && retryable && nextAutoReconnectDelayMs(attempt) != null
 
 internal fun nextUnexpectedDropState(
@@ -146,30 +147,87 @@ internal fun connectionFailure(
                 "Relay TLS verification failed. If your mobile data plan ran out or Wi-Fi needs sign-in, restore internet first; otherwise verify the Relay URL and TLS fingerprint.",
                 "Xác minh TLS của Relay thất bại. Nếu gói cước 4G/5G đã hết hoặc Wi-Fi cần đăng nhập, hãy khôi phục mạng trước; nếu không hãy kiểm tra URL Relay và dấu vân tay TLS.",
             )
-        stage == "relay" && relayCause?.code == "auth" -> "Relay authentication failed. Check the Modex Cloud client token."
-        stage == "relay" && relayCause?.code == "forbidden" -> "This relay token cannot access the configured Host ID."
-        stage == "relay" && relayCause?.code == "offline" -> "Remote host is offline on Modex Cloud Relay. Check that modex-host --relay is running on the computer."
-        stage == "relay" && relayCause?.code == "target" -> "Relay reached your computer, but its local SSH service did not respond on loopback."
-        stage == "relay" && relayCause?.code == "limit" -> "Relay stream limit reached for this host. Disconnect unused sessions and try again."
+        stage == "relay" && relayCause?.code == "auth" -> trNow(
+            "Relay authentication failed. Check the Modex Cloud client token.",
+            "Xác thực Relay thất bại. Kiểm tra lại token Modex Cloud.",
+        )
+        stage == "relay" && relayCause?.code == "forbidden" -> trNow(
+            "This relay token cannot access the configured Host ID.",
+            "Token Relay này không có quyền truy cập Host ID đã cấu hình.",
+        )
+        stage == "relay" && relayCause?.code == "offline" -> trNow(
+            "Remote host is offline on Modex Cloud Relay. Check that modex-host --relay is running on the computer.",
+            "Máy chủ đang ngoại tuyến trên Modex Cloud Relay. Kiểm tra modex-host --relay trên máy tính và chờ tự kết nối lại.",
+        )
+        stage == "relay" && relayCause?.code == "target" -> trNow(
+            "Relay reached your computer, but its local SSH service did not respond on loopback.",
+            "Relay đã chạm tới máy tính, nhưng dịch vụ SSH nội bộ chưa phản hồi.",
+        )
+        stage == "relay" && relayCause?.code == "limit" -> trNow(
+            "Relay stream limit reached for this host. Disconnect unused sessions and try again.",
+            "Đã chạm giới hạn luồng Relay của máy chủ này. Hãy ngắt các phiên không dùng rồi thử lại.",
+        )
         stage == "relay" ->
             trNow(
                 "Could not reach Modex Cloud Relay. Check your internet connection and relay server status.",
                 "Không thể kết nối tới Modex Cloud Relay. Kiểm tra kết nối Internet và trạng thái máy chủ Relay.",
             )
-        stage == "fingerprint" -> "SSH host fingerprint does not match. Verify the negotiated host key on the target."
-        stage == "key" -> "SSH key could not be loaded. Import a supported unencrypted private key."
-        stage == "config" -> "Invalid connection settings. Check hostname, port, SHA256 fingerprint and absolute host/state paths."
-        stage == "ssh" && ("auth fail" in detail || "authentication" in detail) -> "SSH authentication failed. Check SSH username and whether this key is authorized on the target."
-        stage == "ssh" -> "SSH connection failed. Check the current host IP, port, network, sshd and SSH algorithm compatibility."
-        stage == "attach" && "another client is attached" in detail -> "Supervisor already has another client attached. Disconnect that client, then reconnect here."
-        stage == "attach" && "too many clients attached" in detail -> "Supervisor reached its concurrent client limit. Close unused Modex clients, then reconnect."
-        stage == "attach" && "previous client did not disconnect in time" in detail -> "Previous connection from this device is still closing. Reconnect in a moment."
-        stage == "attach" && "pending decisions exceed relay limit" in detail -> "Host has too many pending decisions to replay. Resolve them on your computer, then reconnect."
-        recoverJournal -> "Session sync was interrupted. Reconnect to refresh it and review any uncertain actions."
-        stage == "attach" && "supervisor is unavailable" in detail -> "SSH connected, but the supervisor is unavailable. Check the host state directory and start the supervisor."
-        stage == "attach" && ("not found" in detail || "no such file" in detail || "unknown command:" in detail || "is not recognized" in detail || "permission denied" in detail) -> "SSH connected, but the remote host binary could not run. Check its absolute path and executable permission; /tmp files may disappear after reboot."
-        stage == "attach" -> "SSH connected, but supervisor attach failed. Check the remote binary, private state directory and running supervisor."
-        else -> "Supervisor connection stopped or returned an invalid frame. Reconnect to observe; do not resend uncertain prompts."
+        stage == "fingerprint" -> trNow(
+            "SSH host fingerprint does not match. Verify the negotiated host key on the target.",
+            "Dấu vân tay khóa SSH không khớp. Hãy xác minh lại khóa máy chủ.",
+        )
+        stage == "key" -> trNow(
+            "SSH key could not be loaded. Import a supported unencrypted private key.",
+            "Không nạp được khóa SSH. Hãy nhập private key không mật khẩu được hỗ trợ.",
+        )
+        stage == "config" -> trNow(
+            "Invalid connection settings. Check hostname, port, SHA256 fingerprint and absolute host/state paths.",
+            "Cấu hình kết nối không hợp lệ. Kiểm tra hostname, cổng, vân tay SHA256 và đường dẫn tuyệt đối.",
+        )
+        stage == "ssh" && ("auth fail" in detail || "authentication" in detail) -> trNow(
+            "SSH authentication failed. Check SSH username and whether this key is authorized on the target.",
+            "Xác thực SSH thất bại. Kiểm tra tên người dùng và khóa đã được ủy quyền chưa.",
+        )
+        stage == "ssh" -> trNow(
+            "SSH connection failed. Check the current host IP, port, network, sshd and SSH algorithm compatibility.",
+            "Kết nối SSH thất bại. Kiểm tra IP, cổng, mạng, sshd và thuật toán SSH.",
+        )
+        stage == "attach" && "another client is attached" in detail -> trNow(
+            "Supervisor already has another client attached. Disconnect that client, then reconnect here.",
+            "Supervisor đang có thiết bị khác kết nối. Ngắt phiên đó rồi kết nối lại.",
+        )
+        stage == "attach" && "too many clients attached" in detail -> trNow(
+            "Supervisor reached its concurrent client limit. Close unused Modex clients, then reconnect.",
+            "Supervisor đã đầy giới hạn kết nối đồng thời. Đóng bớt client Modex rồi thử lại.",
+        )
+        stage == "attach" && "previous client did not disconnect in time" in detail -> trNow(
+            "Previous connection from this device is still closing. Reconnect in a moment.",
+            "Kết nối trước của thiết bị này đang đóng. Đợi lát rồi nối lại nhé.",
+        )
+        stage == "attach" && "pending decisions exceed relay limit" in detail -> trNow(
+            "Host has too many pending decisions to replay. Resolve them on your computer, then reconnect.",
+            "Máy chủ có quá nhiều quyết định chờ duyệt để đồng bộ. Xử lý trên máy tính rồi nối lại.",
+        )
+        recoverJournal -> trNow(
+            "Session sync was interrupted. Reconnect to refresh it and review any uncertain actions.",
+            "Đồng bộ phiên bị gián đoạn. Kết nối lại để làm mới và kiểm tra các thao tác chưa rõ kết quả.",
+        )
+        stage == "attach" && "supervisor is unavailable" in detail -> trNow(
+            "SSH connected, but the supervisor is unavailable. Check the host state directory and start the supervisor.",
+            "Đã vào SSH nhưng supervisor chưa sẵn sàng. Kiểm tra thư mục trạng thái và khởi động lại supervisor.",
+        )
+        stage == "attach" && ("not found" in detail || "no such file" in detail || "unknown command:" in detail || "is not recognized" in detail || "permission denied" in detail) -> trNow(
+            "SSH connected, but the remote host binary could not run. Check its absolute path and executable permission; /tmp files may disappear after reboot.",
+            "Đã vào SSH nhưng không chạy được binary modex-host. Kiểm tra đường dẫn tuyệt đối và quyền thực thi; file trong /tmp sẽ mất sau khi khởi động lại.",
+        )
+        stage == "attach" -> trNow(
+            "SSH connected, but supervisor attach failed. Check the remote binary, private state directory and running supervisor.",
+            "Đã vào SSH nhưng gắn vào supervisor thất bại. Kiểm tra binary, thư mục trạng thái và tiến trình supervisor.",
+        )
+        else -> trNow(
+            "Supervisor connection stopped or returned an invalid frame. Reconnect to observe; do not resend uncertain prompts.",
+            "Kết nối supervisor đã dừng hoặc trả khung dữ liệu không hợp lệ. Nối lại để đồng bộ; không gửi lại prompt chưa rõ kết quả.",
+        )
     }
     val permanentAttachError = "not found" in detail ||
         "no such file" in detail ||
@@ -200,6 +258,7 @@ internal fun connectionFailure(
                 relayCause.code == "connect" ||
                 relayCause.code == "target" ||
                 relayCause.code == "timeout" ||
+                relayCause.code == "offline" ||
                 relayCause.code == "offline_network"
         stage == "ssh" -> "auth fail" !in detail && "authentication" !in detail
         else -> false

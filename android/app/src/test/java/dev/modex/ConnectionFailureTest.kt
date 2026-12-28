@@ -75,7 +75,7 @@ class ConnectionFailureTest {
         assertFalse(connectionFailure("attach", Exception(), "modex-host: authentication failed").retryable)
         assertFalse(connectionFailure("relay", RelayConnectException("auth", "401")).retryable)
         assertFalse(connectionFailure("relay", RelayConnectException("tls", "pin mismatch")).retryable)
-        assertFalse(connectionFailure("relay", RelayConnectException("offline", "503")).retryable)
+        assertTrue(connectionFailure("relay", RelayConnectException("offline", "503")).retryable)
         assertFalse(connectionFailure("relay", RelayConnectException("limit", "429")).retryable)
     }
     @Test fun classifiesHubAttachErrors() {
@@ -113,6 +113,7 @@ class ConnectionFailureTest {
         assertFalse(shouldAutoReconnect(appInForeground = true, reconnectAllowed = true, manualDisconnect = true, wasConnectedOrRetrying = true, retryable = true, attempt = 0))
         assertFalse(shouldAutoReconnect(appInForeground = true, reconnectAllowed = true, manualDisconnect = false, wasConnectedOrRetrying = false, retryable = true, attempt = 0))
         assertFalse(shouldAutoReconnect(appInForeground = true, reconnectAllowed = true, manualDisconnect = false, wasConnectedOrRetrying = true, retryable = false, attempt = 0))
+        assertFalse(shouldAutoReconnect(appInForeground = true, reconnectAllowed = true, manualDisconnect = false, wasConnectedOrRetrying = true, retryable = true, attempt = 0, hasValidatedInternet = false))
     }
     @Test fun probeAbortDoesNotSuppressRetryableFailureAndFatalErrorsClearRecovery() {
         // Deliberate close() suppresses ConnectionFailure; probe or timeout abort must throw so auto-reconnect runs.
