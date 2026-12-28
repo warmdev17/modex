@@ -57,12 +57,26 @@ func Clone(g *Record) *Record {
 	return &cp
 }
 
-// NormalizeOnLoad ensures a persisted goal has a valid non-zero generation so
-// continuation fences never collide with the zero value.
-func NormalizeOnLoad(g *Record) {
-	if g != nil && g.Gen == 0 {
-		g.Gen = 1
+// NormalizeOnLoad ensures a persisted goal has a valid non-zero generation and
+// pauses any goal left "active" across a host crash or restart so UI never
+// reports a phantom running loop. Returns true if g was mutated.
+func NormalizeOnLoad(g *Record) bool {
+	if g == nil {
+		return false
 	}
+	changed := false
+	if g.Gen == 0 {
+		g.Gen = 1
+		changed = true
+	}
+	if g.Status == "active" {
+		g.Status = "paused"
+		g.AutoTurns = 0
+		g.Gen++
+		g.UpdatedAt = time.Now().UnixMilli()
+		changed = true
+	}
+	return changed
 }
 
 // ValidateReadOnlyParams verifies that threads/goal/get and threads/goal/clear
