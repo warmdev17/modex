@@ -35,7 +35,7 @@ internal fun AccountScreen(
     onLoadProviders: (String) -> Unit,
     onSignIn: (serverUrl: String, email: String, password: String) -> Unit,
     onRegister: (serverUrl: String, email: String, password: String, displayName: String) -> Unit,
-    onPrepareOAuth: (serverUrl: String) -> String?,
+    onPrepareOAuth: (serverUrl: String, provider: String) -> String?,
     onRefresh: () -> Unit,
     onSignOut: () -> Unit,
     sshKeys: List<CloudSshKeyInfo> = emptyList(),
@@ -185,8 +185,8 @@ internal fun AccountScreen(
                             if (providers.github) {
                                 OutlinedButton(
                                     onClick = {
-                                        onPrepareOAuth(serverUrl)?.let { base ->
-                                            context.startActivity(Intent(Intent.ACTION_VIEW, "$base/v1/auth/oauth/github/start?mobile=1".toUri()))
+                                        onPrepareOAuth(serverUrl, "github")?.let { url ->
+                                            context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri()))
                                         }
                                     },
                                     enabled = oauthEnabled,
@@ -196,8 +196,8 @@ internal fun AccountScreen(
                             if (providers.google) {
                                 OutlinedButton(
                                     onClick = {
-                                        onPrepareOAuth(serverUrl)?.let { base ->
-                                            context.startActivity(Intent(Intent.ACTION_VIEW, "$base/v1/auth/oauth/google/start?mobile=1".toUri()))
+                                        onPrepareOAuth(serverUrl, "google")?.let { url ->
+                                            context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri()))
                                         }
                                     },
                                     enabled = oauthEnabled,
@@ -218,8 +218,8 @@ internal fun AccountScreen(
                         if (providers.github) {
                             Button(
                                 onClick = {
-                                    onPrepareOAuth(serverUrl)?.let { base ->
-                                        context.startActivity(Intent(Intent.ACTION_VIEW, "$base/v1/auth/oauth/github/start?mobile=1".toUri()))
+                                    onPrepareOAuth(serverUrl, "github")?.let { url ->
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri()))
                                     }
                                 },
                                 enabled = oauthEnabled,
@@ -234,8 +234,8 @@ internal fun AccountScreen(
                         }
                         if (providers.google) {
                             val onGoogle = {
-                                onPrepareOAuth(serverUrl)?.let { base ->
-                                    context.startActivity(Intent(Intent.ACTION_VIEW, "$base/v1/auth/oauth/google/start?mobile=1".toUri()))
+                                onPrepareOAuth(serverUrl, "google")?.let { url ->
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri()))
                                 }
                                 Unit
                             }

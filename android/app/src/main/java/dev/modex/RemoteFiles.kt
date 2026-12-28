@@ -231,16 +231,44 @@ internal fun pruneAttachmentPreviewCache(
         }
 }
 
+internal fun attachmentCacheHostTag(host: String): String =
+    java.security.MessageDigest.getInstance("SHA-256")
+        .digest(host.toByteArray(Charsets.UTF_8))
+        .take(6)
+        .joinToString("") { "%02x".format(it) }
+
 internal fun uploadedAttachmentCacheDir(
     cache: java.io.File,
     host: String,
     remotePath: String,
 ): java.io.File {
+    val tag = attachmentCacheHostTag(host)
     val digest = java.security.MessageDigest.getInstance("SHA-256")
         .digest(("uploaded\n$host\n$remotePath").toByteArray(Charsets.UTF_8))
         .joinToString("") { "%02x".format(it) }
-    // Direct child directory with `up-` prefix so pruneAttachmentPreviewCache evicts each entry independently.
-    return java.io.File(cache, "up-$digest")
+    // Direct child directory with `up-<hostTag>-` prefix so pruneAttachmentPreviewCache evicts each entry independently
+    // and host removal can wipe only that host's cached files.
+    return java.io.File(cache, "up-$tag-$digest")
+}
+
+internal fun evictHostAttachmentPreviewCache(cacheDir: java.io.File, host: String): Int {
+    if (!cacheDir.isDirectory || host.isBlank()) return 0
+    val tag = attachmentCacheHostTag(host)
+    val upPrefix = "up-$tag-"
+    val dlPrefix = "dl-$tag-"
+    var removed = 0
+    cacheDir.listFiles().orEmpty().forEach { entry ->
+        if (entry.name.startsWith(upPrefix) || entry.name.startsWith(dlPrefix)) {
+            if (entry.deleteRecursively()) removed++
+        }
+    }
+    return removed
+}
+
+internal fun clearTransientHostCaches(cacheRoot: java.io.File) {
+    listOf("transcript-exports", "modex-upload-tmp").forEach { name ->
+        runCatching { java.io.File(cacheRoot, name).deleteRecursively() }
+    }
 }
 
 internal fun findUploadedAttachmentCache(
@@ -328,8 +356,9 @@ internal fun SshTransport.downloadAttachment(file: Attachment, cache: java.io.Fi
     val path = literalSftpPath(toSftpPath(file.path))
     val attrs = sftp.lstat(path)
     require(attrs.isReg && !attrs.isLink && attrs.size <= MAX_PREVIEW_DOWNLOAD_BYTES) { "File unavailable or over 100 MiB." }
+    val hostTag = attachmentCacheHostTag(host)
     val key = java.security.MessageDigest.getInstance("SHA-256").digest((host + "\n" + file.path + "\n" + attrs.mTime + "\n" + attrs.size).toByteArray()).joinToString("") { "%02x".format(it) }
-    val directory = java.io.File(cache, key).apply { mkdirs() }
+    val directory = java.io.File(cache, "dl-$hostTag-$key").apply { mkdirs() }
     val target = java.io.File(directory, attachmentName(file.name))
     if (target.isFile && target.length() == attrs.size) {
         touchAttachmentPreviewEntry(directory, target)

@@ -196,6 +196,13 @@ private fun contextDownloadLedger(context: Context): SavedDownloadLedger {
     )
 }
 
+internal fun clearDownloadLedger(context: Context) {
+    runCatching {
+        context.getSharedPreferences(ATTACHMENT_DOWNLOADS_PREFS, Context.MODE_PRIVATE)
+            .edit { clear() }
+    }
+}
+
 internal suspend fun <T> exportAttachment(
     source: File,
     create: () -> T,

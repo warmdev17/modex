@@ -72,7 +72,7 @@ internal fun Instrumentation.accountTabSmoke(args: Bundle = Bundle()) {
                                 )
                             },
                             onRegister = { _, _, _, _ -> },
-                            onPrepareOAuth = { it },
+                            onPrepareOAuth = { url, provider -> buildOAuthStartUrl(url, provider, "fixture-state-0123456789") },
                             onRefresh = {},
                             onSignOut = { currentSession = null },
                         )

@@ -3,6 +3,7 @@ package dev.modex
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.core.content.edit
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
@@ -205,6 +206,8 @@ internal class ConnectionManager(private val app: ModexApplication) {
             save(profiles.map { if (it.id == id) it.copy(name = cleaned) else it })
     }
     fun remove(id: String) {
+        val removedHostKey = hostKeyForProfile(id)
+        val removedConnStr = savedConnectionForProfile(id)?.toString().orEmpty()
         // Persist the index first: a failed catalog write must not destroy credentials.
         if (save(profiles.filterNot { it.id == id })) {
             val existing = app.sessions.remove(id)
@@ -214,6 +217,22 @@ internal class ConnectionManager(private val app: ModexApplication) {
             } else {
                 runCatching { SavedHost(app, id).clear() }
                 runCatching { SavedHost(app, "$id-prompts").clear() }
+                runCatching {
+                    app.getSharedPreferences(followUpQueuesPrefsName(id), android.content.Context.MODE_PRIVATE)
+                        .edit { clear() }
+                }
+            }
+            if (removedConnStr.isNotBlank()) {
+                AttachmentImageMemoryCache.evictHost(removedConnStr)
+                evictHostAttachmentPreviewCache(java.io.File(app.cacheDir, "attachment-preview"), removedConnStr)
+            }
+            clearTransientHostCaches(app.cacheDir)
+            if (removedHostKey.isNotBlank()) {
+                runCatching { app.messageBookmarks.pruneHost(removedHostKey) }
+            }
+            runCatching { app.messageBookmarks.pruneHost(id) }
+            if (profiles.isEmpty()) {
+                clearDownloadLedger(app)
             }
             stores.remove(id)?.clear()
             app.pushManager.sync()

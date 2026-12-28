@@ -308,6 +308,14 @@ internal class MessageBookmarkStore(
         persist()
         return removed
     }
+
+    fun pruneHost(hostKey: String): Int {
+        val cleanHost = hostKey.trim()
+        if (cleanHost.isEmpty()) return 0
+        val removed = byHost.remove(cleanHost)?.size ?: 0
+        if (removed > 0) persist()
+        return removed
+    }
 }
 
 internal fun formatBookmarkTimestamp(
