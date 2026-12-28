@@ -481,4 +481,31 @@ class HistoryCacheTest {
             assertFalse(shouldAutoBackfillHistory(mixed, nextCursor = "200", remainingPages = 3))
         }
     }
+
+    @Test fun incrementalByteAccountingMatchesFullJsonSerialization() {
+        val cache = HistoryCache(maxSessions = 10, maxBytes = 2000)
+        fun actualBytes() = cache.toJson().toString().toByteArray(Charsets.UTF_8).size
+
+        cache.remember("s1", CachedHistory(listOf(entry("m1").copy(text = "héllo ".repeat(60))), "c1", "rev-1"))
+        assertTrue(actualBytes() <= 2000)
+        cache.remember("s2", CachedHistory(listOf(entry("m2").copy(text = "world ".repeat(60))), "c2", "rev-2"))
+        assertTrue(actualBytes() <= 2000)
+        cache.remember("s3", CachedHistory(listOf(entry("m3").copy(text = "third ".repeat(60))), "c3", "rev-3"))
+        assertTrue(actualBytes() <= 2000)
+        cache.invalidateRevision("s3")
+        assertEquals("", cache.get("s3")!!.revision)
+        assertTrue(actualBytes() <= 2000)
+        cache.remember("s3", CachedHistory(listOf(entry("m3").copy(text = "updated")), "c3", "rev-3b"))
+        assertTrue(actualBytes() <= 2000)
+        cache.remember("s4", CachedHistory(listOf(entry("m4").copy(text = "fourth ".repeat(55))), "c4", "rev-4"))
+        assertTrue(actualBytes() <= 2000)
+        // Re-inserting an existing session with large payload forces eviction of oldest while staying <= maxBytes.
+        cache.remember("s5", CachedHistory(listOf(entry("m5").copy(text = "z".repeat(800))), "c5", "rev-5"))
+        assertTrue(actualBytes() <= 2000)
+        assertNotNull(cache.get("s5"))
+        cache.remove("s5")
+        assertTrue(actualBytes() <= 2000)
+        cache.clear()
+        assertEquals(2, actualBytes())
+    }
 }

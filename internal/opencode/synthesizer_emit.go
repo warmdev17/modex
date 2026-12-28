@@ -84,12 +84,12 @@ func (s *Synthesizer) Handle(typ string, properties json.RawMessage) {
 	case "session.reasoning.started":
 		s.noteAssistant(state, data.AssistantMessageID)
 		if state.reasoning[data.AssistantMessageID] == nil {
-			state.reasoning[data.AssistantMessageID] = map[int]string{}
+			state.reasoning[data.AssistantMessageID] = map[int]*strings.Builder{}
 		}
 		// Track the started section even before its first delta so turn
 		// completion can finalize it.
 		if _, ok := state.reasoning[data.AssistantMessageID][data.Ordinal]; !ok {
-			state.reasoning[data.AssistantMessageID][data.Ordinal] = ""
+			state.reasoning[data.AssistantMessageID][data.Ordinal] = &strings.Builder{}
 		}
 	case "session.reasoning.delta":
 		s.noteAssistant(state, data.AssistantMessageID)
@@ -319,12 +319,57 @@ func (s *Synthesizer) ensureAssistantItem(state *turnState, messageID string) {
 	})
 }
 
+func builderText(b *strings.Builder) string {
+	if b == nil {
+		return ""
+	}
+	return b.String()
+}
+
+func appendTextBuilder(m map[string]*strings.Builder, key, delta string) {
+	b := m[key]
+	if b == nil {
+		b = &strings.Builder{}
+		m[key] = b
+	}
+	b.WriteString(delta)
+}
+
+func setTextBuilder(m map[string]*strings.Builder, key, full string) {
+	b := m[key]
+	if b == nil {
+		b = &strings.Builder{}
+		m[key] = b
+	}
+	b.Reset()
+	b.WriteString(full)
+}
+
+func appendReasoningBuilder(m map[int]*strings.Builder, ordinal int, delta string) {
+	b := m[ordinal]
+	if b == nil {
+		b = &strings.Builder{}
+		m[ordinal] = b
+	}
+	b.WriteString(delta)
+}
+
+func setReasoningBuilder(m map[int]*strings.Builder, ordinal int, full string) {
+	b := m[ordinal]
+	if b == nil {
+		b = &strings.Builder{}
+		m[ordinal] = b
+	}
+	b.Reset()
+	b.WriteString(full)
+}
+
 func (s *Synthesizer) appendText(state *turnState, messageID, delta string) {
 	if messageID == "" || delta == "" {
 		return
 	}
 	s.ensureAssistantItem(state, messageID)
-	state.text[messageID] += delta
+	appendTextBuilder(state.text, messageID, delta)
 	s.emitEvent("item/agentMessage/delta", map[string]any{
 		"threadId": state.sessionID,
 		"turnId":   state.userID,
@@ -339,13 +384,13 @@ func (s *Synthesizer) finishText(state *turnState, messageID, full string) {
 	}
 	s.ensureAssistantItem(state, messageID)
 	state.finalText[messageID] = full
-	emitted := state.text[messageID]
+	emitted := builderText(state.text[messageID])
 	switch {
 	case full == emitted:
 		return
 	case strings.HasPrefix(full, emitted):
 		delta := full[len(emitted):]
-		state.text[messageID] = full
+		setTextBuilder(state.text, messageID, full)
 		if delta != "" {
 			s.emitEvent("item/agentMessage/delta", map[string]any{
 				"threadId": state.sessionID,
@@ -355,7 +400,7 @@ func (s *Synthesizer) finishText(state *turnState, messageID, full string) {
 			})
 		}
 	case emitted == "":
-		state.text[messageID] = full
+		setTextBuilder(state.text, messageID, full)
 		s.emitEvent("item/agentMessage/delta", map[string]any{
 			"threadId": state.sessionID,
 			"turnId":   state.userID,
@@ -372,10 +417,10 @@ func (s *Synthesizer) appendReasoning(state *turnState, messageID string, ordina
 	}
 	parts := state.reasoning[messageID]
 	if parts == nil {
-		parts = map[int]string{}
+		parts = map[int]*strings.Builder{}
 		state.reasoning[messageID] = parts
 	}
-	parts[ordinal] += delta
+	appendReasoningBuilder(parts, ordinal, delta)
 	s.emitReasoningDelta(state, messageID, ordinal, delta)
 }
 
@@ -385,21 +430,21 @@ func (s *Synthesizer) finishReasoning(state *turnState, messageID string, ordina
 	}
 	parts := state.reasoning[messageID]
 	if parts == nil {
-		parts = map[int]string{}
+		parts = map[int]*strings.Builder{}
 		state.reasoning[messageID] = parts
 	}
-	emitted := parts[ordinal]
+	emitted := builderText(parts[ordinal])
 	switch {
 	case full == emitted:
 		return
 	case strings.HasPrefix(full, emitted):
 		delta := full[len(emitted):]
-		parts[ordinal] = full
+		setReasoningBuilder(parts, ordinal, full)
 		if delta != "" {
 			s.emitReasoningDelta(state, messageID, ordinal, delta)
 		}
 	case emitted == "":
-		parts[ordinal] = full
+		setReasoningBuilder(parts, ordinal, full)
 		s.emitReasoningDelta(state, messageID, ordinal, full)
 	}
 }
@@ -438,7 +483,7 @@ func (s *Synthesizer) completeReasoning(state *turnState, messageID string, ordi
 	}
 	text := ""
 	if parts := state.reasoning[messageID]; parts != nil {
-		text = parts[ordinal]
+		text = builderText(parts[ordinal])
 	}
 	if text == "" && !state.reasoningStarted[id] {
 		// Suppress empty reasoning sections, matching the empty agentMessage
@@ -578,7 +623,7 @@ func (s *Synthesizer) completeWithNotice(state *turnState, status, category, mes
 	if state.assistantID != "" {
 		text := state.finalText[state.assistantID]
 		if text == "" {
-			text = state.text[state.assistantID]
+			text = builderText(state.text[state.assistantID])
 		}
 		lastAssistantText = text
 		if text != "" {

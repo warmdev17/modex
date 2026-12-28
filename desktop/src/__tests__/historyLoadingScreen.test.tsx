@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { ChatTranscript } from '../components/ChatTranscript';
 import { stringsFor } from '../i18n/strings';
 import type { ChatMessage } from '../lib/types';
-import { useMessagesSearchCache } from '../state/useSessionPersistence';
+import { MAX_CACHED_MESSAGE_BYTES, useMessagesSearchCache } from '../state/useSessionPersistence';
 
 function makeMessage(id: string, text: string): ChatMessage {
   return {
@@ -82,5 +82,30 @@ describe('Uncached conversation loading screen', () => {
 
     rerender({ hostId: 'host-2', threadId: 't-c', messages: [] });
     expect(result.current.getCachedMessages('t-b')).toBeUndefined();
+  });
+
+  it('evicts oldest threads when exceeding byte cap and trims inactive threads on request', () => {
+    const bigText = 'x'.repeat(Math.floor(MAX_CACHED_MESSAGE_BYTES / 3));
+    const t1 = [makeMessage('m1', bigText)];
+    const t2 = [makeMessage('m2', bigText)];
+    const t3 = [makeMessage('m3', 'small active')];
+
+    const { result, rerender } = renderHook(
+      ({ hostId, threadId, messages }) => useMessagesSearchCache(hostId, threadId, messages),
+      { initialProps: { hostId: 'host-1', threadId: 't-1', messages: t1 } },
+    );
+    rerender({ hostId: 'host-1', threadId: 't-2', messages: t2 });
+    rerender({ hostId: 'host-1', threadId: 't-3', messages: t3 });
+
+    // t1 + t2 (~16 MiB UTF-16) exceed 12 MiB cap, so t1 is evicted while t2 and t3 remain.
+    expect(result.current.getCachedMessages('t-1')).toBeUndefined();
+    expect(result.current.getCachedMessages('t-2')).toEqual(t2);
+    expect(result.current.getCachedMessages('t-3')).toEqual(t3);
+
+    act(() => {
+      result.current.trimCachedMessages('t-3');
+    });
+    expect(result.current.getCachedMessages('t-2')).toBeUndefined();
+    expect(result.current.getCachedMessages('t-3')).toEqual(t3);
   });
 });

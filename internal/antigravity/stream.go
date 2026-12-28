@@ -25,19 +25,14 @@ func (r *Router) update(workspace string, source **acp.Client, u acp.Update) {
 
 func (r *Router) updateResolved(workspace string, client *acp.Client, u acp.Update) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	if r.clients[workspace] != client {
+		r.mu.Unlock()
 		return
 	}
 	r.touchClientLocked(workspace)
-	var c *chat
-	for _, candidate := range r.chats {
-		if candidate.Workspace == workspace && candidate.Native == u.SessionID {
-			c = candidate
-			break
-		}
-	}
+	c := r.chatByNativeLocked(workspace, u.SessionID)
 	if c == nil {
+		r.mu.Unlock()
 		return
 	}
 	if c.admitting {
@@ -52,12 +47,49 @@ func (r *Router) updateResolved(workspace string, client *acp.Client, u acp.Upda
 					go client.Close()
 				}
 			}
+			r.mu.Unlock()
 			return
 		}
 		c.queued = append(c.queued, u)
+		r.mu.Unlock()
 		return
 	}
+	prevDefer := r.deferTitleSave
+	r.deferTitleSave = true
 	r.updateLocked(c, u)
+	r.deferTitleSave = prevDefer
+	var (
+		saveSeq    uint64
+		saveData   []byte
+		dirtyNames map[string]string
+		needSave   bool
+	)
+	if !prevDefer && r.titleSavePending {
+		r.titleSavePending = false
+		if seq, data, err := r.snapshotStateLocked(); err == nil {
+			saveSeq = seq
+			saveData = data
+			needSave = true
+			dirtyNames = make(map[string]string)
+			for id, ch := range r.chats {
+				if ch.titleDirty {
+					dirtyNames[id] = ch.Name
+				}
+			}
+		}
+	}
+	r.mu.Unlock()
+	if needSave {
+		if err := r.writeStateSnapshot(saveSeq, saveData); err == nil {
+			r.mu.Lock()
+			for id, name := range dirtyNames {
+				if ch := r.chats[id]; ch != nil && ch.Name == name {
+					ch.titleDirty = false
+				}
+			}
+			r.mu.Unlock()
+		}
+	}
 }
 
 func (r *Router) setTitleLocked(c *chat, value string) {
@@ -70,13 +102,21 @@ func (r *Router) setTitleLocked(c *chat, value string) {
 	}
 	if name == c.Name {
 		if c.titleDirty {
-			_ = r.saveLocked()
+			if r.deferTitleSave {
+				r.titleSavePending = true
+			} else {
+				_ = r.saveLocked()
+			}
 		}
 		return
 	}
 	c.Name = name
 	c.titleDirty = true
-	_ = r.saveLocked()
+	if r.deferTitleSave {
+		r.titleSavePending = true
+	} else {
+		_ = r.saveLocked()
+	}
 	emitEvent(c.emit, "thread/name/updated", map[string]any{"threadId": c.ID, "threadName": name})
 }
 

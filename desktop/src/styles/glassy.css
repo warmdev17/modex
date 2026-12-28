@@ -182,13 +182,9 @@
   background: linear-gradient(
     to bottom,
     transparent 0%,
-    color-mix(in srgb, var(--mx-base) 20%, transparent) 44%,
-    color-mix(in srgb, var(--mx-base) 42%, transparent) 100%
+    color-mix(in srgb, var(--mx-base) 26%, transparent) 48%,
+    color-mix(in srgb, var(--mx-base) 54%, transparent) 100%
   );
-  -webkit-backdrop-filter: blur(20px) saturate(1.55);
-  backdrop-filter: blur(20px) saturate(1.55);
-  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, rgba(0, 0, 0, 0.68) 40%, #000 100%);
-  mask-image: linear-gradient(to bottom, transparent 0%, rgba(0, 0, 0, 0.68) 40%, #000 100%);
 }
 
 :root[data-ui-style='glassy'] .mx-composer-inner,
@@ -1495,4 +1491,18 @@
   :root[data-enhanced-effects='true'] .mx-switch.on:active:not(:disabled) .mx-switch-thumb {
     transform: translateX(16px);
   }
+}
+
+/* --- Tray-hide GPU/compositor hibernation --- */
+:root[data-window-hidden='true'] *,
+:root[data-window-hidden='true'] *::before,
+:root[data-window-hidden='true'] *::after {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+  animation-play-state: paused !important;
+  will-change: auto !important;
+}
+
+:root[data-window-hidden='true'] .mx-shell > .mx-ambient-aura {
+  display: none !important;
 }

@@ -5,6 +5,15 @@ export interface StreamingMarkdownSplit {
   activeTail: string;
 }
 
+interface StreamingMarkdownSplitWithOffset extends StreamingMarkdownSplit {
+  activeTailOffset: number;
+}
+
+export interface IncrementalStreamingMarkdownState extends StreamingMarkdownSplit {
+  stablePrefixLen: number;
+  stablePrefix: string;
+}
+
 const STREAM_UNBROKEN_THRESHOLD = 2048;
 const STREAM_UNBROKEN_CHUNK_TARGET = 1500;
 const TABLE_SEP_LINE_REGEX = /^:?-{2,}:?(?:\s*\|\s*:?-{2,}:?)+$/;
@@ -196,12 +205,11 @@ function scanMarkdownLines(text: string): MarkdownLineSpan[] {
   return lines;
 }
 
-/** Splits streaming Markdown into immutable completed blocks and an active tail. */
-export function splitStreamingMarkdown(text: string): StreamingMarkdownSplit {
-  if (!text) return { stableBlocks: [], activeTail: '' };
+function splitStreamingMarkdownWithOffset(text: string): StreamingMarkdownSplitWithOffset {
+  if (!text) return { stableBlocks: [], activeTail: '', activeTailOffset: 0 };
 
   const lines = scanMarkdownLines(text);
-  if (lines.length === 0) return { stableBlocks: [], activeTail: text };
+  if (lines.length === 0) return { stableBlocks: [], activeTail: text, activeTailOffset: 0 };
 
   const stableBlocks: string[] = [];
   let regionStart = lines[0].start;
@@ -213,7 +221,7 @@ export function splitStreamingMarkdown(text: string): StreamingMarkdownSplit {
     startChar: number,
     endChar: number,
     isFinal: boolean,
-  ): string => {
+  ): { tail: string; offset: number } => {
     let curLineIdx = startLineIdx;
     let curStart = startChar;
 
@@ -248,13 +256,13 @@ export function splitStreamingMarkdown(text: string): StreamingMarkdownSplit {
     }
 
     if (isFinal) {
-      return text.slice(curStart, endChar);
+      return { tail: text.slice(curStart, endChar), offset: curStart };
     }
     const block = trimEndCrlf(text.slice(curStart, endChar));
     if (block.length > 0) {
       stableBlocks.push(block);
     }
-    return '';
+    return { tail: '', offset: endChar };
   };
 
   let idx = 0;
@@ -289,14 +297,64 @@ export function splitStreamingMarkdown(text: string): StreamingMarkdownSplit {
     idx++;
   }
 
-  const activeTail = emitBoundedRegion(
+  const finalRes = emitBoundedRegion(
     regionStartLineIdx,
     lines.length - 1,
     regionStart,
     text.length,
     true,
   );
+  return {
+    stableBlocks,
+    activeTail: finalRes.tail,
+    activeTailOffset: finalRes.offset,
+  };
+}
+
+/** Splits streaming Markdown into immutable completed blocks and an active tail. */
+export function splitStreamingMarkdown(text: string): StreamingMarkdownSplit {
+  const { stableBlocks, activeTail } = splitStreamingMarkdownWithOffset(text);
   return { stableBlocks, activeTail };
+}
+
+/**
+ * Incrementally splits append-only streaming Markdown while reusing finalized
+ * blocks when the previously finalized prefix matches verbatim.
+ */
+export function splitStreamingMarkdownIncremental(
+  text: string,
+  prev: IncrementalStreamingMarkdownState | null,
+): IncrementalStreamingMarkdownState {
+  if (
+    prev &&
+    prev.stablePrefixLen > 0 &&
+    text.length >= prev.stablePrefixLen &&
+    text.startsWith(prev.stablePrefix)
+  ) {
+    const tailRes = splitStreamingMarkdownWithOffset(text.slice(prev.stablePrefixLen));
+    if (tailRes.stableBlocks.length === 0) {
+      return {
+        stableBlocks: prev.stableBlocks,
+        activeTail: tailRes.activeTail,
+        stablePrefixLen: prev.stablePrefixLen,
+        stablePrefix: prev.stablePrefix,
+      };
+    }
+    const nextStablePrefixLen = prev.stablePrefixLen + tailRes.activeTailOffset;
+    return {
+      stableBlocks: prev.stableBlocks.concat(tailRes.stableBlocks),
+      activeTail: tailRes.activeTail,
+      stablePrefixLen: nextStablePrefixLen,
+      stablePrefix: text.slice(0, nextStablePrefixLen),
+    };
+  }
+  const full = splitStreamingMarkdownWithOffset(text);
+  return {
+    stableBlocks: full.stableBlocks,
+    activeTail: full.activeTail,
+    stablePrefixLen: full.activeTailOffset,
+    stablePrefix: full.activeTailOffset > 0 ? text.slice(0, full.activeTailOffset) : '',
+  };
 }
 
 /**

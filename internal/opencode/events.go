@@ -76,9 +76,9 @@ type turnState struct {
 
 	assistantID        string
 	assistantStarted   map[string]bool
-	text               map[string]string
+	text               map[string]*strings.Builder
 	finalText          map[string]string
-	reasoning          map[string]map[int]string
+	reasoning          map[string]map[int]*strings.Builder
 	reasoningStarted   map[string]bool
 	reasoningCompleted map[string]bool
 	toolName           map[string]string
@@ -99,9 +99,9 @@ func newTurnState(sessionID, userID, dir, anchorBeforeID string) *turnState {
 		historyAnchor:      userID,
 		anchorBeforeID:     anchorBeforeID,
 		assistantStarted:   map[string]bool{},
-		text:               map[string]string{},
+		text:               map[string]*strings.Builder{},
 		finalText:          map[string]string{},
-		reasoning:          map[string]map[int]string{},
+		reasoning:          map[string]map[int]*strings.Builder{},
 		reasoningStarted:   map[string]bool{},
 		reasoningCompleted: map[string]bool{},
 		toolName:           map[string]string{},

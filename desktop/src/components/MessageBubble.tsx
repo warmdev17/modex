@@ -9,7 +9,11 @@ import type { ParsedFileLink } from '../lib/fileLinks';
 import { detectLanguageFromPath, isVideoExtension } from '../lib/syntax';
 import { renderHighlightedText } from '../lib/highlightMatches';
 import type { AttachmentItem, ChatMessage, DetailLevel } from '../lib/types';
-import { splitStreamingMarkdown, useSmoothStreamingText } from '../lib/streamingPacer';
+import {
+  splitStreamingMarkdownIncremental,
+  useSmoothStreamingText,
+  type IncrementalStreamingMarkdownState,
+} from '../lib/streamingPacer';
 import type { ModexWSClient } from '../lib/wsClient';
 
 interface MessageBubbleProps {
@@ -184,10 +188,17 @@ export const MessageBubble = memo(function MessageBubble({
     Boolean(isAssistant && msg.streaming),
     onStreamingAdvance,
   );
-  const markdownSplit = useMemo(
-    () => (isAssistant && msg.streaming && displayedText ? splitStreamingMarkdown(displayedText) : null),
-    [isAssistant, msg.streaming, displayedText],
-  );
+  const markdownSplitRef = useRef<{ msgId: string; state: IncrementalStreamingMarkdownState } | null>(null);
+  const markdownSplit = useMemo(() => {
+    if (!isAssistant || !msg.streaming || !displayedText) {
+      markdownSplitRef.current = null;
+      return null;
+    }
+    const prev = markdownSplitRef.current?.msgId === msg.id ? markdownSplitRef.current.state : null;
+    const next = splitStreamingMarkdownIncremental(displayedText, prev);
+    markdownSplitRef.current = { msgId: msg.id, state: next };
+    return next;
+  }, [isAssistant, msg.id, msg.streaming, displayedText]);
   const activeQuery = (searchMatch || searchActive) ? searchQuery.trim() : '';
   const markdownComponents = useModexMarkdownComponents(t, onOpenPreviewLink, onOpenFileLink, activeQuery, searchActive);
 

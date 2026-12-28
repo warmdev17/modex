@@ -44,7 +44,9 @@ import androidx.compose.ui.text.font.*
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.commonmark.node.*
 import org.commonmark.parser.Parser
@@ -1832,10 +1834,36 @@ private fun CodeBlock(
         val cleanHint = language.trim()
         when {
             cleanHint.isNotBlank() && !cleanHint.equals("code", ignoreCase = true) -> cleanHint
-            else -> inferSyntaxLanguage(trimmed).ifBlank { "code" }
+            else -> inferSyntaxLanguage(trimmed.take(2048)).ifBlank { "code" }
         }
     }
-    val highlighted = remember(trimmed, language, syntax) { highlightCode(trimmed, language, syntax) }
+    val fastHighlighted = remember(trimmed, language, syntax) {
+        if (trimmed.length <= 256) highlightCode(trimmed, language, syntax) else null
+    }
+    val cacheKey = Triple(trimmed, language, syntax)
+    val lastTextRef = remember { arrayOf("") }
+    var styledCache by remember { mutableStateOf<Triple<String, String, SyntaxPalette>?>(null) }
+    var styledValue by remember { mutableStateOf<AnnotatedString?>(null) }
+    LaunchedEffect(trimmed, language, syntax) {
+        if (trimmed.length <= 256) {
+            lastTextRef[0] = trimmed
+            return@LaunchedEffect
+        }
+        val prev = lastTextRef[0]
+        val isIncrementalGrowth = prev.isNotEmpty() && trimmed.length > prev.length && trimmed.startsWith(prev)
+        lastTextRef[0] = trimmed
+        if (isIncrementalGrowth) {
+            delay(60L)
+        }
+        val computed = withContext(Dispatchers.Default) { highlightCode(trimmed, language, syntax) }
+        styledCache = cacheKey
+        styledValue = computed
+    }
+    val highlighted = fastHighlighted ?: if (styledCache == cacheKey && styledValue != null) {
+        styledValue!!
+    } else {
+        AnnotatedString(trimmed)
+    }
     val searchHighlight = LocalTranscriptSearchHighlight.current
     val displayCode = remember(highlighted, searchHighlight, palette) {
         if (searchHighlight.query.isEmpty()) highlighted

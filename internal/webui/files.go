@@ -761,12 +761,13 @@ func (s *Server) handleCreateMediaTicket(w http.ResponseWriter, r *http.Request)
 	isRemote := activeHostID != "" && activeHostID != remotehub.LocalProfileID
 
 	var (
-		allowedRoot string
-		wsRoot      string
-		resolved    string
-		mimeType    string
-		kind        string
-		size        int64
+		allowedRoot          string
+		wsRoot               string
+		resolved             string
+		mimeType             string
+		kind                 string
+		size                 int64
+		prefetchedRemoteData []byte
 	)
 
 	if source == "workspace" {
@@ -834,6 +835,7 @@ func (s *Server) handleCreateMediaTicket(w http.ResponseWriter, r *http.Request)
 			resolved = reqPath
 			size = int64(len(data))
 			mimeType, kind = detectMediaMIME(head, reqPath)
+			prefetchedRemoteData = data
 		} else {
 			cleanTarget, f, info, lErr := s.openAllowedLocalAttachment(reqPath)
 			if lErr != nil {
@@ -891,6 +893,9 @@ func (s *Server) handleCreateMediaTicket(w http.ResponseWriter, r *http.Request)
 		s.clearMediaTickets()
 		http.Error(w, "host changed while preparing media ticket", http.StatusConflict)
 		return
+	}
+	if len(prefetchedRemoteData) > 0 {
+		s.setCachedRemoteMedia(ticketID, hostGen, prefetchedRemoteData)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ticket": ticketID,

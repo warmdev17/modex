@@ -1172,14 +1172,16 @@ export function PreviewStudioPane({
                   </div>
                 </div>
               )}
-              <iframe
-                key={`${refSession.session_id}-${refReloadNonce}`}
-                ref={refIframeRef}
-                src={refIframeSrc}
-                title={formatCompactReferenceUrl(refDisplayUrl || refSession.target_url) || 'UI Reference'}
-                className="mx-preview-iframe"
-                sandbox="allow-scripts"
-              />
+              {open && (
+                <iframe
+                  key={`${refSession.session_id}-${refReloadNonce}`}
+                  ref={refIframeRef}
+                  src={refIframeSrc}
+                  title={formatCompactReferenceUrl(refDisplayUrl || refSession.target_url) || 'UI Reference'}
+                  className="mx-preview-iframe"
+                  sandbox="allow-scripts"
+                />
+              )}
             </div>
           ) : (
             <div className="mx-card" style={{ maxWidth: 440, alignItems: 'center', textAlign: 'center', gap: 10 }}>
@@ -1251,14 +1253,16 @@ export function PreviewStudioPane({
           </div>
         ) : tunnel ? (
           <div className={frameClass}>
-            <iframe
-              key={`${tunnel.tunnel_id}-${reloadNonce}`}
-              ref={iframeRef}
-              src={iframeSrc}
-              title={activeTarget ? previewDisplayLabel(activeTarget) : 'Live Preview'}
-              className="mx-preview-iframe"
-              sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-downloads"
-            />
+            {open && (
+              <iframe
+                key={`${tunnel.tunnel_id}-${reloadNonce}`}
+                ref={iframeRef}
+                src={iframeSrc}
+                title={activeTarget ? previewDisplayLabel(activeTarget) : 'Live Preview'}
+                className="mx-preview-iframe"
+                sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-downloads"
+              />
+            )}
           </div>
         ) : (
           <div className="mx-card" style={{ maxWidth: 420, alignItems: 'center', textAlign: 'center', gap: 10 }}>

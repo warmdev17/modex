@@ -751,6 +751,7 @@ textarea:focus-visible,
   flex-direction: column;
   align-items: flex-end;
   position: relative;
+  contain: layout style;
 }
 
 .mx-msg-user {
@@ -764,6 +765,7 @@ textarea:focus-visible,
 .mx-msg-assistant {
   align-self: stretch;
   padding: 2px 0;
+  contain: layout style;
 }
 
 .mx-msg-system {

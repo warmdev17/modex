@@ -24,8 +24,13 @@ import {
   downloadTranscriptMarkdown,
   formatTranscriptMarkdown,
 } from './lib/transcriptExport';
-import { extractActiveTurnState } from './lib/turnActivity';
-import { isNewChatDeepLink, parseNotificationOpenUri, subscribeDeepLinks } from './lib/tauriNative';
+import { extractActiveTurnState, stabilizeActiveTurnState, type ActiveTurnState } from './lib/turnActivity';
+import {
+  isNewChatDeepLink,
+  parseNotificationOpenUri,
+  subscribeDeepLinks,
+  subscribeWindowVisibility,
+} from './lib/tauriNative';
 import { SplitChatPaneHost } from './components/SplitChatPane';
 import { SPLIT_RATIO_KEY, clampSplitRatio, loadSplitRatio } from './state/useSecondaryPane';
 import { useModexStore } from './state/useModexStore';
@@ -460,11 +465,33 @@ export function App() {
     }
   }, [store.prefs.terminalOpen]);
 
+  useEffect(() => {
+    return subscribeWindowVisibility((hidden) => {
+      if (hidden) {
+        document.documentElement.dataset.windowHidden = 'true';
+        storeRef.current.trimCachedMessages();
+      } else {
+        delete document.documentElement.dataset.windowHidden;
+      }
+    });
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      delete document.documentElement.dataset.windowHidden;
+    };
+  }, []);
+
   const isTurnBusy = Boolean(store.activeTurnId) || store.pendingTurn;
-  const activeTurnState = useMemo(
-    () => extractActiveTurnState(store.messages, isTurnBusy),
-    [store.messages, isTurnBusy],
-  );
+  const activeTurnStateRef = useRef<ActiveTurnState | null>(null);
+  const activeTurnState = useMemo(() => {
+    const next = stabilizeActiveTurnState(
+      activeTurnStateRef.current,
+      extractActiveTurnState(store.messages, isTurnBusy),
+    );
+    activeTurnStateRef.current = next;
+    return next;
+  }, [store.messages, isTurnBusy]);
 
   const searchOlderGenRef = useRef(0);
   const lastAutoSearchKeyRef = useRef('');

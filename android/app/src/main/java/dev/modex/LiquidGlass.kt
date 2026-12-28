@@ -483,21 +483,37 @@ internal class LiquidGlassBackdropState internal constructor(
     internal var hasRecordedContent: Boolean = false
 
     private val observers = LinkedHashSet<LiquidGlassInvalidatable>()
+    private var observerSnapshot: Array<LiquidGlassInvalidatable> = emptyArray()
+    internal var sourceInvalidator: (() -> Unit)? = null
     private var notifying = false
 
+    internal val hasObservers: Boolean
+        get() = observerSnapshot.isNotEmpty()
+
     internal fun register(observer: LiquidGlassInvalidatable) {
-        observers.add(observer)
+        val wasEmpty = observers.isEmpty()
+        if (observers.add(observer)) {
+            observerSnapshot = observers.toTypedArray()
+            if (wasEmpty) {
+                sourceInvalidator?.invoke()
+            }
+        }
     }
 
     internal fun unregister(observer: LiquidGlassInvalidatable) {
-        observers.remove(observer)
+        if (observers.remove(observer)) {
+            observerSnapshot = observers.toTypedArray()
+            if (observers.isEmpty()) {
+                hasRecordedContent = false
+            }
+        }
     }
 
     internal fun notifySourceDrawn() {
-        if (notifying || observers.isEmpty()) return
+        val snapshot = observerSnapshot
+        if (notifying || snapshot.isEmpty()) return
         notifying = true
         try {
-            val snapshot = observers.toTypedArray()
             for (observer in snapshot) {
                 observer.invalidateLiquidGlass()
             }
@@ -541,7 +557,7 @@ private data class LiquidGlassSourceElement(
     override fun create(): LiquidGlassSourceNode = LiquidGlassSourceNode(state)
 
     override fun update(node: LiquidGlassSourceNode) {
-        node.state = state
+        node.replaceState(state)
     }
 
     override fun InspectorInfo.inspectableProperties() {
@@ -552,13 +568,40 @@ private data class LiquidGlassSourceElement(
 private class LiquidGlassSourceNode(
     var state: LiquidGlassBackdropState,
 ) : Modifier.Node(), DrawModifierNode, GlobalPositionAwareModifierNode {
+    private val invalidator: () -> Unit = {
+        if (isAttached) invalidateDraw()
+    }
+
+    override fun onAttach() {
+        state.sourceInvalidator = invalidator
+    }
+
+    override fun onDetach() {
+        if (state.sourceInvalidator === invalidator) {
+            state.sourceInvalidator = null
+        }
+    }
+
+    fun replaceState(nextState: LiquidGlassBackdropState) {
+        if (state !== nextState) {
+            if (state.sourceInvalidator === invalidator) {
+                state.sourceInvalidator = null
+            }
+            state = nextState
+            if (isAttached) {
+                state.sourceInvalidator = invalidator
+                if (state.hasObservers) invalidateDraw()
+            }
+        }
+    }
+
     override fun onGloballyPositioned(coordinates: LayoutCoordinates) {
         state.sourceOriginInRoot = coordinates.positionInRoot()
         state.sourceSize = coordinates.size
     }
 
     override fun ContentDrawScope.draw() {
-        if (!state.active) {
+        if (!state.active || !state.hasObservers) {
             drawContent()
             return
         }

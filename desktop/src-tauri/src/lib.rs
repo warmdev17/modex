@@ -16,6 +16,7 @@ use tauri_plugin_opener::OpenerExt;
 const MAX_DEEP_LINK_QUEUE: usize = 16;
 const MAX_DEEP_LINK_LEN: usize = 4096;
 const DEEP_LINK_EVENT: &str = "modex://deep-link";
+const WINDOW_VISIBILITY_EVENT: &str = "modex://window-visibility";
 const TRAY_ID: &str = "modex-tray";
 const TRAY_NEW_CHAT_URI: &str = "modex://new-chat";
 const MAX_TRAY_RECENT_CHATS: usize = 3;
@@ -671,12 +672,14 @@ fn push_and_emit_deep_link(app: &tauri::AppHandle, uri: String) {
 
 fn hide_main_window(app: &tauri::AppHandle) {
     app.state::<TrayBehavior>().clear_focus_for_hide();
+    let _ = app.emit(WINDOW_VISIBILITY_EVENT, serde_json::json!({ "hidden": true }));
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.hide();
     }
 }
 
 fn show_and_focus_main(app: &tauri::AppHandle) {
+    let _ = app.emit(WINDOW_VISIBILITY_EVENT, serde_json::json!({ "hidden": false }));
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.unminimize();
         let _ = win.show();
@@ -1383,6 +1386,10 @@ pub fn run() {
                     ) {
                         api.prevent_close();
                         tray.clear_focus_for_hide();
+                        let _ = app_handle.emit(
+                            WINDOW_VISIBILITY_EVENT,
+                            serde_json::json!({ "hidden": true }),
+                        );
                         let _ = window.hide();
                     }
                 }

@@ -416,11 +416,12 @@ func (r *Router) adoptDiscovered(ctx context.Context, staged map[nativeSessionKe
 		return err
 	}
 	for id, c := range additions {
-		r.chats[id] = c
+		r.setChatLocked(c)
+		_ = id
 	}
 	if err := r.saveLocked(); err != nil {
 		for id := range additions {
-			delete(r.chats, id)
+			r.deleteChatLocked(id)
 		}
 		return err
 	}
