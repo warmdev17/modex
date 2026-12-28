@@ -118,4 +118,118 @@ class NetworkConnectivityAndErrorsTest {
         val sslErr = formatCloudError(SSLException("javax.net.ssl.SSLHandshakeException"), DeviceNetworkStatus.ONLINE, "Fallback")
         assertFalse(sslErr.contains("javax.net.ssl"))
     }
+
+    @Test
+    fun `resolveHomeFloatingNotice prioritizes offline, respects dismissal, and scopes cloud errors to Hosts and Account`() {
+        val offline = resolveHomeFloatingNotice(
+            page = "Hosts",
+            networkStatus = DeviceNetworkStatus.NO_INTERNET,
+            offlineDismissedForStatus = null,
+            cloudError = "Some stale cloud error",
+            cloudHostError = "",
+            managerError = "",
+        )
+        assertEquals("offline:NO_INTERNET", offline?.key)
+        assertEquals(HomeFloatingNoticeTone.WARNING, offline?.tone)
+        assertEquals(true, offline?.retryable)
+        assertEquals(true, offline?.dismissible)
+
+        val captive = resolveHomeFloatingNotice(
+            page = "Account",
+            networkStatus = DeviceNetworkStatus.CAPTIVE_PORTAL,
+            offlineDismissedForStatus = null,
+            cloudError = "Some cloud error",
+            cloudHostError = "",
+            managerError = "",
+        )
+        assertEquals("offline:CAPTIVE_PORTAL", captive?.key)
+        assertEquals(HomeFloatingNoticeTone.WARNING, captive?.tone)
+
+        val dismissed = resolveHomeFloatingNotice(
+            page = "Hosts",
+            networkStatus = DeviceNetworkStatus.NO_INTERNET,
+            offlineDismissedForStatus = DeviceNetworkStatus.NO_INTERNET,
+            cloudError = "Some stale cloud error",
+            cloudHostError = "",
+            managerError = "",
+        )
+        assertEquals(null, dismissed)
+
+        val differentStatus = resolveHomeFloatingNotice(
+            page = "Hosts",
+            networkStatus = DeviceNetworkStatus.NO_NETWORK,
+            offlineDismissedForStatus = DeviceNetworkStatus.NO_INTERNET,
+            cloudError = "",
+            cloudHostError = "",
+            managerError = "",
+        )
+        assertEquals("offline:NO_NETWORK", differentStatus?.key)
+
+        val managerErr = resolveHomeFloatingNotice(
+            page = "Hosts",
+            networkStatus = DeviceNetworkStatus.ONLINE,
+            offlineDismissedForStatus = null,
+            cloudError = "Cloud fail",
+            cloudHostError = "Host fail",
+            managerError = "Keystore error",
+        )
+        assertEquals("manager-error", managerErr?.key)
+        assertEquals(false, managerErr?.dismissible)
+        assertEquals(HomeFloatingNoticeTone.DANGER, managerErr?.tone)
+
+        val hostErr = resolveHomeFloatingNotice(
+            page = "Hosts",
+            networkStatus = DeviceNetworkStatus.ONLINE,
+            offlineDismissedForStatus = null,
+            cloudError = "Cloud fail",
+            cloudHostError = "Could not connect",
+            managerError = "",
+        )
+        assertEquals("cloud-host-error", hostErr?.key)
+        assertEquals(false, hostErr?.retryable)
+
+        val cloudOnHosts = resolveHomeFloatingNotice(
+            page = "Hosts",
+            networkStatus = DeviceNetworkStatus.ONLINE,
+            offlineDismissedForStatus = null,
+            cloudError = "Server busy",
+            cloudHostError = "",
+            managerError = "",
+        )
+        assertEquals("cloud-error", cloudOnHosts?.key)
+        assertEquals(true, cloudOnHosts?.retryable)
+
+        val cloudOnAccount = resolveHomeFloatingNotice(
+            page = "Account",
+            networkStatus = DeviceNetworkStatus.ONLINE,
+            offlineDismissedForStatus = null,
+            cloudError = "Server busy",
+            cloudHostError = "",
+            managerError = "",
+        )
+        assertEquals("cloud-error", cloudOnAccount?.key)
+
+        assertEquals(
+            null,
+            resolveHomeFloatingNotice(
+                page = "Activity",
+                networkStatus = DeviceNetworkStatus.ONLINE,
+                offlineDismissedForStatus = null,
+                cloudError = "Server busy",
+                cloudHostError = "Host fail",
+                managerError = "Keystore error",
+            ),
+        )
+        assertEquals(
+            null,
+            resolveHomeFloatingNotice(
+                page = "Settings",
+                networkStatus = DeviceNetworkStatus.ONLINE,
+                offlineDismissedForStatus = null,
+                cloudError = "Server busy",
+                cloudHostError = "Host fail",
+                managerError = "Keystore error",
+            ),
+        )
+    }
 }

@@ -12,13 +12,20 @@ import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -37,7 +44,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -83,114 +92,192 @@ internal fun shouldHideSavedHostUnderCloud(
     return false
 }
 
-@Composable
-internal fun NetworkOfflineBanner(
-    status: DeviceNetworkStatus,
-    modifier: Modifier = Modifier,
-    onRetry: (() -> Unit)? = null,
-) {
-    val palette = LocalModexPalette.current
-    val cardBase = modexGlassCardBase(palette, LocalModexUiStyle.current)
-    val title = when (status) {
-        DeviceNetworkStatus.CAPTIVE_PORTAL -> tr("Network login required", "Mạng cần đăng nhập")
-        DeviceNetworkStatus.NO_NETWORK -> tr("No network connection", "Không có kết nối mạng")
-        DeviceNetworkStatus.NO_INTERNET, DeviceNetworkStatus.ONLINE -> tr("No internet access", "Không có truy cập Internet")
-    }
-    val subtitle = when (status) {
-        DeviceNetworkStatus.CAPTIVE_PORTAL -> tr(
-            "Your mobile data plan may be out or this Wi-Fi requires sign-in. Restore internet access and retry.",
-            "Gói cước 4G/5G có thể đã hết hoặc Wi-Fi yêu cầu đăng nhập. Hãy khôi phục Internet rồi thử lại.",
-        )
-        DeviceNetworkStatus.NO_NETWORK -> tr(
-            "Turn on Wi-Fi or mobile data to sync Modex Cloud and connect to your hosts.",
-            "Bật Wi-Fi hoặc dữ liệu di động để đồng bộ Modex Cloud và kết nối tới máy chủ.",
-        )
-        DeviceNetworkStatus.NO_INTERNET, DeviceNetworkStatus.ONLINE -> tr(
-            "Connected to a network without internet access. Check your mobile data plan or Wi-Fi.",
-            "Đang kết nối mạng nhưng không có Internet. Kiểm tra gói cước 4G/5G hoặc Wi-Fi.",
-        )
-    }
-    ModexGlassCard(
-        shape = RoundedCornerShape(16.dp),
-        baseColor = cardBase,
-        accent = palette.warning.copy(alpha = 0.45f),
-        modifier = modifier.fillMaxWidth(),
-    ) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            ChatGlyph(ChatIcon.Error, color = palette.warning, glyphSize = 20.dp)
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = palette.warning)
-                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = palette.subtext)
-            }
-            if (onRetry != null) {
-                TextButton(
-                    onClick = onRetry,
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) {
-                    Text(tr("Retry", "Thử lại"), color = palette.accent, maxLines = 1, softWrap = false)
-                }
-            }
+internal enum class HomeFloatingNoticeTone { WARNING, DANGER }
+
+internal data class HomeFloatingNotice(
+    val key: String,
+    val tone: HomeFloatingNoticeTone,
+    val title: String,
+    val message: String,
+    val retryable: Boolean = false,
+    val dismissible: Boolean = true,
+)
+
+internal fun resolveHomeFloatingNotice(
+    page: String,
+    networkStatus: DeviceNetworkStatus,
+    offlineDismissedForStatus: DeviceNetworkStatus?,
+    cloudError: String,
+    cloudHostError: String,
+    managerError: String,
+): HomeFloatingNotice? {
+    if (!networkStatus.hasValidatedInternet) {
+        if (offlineDismissedForStatus == networkStatus) return null
+        val (title, message) = when (networkStatus) {
+            DeviceNetworkStatus.CAPTIVE_PORTAL -> trNow("Network login required", "Mạng cần đăng nhập") to trNow(
+                "Mobile data may be out or Wi-Fi needs sign-in.",
+                "Gói 4G/5G có thể đã hết hoặc Wi-Fi cần đăng nhập.",
+            )
+            DeviceNetworkStatus.NO_NETWORK -> trNow("No network connection", "Không có kết nối mạng") to trNow(
+                "Turn on Wi-Fi or mobile data to sync and connect.",
+                "Bật Wi-Fi hoặc dữ liệu di động để đồng bộ và kết nối.",
+            )
+            DeviceNetworkStatus.NO_INTERNET, DeviceNetworkStatus.ONLINE -> trNow("No internet access", "Không có truy cập Internet") to trNow(
+                "Connected without internet. Check your data plan or Wi-Fi.",
+                "Đang kết nối mạng nhưng không có Internet. Kiểm tra 4G/5G hoặc Wi-Fi.",
+            )
         }
+        return HomeFloatingNotice(
+            key = "offline:${networkStatus.name}",
+            tone = HomeFloatingNoticeTone.WARNING,
+            title = title,
+            message = message,
+            retryable = true,
+            dismissible = true,
+        )
+    }
+    return when {
+        page == "Hosts" && managerError.isNotBlank() -> HomeFloatingNotice(
+            key = "manager-error",
+            tone = HomeFloatingNoticeTone.DANGER,
+            title = "",
+            message = managerError,
+            retryable = false,
+            dismissible = false,
+        )
+        page == "Hosts" && cloudHostError.isNotBlank() -> HomeFloatingNotice(
+            key = "cloud-host-error",
+            tone = HomeFloatingNoticeTone.DANGER,
+            title = "",
+            message = cloudHostError,
+            retryable = false,
+            dismissible = true,
+        )
+        (page == "Hosts" || page == "Account") && cloudError.isNotBlank() -> HomeFloatingNotice(
+            key = "cloud-error",
+            tone = HomeFloatingNoticeTone.DANGER,
+            title = "",
+            message = cloudError,
+            retryable = true,
+            dismissible = true,
+        )
+        else -> null
     }
 }
 
 @Composable
-internal fun CloudErrorBanner(
-    message: String,
+internal fun HomeFloatingNoticePill(
+    notice: HomeFloatingNotice?,
     modifier: Modifier = Modifier,
     onRetry: (() -> Unit)? = null,
     onDismiss: (() -> Unit)? = null,
 ) {
     val palette = LocalModexPalette.current
-    val cardBase = modexGlassCardBase(palette, LocalModexUiStyle.current)
-    ModexGlassCard(
-        shape = RoundedCornerShape(16.dp),
-        baseColor = cardBase,
-        accent = palette.danger.copy(alpha = 0.40f),
-        modifier = modifier.fillMaxWidth(),
+    val dismissSwipeThresholdPx = with(LocalDensity.current) { 24.dp.toPx() }
+    var displayedNotice by remember { mutableStateOf(notice) }
+    if (notice != null) displayedNotice = notice
+
+    AnimatedVisibility(
+        visible = notice != null,
+        enter = fadeIn() + slideInVertically { it / 2 },
+        exit = fadeOut() + slideOutVertically { it / 2 },
+        modifier = modifier,
     ) {
-        Column(
-            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+        val item = displayedNotice ?: return@AnimatedVisibility
+        val accentColor = if (item.tone == HomeFloatingNoticeTone.WARNING) palette.warning else palette.danger
+        val shape = RoundedCornerShape(16.dp)
+        val containerColor = modexFloatingGlassOverlayColor(
+            if (palette.isDark) palette.surface else palette.mantle,
+            palette,
+        )
+        val canDismiss = item.dismissible && onDismiss != null
+        var dragAccumulated by remember(item.key) { mutableFloatStateOf(0f) }
+        var dismissedThisGesture by remember(item.key) { mutableStateOf(false) }
+
+        Surface(
+            color = containerColor,
+            shape = shape,
+            border = BorderStroke(0.75.dp, accentColor.copy(alpha = if (palette.isDark) 0.55f else 0.45f)),
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(
+                    if (canDismiss) {
+                        Modifier.pointerInput(item.key, dismissSwipeThresholdPx) {
+                            detectVerticalDragGestures(
+                                onDragEnd = {
+                                    dragAccumulated = 0f
+                                    dismissedThisGesture = false
+                                },
+                                onDragCancel = {
+                                    dragAccumulated = 0f
+                                    dismissedThisGesture = false
+                                },
+                                onVerticalDrag = { _, dragAmount ->
+                                    dragAccumulated += dragAmount
+                                    if (!dismissedThisGesture && dragAccumulated > dismissSwipeThresholdPx) {
+                                        dismissedThisGesture = true
+                                        onDismiss?.invoke()
+                                    }
+                                },
+                            )
+                        }
+                    } else {
+                        Modifier
+                    },
+                ),
         ) {
             Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.Top,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                Modifier
+                    .fillMaxWidth()
+                    .modexGlassSheen(shape, palette, strong = true)
+                    .padding(start = 14.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                ChatGlyph(ChatIcon.Error, color = palette.danger, glyphSize = 18.dp)
-                Text(
-                    message,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = palette.text,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-            if (onRetry != null || onDismiss != null) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
-                    verticalAlignment = Alignment.CenterVertically,
+                ChatGlyph(ChatIcon.Error, color = accentColor, glyphSize = 18.dp)
+                Column(
+                    Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    if (onDismiss != null) {
-                        TextButton(
-                            onClick = onDismiss,
-                            modifier = Modifier.heightIn(min = 48.dp),
-                        ) {
-                            Text(tr("Dismiss", "Ẩn"), color = palette.subtext, maxLines = 1, softWrap = false)
-                        }
+                    if (item.title.isNotBlank()) {
+                        Text(
+                            item.title,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = accentColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
-                    if (onRetry != null) {
-                        TextButton(
-                            onClick = onRetry,
-                            modifier = Modifier.heightIn(min = 48.dp),
-                        ) {
-                            Text(tr("Retry", "Thử lại"), color = palette.accent, maxLines = 1, softWrap = false)
-                        }
+                    Text(
+                        item.message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (item.title.isBlank()) palette.text else palette.subtext,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (item.retryable && onRetry != null) {
+                    TextButton(
+                        onClick = onRetry,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Text(tr("Retry", "Thử lại"), color = palette.accent, maxLines = 1, softWrap = false)
+                    }
+                }
+                if (canDismiss) {
+                    IconButton(
+                        onClick = { onDismiss?.invoke() },
+                        modifier = Modifier.size(48.dp),
+                    ) {
+                        ChatGlyph(
+                            ChatIcon.Close,
+                            description = tr("Dismiss", "Ẩn"),
+                            color = palette.subtext,
+                            glyphSize = 16.dp,
+                        )
                     }
                 }
             }
@@ -621,6 +708,26 @@ internal fun ConnectionHome(
         }
         val networkStatus = app.networkStatus
         val hasInternet = networkStatus.hasValidatedInternet
+        var offlineDismissedForStatus by remember { mutableStateOf<DeviceNetworkStatus?>(null) }
+        LaunchedEffect(networkStatus) {
+            if (networkStatus.hasValidatedInternet || offlineDismissedForStatus != networkStatus) {
+                offlineDismissedForStatus = null
+            }
+        }
+        val homePendingShare = ModexShareQueue.pendingSharePayload
+        LaunchedEffect(homePendingShare) {
+            if (homePendingShare != null && (homePendingShare.isExpired() || (homePendingShare.text.isBlank() && homePendingShare.uris.isEmpty()))) {
+                ModexShareQueue.pendingSharePayload = null
+            }
+        }
+        val activeNotice = resolveHomeFloatingNotice(
+            page = page,
+            networkStatus = networkStatus,
+            offlineDismissedForStatus = offlineDismissedForStatus,
+            cloudError = cloud.error,
+            cloudHostError = cloudHostError,
+            managerError = manager.error,
+        )
         ModexLiquidGlassScaffold(
             defaultTopClearance = 88.dp,
             defaultBottomClearance = 80.dp,
@@ -689,6 +796,75 @@ internal fun ConnectionHome(
                     }
                 }
             },
+            floatingOverlay = { scaffoldPadding ->
+                val imeBottom = WindowInsets.ime.asPaddingValues().calculateBottomPadding()
+                val bottomOffset = maxOf(scaffoldPadding.calculateBottomPadding(), imeBottom) + 10.dp
+                Column(
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .modexSymmetricCutoutHorizontalPadding(16.dp)
+                        .padding(bottom = bottomOffset),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (!create && homePendingShare != null && !homePendingShare.isExpired()) {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(16.dp),
+                            color = modexFloatingGlassOverlayColor(palette.mantle, palette),
+                            border = BorderStroke(0.5.dp, softHairline(palette)),
+                        ) {
+                            Row(
+                                Modifier.fillMaxWidth().padding(start = 14.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    tr(
+                                        "Shared item ready — open a host to choose a chat",
+                                        "Có nội dung chia sẻ — mở máy chủ để chọn cuộc trò chuyện",
+                                    ),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.text,
+                                    modifier = Modifier.weight(1f),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                TextButton(
+                                    onClick = { ModexShareQueue.pendingSharePayload = null },
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                ) {
+                                    Text(tr("Discard", "Bỏ"), color = palette.danger)
+                                }
+                            }
+                        }
+                    }
+                    HomeFloatingNoticePill(
+                        notice = activeNotice,
+                        onRetry = {
+                            if (!hasInternet) {
+                                val fresh = app.refreshNetworkStatusNow()
+                                if (fresh.hasValidatedInternet) {
+                                    offlineDismissedForStatus = null
+                                    if (cloud.session != null) cloud.refresh()
+                                    else if (validCloudServerUrl(cloud.defaultServerUrl)) cloud.loadProviders(cloud.defaultServerUrl)
+                                }
+                            } else if (cloud.error.isNotBlank()) {
+                                cloud.refresh()
+                            }
+                        },
+                        onDismiss = {
+                            if (!hasInternet) {
+                                offlineDismissedForStatus = networkStatus
+                            } else if (cloudHostError.isNotBlank()) {
+                                cloudHostError = ""
+                            } else {
+                                cloud.clearError()
+                            }
+                        },
+                    )
+                }
+            },
         ) { scaffoldPadding ->
             val tabContentPadding = PaddingValues(
                 top = scaffoldPadding.calculateTopPadding() + 10.dp,
@@ -701,20 +877,21 @@ internal fun ConnectionHome(
                     defaultServerUrl = cloud.defaultServerUrl,
                     loading = cloud.loading,
                     syncing = cloud.syncing,
-                    error = cloud.error,
+                    error = "",
                     onLoadProviders = cloud::loadProviders,
                     onSignIn = cloud::signIn,
                     onRegister = cloud::register,
                     onPrepareOAuth = cloud::prepareOAuth,
-                    onRefresh = cloud::refresh,
+                    onRefresh = {
+                        if (!hasInternet) offlineDismissedForStatus = null
+                        cloud.refresh()
+                    },
                     onSignOut = cloud::signOut,
                     sshKeys = cloud.sshKeys,
                     revokingKeys = cloud.revokingKeys,
                     onRevokeKey = cloud::revokeSshKey,
                     onRevokeOtherKeys = cloud::revokeOtherSshKeys,
                     networkStatus = networkStatus,
-                    errorIsOffline = cloud.errorIsOffline,
-                    onDismissError = cloud::clearError,
                     contentPadding = tabContentPadding,
                 )
                 "Activity" -> ActivityList(
@@ -788,23 +965,6 @@ internal fun ConnectionHome(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center,
                     ) {
-                        if (!hasInternet) {
-                            NetworkOfflineBanner(
-                                status = networkStatus,
-                                modifier = Modifier.padding(bottom = 12.dp),
-                                onRetry = {
-                                    if (app.refreshNetworkStatusNow().hasValidatedInternet && cloud.session != null) {
-                                        cloud.refresh()
-                                    }
-                                },
-                            )
-                        }
-                        if (manager.error.isNotBlank()) {
-                            Text(manager.error, color = palette.danger, modifier = Modifier.padding(bottom = 12.dp))
-                        }
-                        if (cloudHostError.isNotBlank()) {
-                            Text(cloudHostError, color = palette.danger, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(bottom = 10.dp))
-                        }
                         ChatGlyph(ChatIcon.Computer, color = palette.subtext)
                         Text(tr("Your computers, anywhere", "Máy tính của bạn, ở mọi nơi"), style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 12.dp))
                         Text(tr("Sign in to Modex Cloud to link computers in one step, scan a QR code over LAN/Tailscale, or add a manual SSH host.", "Đăng nhập Modex Cloud để liên kết nhanh, quét mã QR qua LAN/Tailscale, hoặc thêm máy chủ SSH thủ công."), color = palette.subtext, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 6.dp))
@@ -831,28 +991,6 @@ internal fun ConnectionHome(
                             bottom = tabContentPadding.calculateBottomPadding() + 10.dp,
                         ),
                     ) {
-                        if (!hasInternet) {
-                            item(key = "network-offline-banner") {
-                                NetworkOfflineBanner(
-                                    status = networkStatus,
-                                    onRetry = {
-                                        if (app.refreshNetworkStatusNow().hasValidatedInternet && cloud.session != null) {
-                                            cloud.refresh()
-                                        }
-                                    },
-                                )
-                            }
-                        }
-                        if (manager.error.isNotBlank()) {
-                            item(key = "manager-error") {
-                                Text(manager.error, color = palette.danger)
-                            }
-                        }
-                        if (cloudHostError.isNotBlank()) {
-                            item(key = "cloud-host-error") {
-                                Text(cloudHostError, color = palette.danger, style = MaterialTheme.typography.bodySmall)
-                            }
-                        }
                         if (cloudSession != null) {
                             item(key = "cloud-header") {
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -863,7 +1001,10 @@ internal fun ConnectionHome(
                                         modifier = Modifier.weight(1f),
                                     )
                                     IconButton(
-                                        onClick = cloud::refresh,
+                                        onClick = {
+                                            if (!hasInternet) offlineDismissedForStatus = null
+                                            cloud.refresh()
+                                        },
                                         enabled = !cloud.syncing,
                                         modifier = Modifier.size(48.dp),
                                     ) {
@@ -875,32 +1016,13 @@ internal fun ConnectionHome(
                                     }
                                 }
                             }
-                            if (cloudSectionState == CloudHostsSectionState.HOSTS && cloud.error.isNotBlank() && !(cloud.errorIsOffline && !hasInternet)) {
-                                item(key = "cloud-sync-warning") {
-                                    CloudErrorBanner(
-                                        message = cloud.error,
-                                        onRetry = cloud::refresh,
-                                        onDismiss = cloud::clearError,
-                                    )
-                                }
-                            }
                             when (cloudSectionState) {
                                 CloudHostsSectionState.LOADING_SKELETON -> {
                                     item(key = "cloud-skeleton") {
                                         CloudHostSkeletonCard(palette)
                                     }
                                 }
-                                CloudHostsSectionState.LOAD_ERROR -> {
-                                    if (hasInternet || !cloud.errorIsOffline) {
-                                        item(key = "cloud-error") {
-                                            CloudErrorBanner(
-                                                message = cloud.error,
-                                                onRetry = cloud::refresh,
-                                                onDismiss = cloud::clearError,
-                                            )
-                                        }
-                                    }
-                                }
+                                CloudHostsSectionState.LOAD_ERROR -> Unit
                                 CloudHostsSectionState.EMPTY -> {
                                     item(key = "cloud-empty") {
                                         ModexGlassCard(
@@ -1192,48 +1314,6 @@ internal fun ConnectionHome(
         onDismiss = app.notifier::dismissInAppBanner,
         modifier = Modifier.align(Alignment.TopCenter),
     )
-    val homePendingShare = ModexShareQueue.pendingSharePayload
-    LaunchedEffect(homePendingShare) {
-        if (homePendingShare != null && (homePendingShare.isExpired() || (homePendingShare.text.isBlank() && homePendingShare.uris.isEmpty()))) {
-            ModexShareQueue.pendingSharePayload = null
-        }
-    }
-    if (!create && profile == null && homePendingShare != null && !homePendingShare.isExpired()) {
-        val palette = LocalModexPalette.current
-        Surface(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(start = 16.dp, end = 16.dp, bottom = 84.dp)
-                .fillMaxWidth(),
-            shape = RoundedCornerShape(16.dp),
-            color = modexFloatingGlassOverlayColor(palette.mantle, palette),
-            border = androidx.compose.foundation.BorderStroke(0.5.dp, softHairline(palette)),
-        ) {
-            Row(
-                Modifier.fillMaxWidth().padding(start = 14.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    tr(
-                        "Shared item ready — open a host to choose a chat",
-                        "Có nội dung chia sẻ — mở máy chủ để chọn cuộc trò chuyện",
-                    ),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = palette.text,
-                    modifier = Modifier.weight(1f),
-                    maxLines = 2,
-                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                )
-                TextButton(
-                    onClick = { ModexShareQueue.pendingSharePayload = null },
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) {
-                    Text(tr("Discard", "Bỏ"), color = palette.danger)
-                }
-            }
-        }
-    }
     }
     issue?.let { (host, message) ->
         val knownProfile = manager.profiles.any { it.id == host.id }

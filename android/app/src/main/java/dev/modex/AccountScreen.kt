@@ -43,12 +43,9 @@ internal fun AccountScreen(
     onRevokeKey: (String) -> Unit = {},
     onRevokeOtherKeys: () -> Unit = {},
     networkStatus: DeviceNetworkStatus = DeviceNetworkStatus.ONLINE,
-    errorIsOffline: Boolean = false,
-    onDismissError: () -> Unit = {},
     contentPadding: PaddingValues = PaddingValues(0.dp),
 ) {
     val hasInternet = networkStatus.hasValidatedInternet
-    val showOnlineError = error.isNotBlank() && !(errorIsOffline && !hasInternet)
     val context = LocalContext.current
     val palette = LocalModexPalette.current
     val glassy = LocalModexUiStyle.current == ModexUiStyle.GLASSY
@@ -72,18 +69,16 @@ internal fun AccountScreen(
             if (!providers.password || !providers.passwordRegistration) creating = false
         }
 
-        Column(
-            Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .modexSymmetricCutoutHorizontalPadding(16.dp)
-                .padding(top = contentPadding.calculateTopPadding(), bottom = effectiveBottomPadding),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            if (!hasInternet) {
-                NetworkOfflineBanner(status = networkStatus, onRetry = { if (validCloudServerUrl(serverUrl)) onLoadProviders(serverUrl) })
-            }
-            ModexGlassCard(
+        Box(Modifier.fillMaxSize()) {
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .modexSymmetricCutoutHorizontalPadding(16.dp)
+                    .padding(top = contentPadding.calculateTopPadding(), bottom = effectiveBottomPadding),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                ModexGlassCard(
                 shape = RoundedCornerShape(16.dp),
                 baseColor = cardBase,
                 modifier = Modifier.fillMaxWidth(),
@@ -116,9 +111,6 @@ internal fun AccountScreen(
                             color = palette.subtext,
                             style = MaterialTheme.typography.bodySmall,
                         )
-                        if (showOnlineError) {
-                            CloudErrorBanner(error, onDismiss = onDismissError)
-                        }
                         if (creating) {
                             OutlinedTextField(
                                 value = displayName,
@@ -223,9 +215,6 @@ internal fun AccountScreen(
                             color = palette.subtext,
                             style = MaterialTheme.typography.bodySmall,
                         )
-                        if (showOnlineError) {
-                            CloudErrorBanner(error, onDismiss = onDismissError)
-                        }
                         if (providers.github) {
                             Button(
                                 onClick = {
@@ -283,6 +272,22 @@ internal fun AccountScreen(
             }
             ZeroTrustOverviewCard()
         }
+            HomeFloatingNoticePill(
+                notice = if (error.isNotBlank()) HomeFloatingNotice(
+                    key = "account-error",
+                    tone = HomeFloatingNoticeTone.DANGER,
+                    title = "",
+                    message = error,
+                    retryable = false,
+                    dismissible = false,
+                ) else null,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .modexSymmetricCutoutHorizontalPadding(16.dp)
+                    .padding(bottom = maxOf(contentPadding.calculateBottomPadding(), imeBottom) + 10.dp),
+            )
+        }
         return
     }
 
@@ -292,21 +297,16 @@ internal fun AccountScreen(
     var confirmRevokeKey by remember { mutableStateOf<CloudSshKeyInfo?>(null) }
     var confirmRevokeOtherKeys by remember { mutableStateOf(false) }
 
-    Column(
-        Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .modexSymmetricCutoutHorizontalPadding(16.dp)
-            .padding(top = contentPadding.calculateTopPadding(), bottom = effectiveBottomPadding),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        if (!hasInternet) {
-            NetworkOfflineBanner(status = networkStatus, onRetry = onRefresh)
-        }
-        if (showOnlineError) {
-            CloudErrorBanner(error, onRetry = onRefresh, onDismiss = onDismissError)
-        }
-        ModexGlassCard(
+    Box(Modifier.fillMaxSize()) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .modexSymmetricCutoutHorizontalPadding(16.dp)
+                .padding(top = contentPadding.calculateTopPadding(), bottom = effectiveBottomPadding),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            ModexGlassCard(
             shape = RoundedCornerShape(16.dp),
             baseColor = cardBase,
             modifier = Modifier.fillMaxWidth(),
@@ -505,6 +505,23 @@ internal fun AccountScreen(
                 }
             }
         }
+        }
+        HomeFloatingNoticePill(
+            notice = if (error.isNotBlank()) HomeFloatingNotice(
+                key = "account-error",
+                tone = HomeFloatingNoticeTone.DANGER,
+                title = "",
+                message = error,
+                retryable = hasInternet,
+                dismissible = false,
+            ) else null,
+            onRetry = if (hasInternet) onRefresh else null,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .modexSymmetricCutoutHorizontalPadding(16.dp)
+                .padding(bottom = maxOf(contentPadding.calculateBottomPadding(), imeBottom) + 10.dp),
+        )
     }
 
     if (confirmSignOut) {

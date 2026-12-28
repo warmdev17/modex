@@ -1122,6 +1122,7 @@ internal fun ModexLiquidGlassScaffold(
     modifier: Modifier = Modifier,
     topBar: (@Composable () -> Unit)? = null,
     bottomBar: (@Composable () -> Unit)? = null,
+    floatingOverlay: (@Composable BoxScope.(PaddingValues) -> Unit)? = null,
     defaultTopClearance: Dp = 56.dp,
     defaultBottomClearance: Dp = 0.dp,
     applyAmbientBackdrop: Boolean = true,
@@ -1188,6 +1189,9 @@ internal fun ModexLiquidGlassScaffold(
                 ) {
                     bottomBar()
                 }
+            }
+            if (floatingOverlay != null) {
+                floatingOverlay(PaddingValues(top = topClearance, bottom = bottomClearance))
             }
         }
     }
