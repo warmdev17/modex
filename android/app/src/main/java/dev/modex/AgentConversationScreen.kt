@@ -164,16 +164,15 @@ internal fun AgentConversationScreen(
                 }
                 val contentBottom = navBarBottom + 16.dp
                 if (timeline.isEmpty() && conversation.loading) {
-                    Box(
-                        Modifier
-                            .fillMaxSize()
-                            .modexSymmetricCutoutHorizontalPadding()
-                            .padding(
-                                top = scaffoldPadding.calculateTopPadding() + 10.dp,
-                                bottom = contentBottom,
-                            ),
-                    ) {
-                        SkeletonBubbleList(contentDesc = tr("Loading agent activity", "Đang tải hoạt động của agent"))
+                    Box(Modifier.fillMaxSize().modexSymmetricCutoutHorizontalPadding()) {
+                        TranscriptLoadingOverlay(
+                            title = tr("Loading agent activity…", "Đang tải hoạt động của agent…"),
+                            subtitle = conversation.agent?.label.orEmpty().ifBlank {
+                                tr("Fetching history from host", "Đang tải lịch sử từ máy chủ")
+                            },
+                            topClearance = scaffoldPadding.calculateTopPadding() + 10.dp,
+                            bottomClearance = contentBottom,
+                        )
                     }
                 } else Box(Modifier.fillMaxSize().modexSymmetricCutoutHorizontalPadding()) {
                     val historyDesc = tr("Agent conversation history", "Lịch sử trò chuyện của agent")

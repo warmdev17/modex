@@ -1439,9 +1439,6 @@ private fun WorkspaceMainScaffold(
         Box(Modifier.fillMaxSize()) {
         ChatPane(
             modifier = Modifier.fillMaxSize(),
-            backdropSessionKey = selected,
-            backdropIsPlanMode = activeIsPlanMode,
-            backdropIsWorking = chat.busy,
             selected = selected, activeDraftThread = activeDraftThread, connected = connected,
             canSwitch = canOperateSession, historyLoading = chat.historyLoading,
             olderHistoryLoading = chat.olderHistoryLoading, hasOlderHistory = chatHasOlderHistory,
@@ -1481,42 +1478,54 @@ private fun WorkspaceMainScaffold(
                     }
                 }
             } else null,
-            emptyChatAgents = emptyChatAgents,
-            emptyChatAgentsLoading = emptyChatAgentsLoading,
-            emptyChatAgentsRefreshing = emptyChatAgentsRefreshing,
-            selectedEmptyAgent = emptyChatAgent,
-            onSelectEmptyAgent = if (appPrefs != null) ({ nextAgent ->
-                if (nextAgent != emptyChatAgent) ui.emptyChatPlanMode = false
-                appPrefs.updateDefaultAgent(nextAgent)
-            }) else null,
-            turnActivities = activeTurnActivities,
-            onOpenTurnActivity = { target -> onDismissFocus(); ui.openTurnActivityTarget = target },
-            runningAgents = headerAgentCount ?: 0,
-            onOpenAgentActivity = onOpenAgents,
-            liveWork = work,
-            liveWorkAction = workAction,
-            activeSearchMatch = activeSearchMatch,
-            searchQuery = if (searchOpen) searchQuery else "",
-            searchMatchKeys = searchMatchKeys,
-            searchScrollGeneration = searchScrollGeneration,
-            bookmarkedIds = bookmarkedIds,
-            onToggleBookmark = onToggleBookmark,
-            highlightedMessageId = messageScrollTargetId,
-            messageScrollGeneration = messageScrollGeneration,
-            onMessageScrollHandled = { found ->
-                val pending = pendingMessageJump
-                if (!found && pending != null && pending.first == selected && pending.third.isNotBlank()) {
-                    searchOpen = true
-                    searchQuery = pending.third.replace('…', ' ').trim().take(48).trim()
-                    activeSearchMatchIndex = 0
-                    searchScrollGeneration++
-                }
-                if (pending == null || pending.first == selected) {
-                    onClearPendingMessageJump()
-                }
-            },
-            topClearance = topOverlayClearance,
-            composerBottomClearance = composerBottomClearance,
+            emptyAndActivity = ChatPaneEmptyAndActivityConfig(
+                emptyChatAgents = emptyChatAgents,
+                emptyChatAgentsLoading = emptyChatAgentsLoading,
+                emptyChatAgentsRefreshing = emptyChatAgentsRefreshing,
+                selectedEmptyAgent = emptyChatAgent,
+                onSelectEmptyAgent = if (appPrefs != null) ({ nextAgent ->
+                    if (nextAgent != emptyChatAgent) ui.emptyChatPlanMode = false
+                    appPrefs.updateDefaultAgent(nextAgent)
+                }) else null,
+                turnActivities = activeTurnActivities,
+                onOpenTurnActivity = { target -> onDismissFocus(); ui.openTurnActivityTarget = target },
+                runningAgents = headerAgentCount ?: 0,
+                onOpenAgentActivity = onOpenAgents,
+                liveWork = work,
+                liveWorkAction = workAction,
+            ),
+            searchAndBookmarks = ChatPaneSearchAndBookmarksConfig(
+                activeSearchMatch = activeSearchMatch,
+                searchQuery = if (searchOpen) searchQuery else "",
+                searchMatchKeys = searchMatchKeys,
+                searchScrollGeneration = searchScrollGeneration,
+                bookmarkedIds = bookmarkedIds,
+                onToggleBookmark = onToggleBookmark,
+                highlightedMessageId = messageScrollTargetId,
+                messageScrollGeneration = messageScrollGeneration,
+                onMessageScrollHandled = { found ->
+                    val pending = pendingMessageJump
+                    if (!found && pending != null && pending.first == selected && pending.third.isNotBlank()) {
+                        searchOpen = true
+                        searchQuery = pending.third.replace('…', ' ').trim().take(48).trim()
+                        activeSearchMatchIndex = 0
+                        searchScrollGeneration++
+                    }
+                    if (pending == null || pending.first == selected) {
+                        onClearPendingMessageJump()
+                    }
+                },
+            ),
+            chrome = ChatPaneChromeConfig(
+                topClearance = topOverlayClearance,
+                composerBottomClearance = composerBottomClearance,
+                backdropSessionKey = selected,
+                backdropIsPlanMode = activeIsPlanMode,
+                backdropIsWorking = chat.busy,
+                connecting = connection.connecting,
+                reconnecting = connection.reconnecting,
+                sessionTitle = sessions.titles[activeDraftThread].orEmpty(),
+            ),
         )
 
         Column(

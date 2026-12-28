@@ -1,17 +1,21 @@
 package dev.modex
 
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -20,7 +24,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
@@ -32,11 +39,15 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
@@ -237,7 +248,9 @@ internal fun SkeletonBubbleList(
             .fillMaxWidth()
             .padding(horizontal = 18.dp, vertical = 20.dp)
             .graphicsLayer { alpha = pulse.value }
-            .semantics { contentDescription = contentDesc },
+            .then(
+                if (contentDesc.isNotBlank()) Modifier.semantics { contentDescription = contentDesc } else Modifier,
+            ),
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
         Surface(
@@ -281,6 +294,143 @@ internal fun SkeletonBubbleList(
             SkeletonLine(0.52f, height = 12.dp)
             SkeletonLine(0.94f, height = 12.dp)
             SkeletonLine(0.70f, height = 12.dp)
+        }
+    }
+}
+
+@Composable
+internal fun TranscriptLoadingOverlay(
+    modifier: Modifier = Modifier,
+    title: String = tr("Loading conversation…", "Đang tải cuộc trò chuyện…"),
+    subtitle: String = tr("Fetching history from host", "Đang tải lịch sử từ máy chủ"),
+    topClearance: Dp = 0.dp,
+    bottomClearance: Dp = 0.dp,
+) {
+    val palette = LocalModexPalette.current
+    val glassy = LocalModexUiStyle.current == ModexUiStyle.GLASSY
+    val enhanced = LocalModexEnhancedEffects.current
+    val scrimColor = if (glassy) {
+        palette.base.copy(alpha = if (palette.isDark) 0.50f else 0.56f)
+    } else {
+        palette.base
+    }
+    val emblemScale = if (enhanced) {
+        val transition = rememberInfiniteTransition(label = "transcriptLoadingEmblem")
+        transition.animateFloat(
+            initialValue = 0.95f,
+            targetValue = 1.03f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1400, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "transcriptLoadingEmblemScale",
+        ).value
+    } else {
+        1f
+    }
+    val stageShape = RoundedCornerShape(20.dp)
+    val stageBg = if (glassy) {
+        modexGlassSurfaceColor(if (palette.isDark) palette.mantle else palette.base, palette, strong = true)
+    } else {
+        palette.mantle
+    }
+    val stageBorder = if (glassy) {
+        modexGlassBorder(palette)
+    } else {
+        BorderStroke(0.5.dp, palette.hairline)
+    }
+
+    Box(
+        modifier
+            .fillMaxSize()
+            .background(scrimColor)
+            .semantics { contentDescription = title },
+    ) {
+        SkeletonBubbleList(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(top = topClearance, bottom = bottomClearance)
+                .graphicsLayer { alpha = 0.50f },
+            contentDesc = "",
+        )
+        Box(
+            Modifier
+                .fillMaxSize()
+                .padding(
+                    top = topClearance,
+                    bottom = bottomClearance,
+                    start = 24.dp,
+                    end = 24.dp,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(104.dp)
+                        .graphicsLayer {
+                            scaleX = emblemScale
+                            scaleY = emblemScale
+                        }
+                        .background(
+                            brush = Brush.radialGradient(
+                                0.0f to palette.accent.copy(alpha = if (palette.isDark) 0.26f else 0.18f),
+                                0.58f to palette.accent.copy(alpha = if (palette.isDark) 0.08f else 0.05f),
+                                1.0f to Color.Transparent,
+                            ),
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Image(
+                        painter = painterResource(R.drawable.ic_launcher_foreground),
+                        contentDescription = null,
+                        colorFilter = ColorFilter.tint(palette.accent),
+                        modifier = Modifier.size(64.dp),
+                    )
+                }
+                Surface(
+                    shape = stageShape,
+                    color = stageBg,
+                    border = stageBorder,
+                    shadowElevation = 0.dp,
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .modexGlassSheen(stageShape, palette, strong = true)
+                            .padding(horizontal = 18.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = palette.accent,
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = title,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.text,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (subtitle.isNotBlank()) {
+                                Text(
+                                    text = subtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.subtext,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

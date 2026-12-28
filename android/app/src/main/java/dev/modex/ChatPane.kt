@@ -1,5 +1,9 @@
 package dev.modex
 
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -143,6 +147,24 @@ internal fun computeScrollToLatestVisible(
     return currentlyVisible
 }
 
+internal fun shouldShowTranscriptLoadingScreen(
+    historyLoading: Boolean,
+    olderHistoryLoading: Boolean,
+    hasOlderHistory: Boolean,
+    connecting: Boolean,
+    reconnecting: Boolean,
+    hasTargetThread: Boolean,
+    displayItemsEmpty: Boolean,
+    selectedDecisionsEmpty: Boolean,
+    promptJumpActive: Boolean,
+): Boolean {
+    if (!displayItemsEmpty || !selectedDecisionsEmpty) return false
+    if (historyLoading) return true
+    if (olderHistoryLoading && hasOlderHistory && !promptJumpActive) return true
+    if ((connecting || reconnecting) && hasTargetThread) return true
+    return false
+}
+
 private data class ReverseAnchorSnapshot(
     val key: Any,
     val index: Int,
@@ -187,6 +209,46 @@ internal fun resolveTopVisibleDisplayIndex(
     return displayItemsSize.coerceAtLeast(0)
 }
 
+@Stable
+internal data class ChatPaneChromeConfig(
+    val topClearance: Dp = 0.dp,
+    val composerBottomClearance: Dp = 0.dp,
+    val backdropSessionKey: String = "",
+    val backdropIsPlanMode: Boolean = false,
+    val backdropIsWorking: Boolean = false,
+    val connecting: Boolean = false,
+    val reconnecting: Boolean = false,
+    val sessionTitle: String = "",
+)
+
+@Stable
+internal data class ChatPaneSearchAndBookmarksConfig(
+    val activeSearchMatch: TranscriptSearchMatch? = null,
+    val searchQuery: String = "",
+    val searchMatchKeys: Set<String> = emptySet(),
+    val searchScrollGeneration: Int = 0,
+    val bookmarkedIds: Set<String> = emptySet(),
+    val onToggleBookmark: ((ChatEntry) -> Unit)? = null,
+    val highlightedMessageId: String = "",
+    val messageScrollGeneration: Int = 0,
+    val onMessageScrollHandled: ((Boolean) -> Unit)? = null,
+)
+
+@Stable
+internal data class ChatPaneEmptyAndActivityConfig(
+    val emptyChatAgents: List<ChatAgent> = emptyList(),
+    val emptyChatAgentsLoading: Boolean = false,
+    val emptyChatAgentsRefreshing: Boolean = false,
+    val selectedEmptyAgent: String = "",
+    val onSelectEmptyAgent: ((String) -> Unit)? = null,
+    val turnActivities: TurnActivityIndex = TurnActivityIndex.EMPTY,
+    val onOpenTurnActivity: ((TurnActivityTarget) -> Unit)? = null,
+    val runningAgents: Int = 0,
+    val onOpenAgentActivity: (() -> Unit)? = null,
+    val liveWork: ChatEntry? = null,
+    val liveWorkAction: String? = null,
+)
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ChatPane(
@@ -229,39 +291,27 @@ internal fun ChatPane(
     orchestratorHandoffEnabled: Boolean = true,
     onRunPlanWithOrchestrator: ((ChatEntry) -> Unit)? = null,
     onForkFromMessage: ((String) -> Unit)? = null,
-    emptyChatAgents: List<ChatAgent> = emptyList(),
-    emptyChatAgentsLoading: Boolean = false,
-    emptyChatAgentsRefreshing: Boolean = false,
-    selectedEmptyAgent: String = "",
-    onSelectEmptyAgent: ((String) -> Unit)? = null,
-    turnActivities: TurnActivityIndex = TurnActivityIndex.EMPTY,
-    onOpenTurnActivity: ((TurnActivityTarget) -> Unit)? = null,
-    runningAgents: Int = 0,
-    onOpenAgentActivity: (() -> Unit)? = null,
-    liveWork: ChatEntry? = null,
-    liveWorkAction: String? = null,
-    activeSearchMatch: TranscriptSearchMatch? = null,
-    searchQuery: String = "",
-    searchMatchKeys: Set<String> = emptySet(),
-    searchScrollGeneration: Int = 0,
-    bookmarkedIds: Set<String> = emptySet(),
-    onToggleBookmark: ((ChatEntry) -> Unit)? = null,
-    highlightedMessageId: String = "",
-    messageScrollGeneration: Int = 0,
-    onMessageScrollHandled: ((Boolean) -> Unit)? = null,
-    topClearance: Dp = 0.dp,
-    composerBottomClearance: Dp = 0.dp,
-    backdropSessionKey: String = "",
-    backdropIsPlanMode: Boolean = false,
-    backdropIsWorking: Boolean = false,
+    emptyAndActivity: ChatPaneEmptyAndActivityConfig = ChatPaneEmptyAndActivityConfig(),
+    searchAndBookmarks: ChatPaneSearchAndBookmarksConfig = ChatPaneSearchAndBookmarksConfig(),
+    chrome: ChatPaneChromeConfig = ChatPaneChromeConfig(),
 ) {
     val palette = LocalModexPalette.current
-    val uiStyle = LocalModexUiStyle.current
     val backdrop = LocalLiquidGlassBackdrop.current
     val liquidGlassActive = backdrop?.active == true
-    val showTranscriptOverlaysNow = !(historyLoading && displayItems.isEmpty() && selectedDecisions.isEmpty()) &&
+    val showLoadingScreen = shouldShowTranscriptLoadingScreen(
+        historyLoading = historyLoading,
+        olderHistoryLoading = olderHistoryLoading,
+        hasOlderHistory = hasOlderHistory,
+        connecting = chrome.connecting,
+        reconnecting = chrome.reconnecting,
+        hasTargetThread = activeDraftThread.isNotBlank() || selected.isNotBlank(),
+        displayItemsEmpty = displayItems.isEmpty(),
+        selectedDecisionsEmpty = selectedDecisions.isEmpty(),
+        promptJumpActive = promptJump.active,
+    )
+    val showTranscriptOverlaysNow = !showLoadingScreen &&
         !(!promptJump.active && displayItems.isEmpty() && selectedDecisions.isEmpty() && !hasOlderHistory)
-    val overlayBottomClearance = if (checkpointSlot == null) composerBottomClearance else 0.dp
+    val overlayBottomClearance = if (checkpointSlot == null) chrome.composerBottomClearance else 0.dp
     val density = LocalDensity.current
     val showScrollThresholdPx = remember(density) { with(density) { 120.dp.roundToPx() } }
     val hideScrollThresholdPx = remember(density) { with(density) { 24.dp.roundToPx() } }
@@ -281,8 +331,8 @@ internal fun ChatPane(
     val footerItemCount = if (!promptJump.active) {
         selectedDecisions.size + queuedQuestions.size + if (activePlan != null) 1 else 0
     } else 0
-    val displayTurnTargets = remember(displayItems, turnActivities) {
-        resolveDisplayTurnTargets(displayItems, turnActivities)
+    val displayTurnTargets = remember(displayItems, emptyAndActivity.turnActivities) {
+        resolveDisplayTurnTargets(displayItems, emptyAndActivity.turnActivities)
     }
     val promptKeysWithSummary = remember(displayItems) {
         buildSet {
@@ -334,9 +384,9 @@ internal fun ChatPane(
         }
     }
     var activeBookmarkHighlightKey by remember(activeDraftThread) { mutableStateOf("") }
-    LaunchedEffect(activeDraftThread, searchScrollGeneration) {
-        val target = activeSearchMatch ?: return@LaunchedEffect
-        if (searchScrollGeneration <= 0 || displayItems.isEmpty()) return@LaunchedEffect
+    LaunchedEffect(activeDraftThread, searchAndBookmarks.searchScrollGeneration) {
+        val target = searchAndBookmarks.activeSearchMatch ?: return@LaunchedEffect
+        if (searchAndBookmarks.searchScrollGeneration <= 0 || displayItems.isEmpty()) return@LaunchedEffect
         scrollState = scrollState.copy(followLatest = false, allowAutoLoadEarlier = false, showPreviousPrompt = false)
         openAtLatest = false
         autoScrolling = true
@@ -346,14 +396,14 @@ internal fun ChatPane(
             autoScrolling = false
         }
     }
-    LaunchedEffect(activeDraftThread, messageScrollGeneration, displayItems.size) {
-        if (messageScrollGeneration <= 0 || highlightedMessageId.isBlank() || displayItems.isEmpty() || historyLoading) return@LaunchedEffect
+    LaunchedEffect(activeDraftThread, searchAndBookmarks.messageScrollGeneration, displayItems.size) {
+        if (searchAndBookmarks.messageScrollGeneration <= 0 || searchAndBookmarks.highlightedMessageId.isBlank() || displayItems.isEmpty() || historyLoading) return@LaunchedEffect
         val targetIdx = displayItems.indexOfFirst { item ->
             item is TranscriptDisplayItem.Entry &&
-                (item.entry.id == highlightedMessageId || item.entry.nativeMessageId == highlightedMessageId)
+                (item.entry.id == searchAndBookmarks.highlightedMessageId || item.entry.nativeMessageId == searchAndBookmarks.highlightedMessageId)
         }
         if (targetIdx < 0) {
-            onMessageScrollHandled?.invoke(false)
+            searchAndBookmarks.onMessageScrollHandled?.invoke(false)
             return@LaunchedEffect
         }
         val targetKey = displayItems[targetIdx].key
@@ -366,7 +416,7 @@ internal fun ChatPane(
         } finally {
             autoScrolling = false
         }
-        onMessageScrollHandled?.invoke(true)
+        searchAndBookmarks.onMessageScrollHandled?.invoke(true)
         delay(2_000L)
         if (activeBookmarkHighlightKey == targetKey) {
             activeBookmarkHighlightKey = ""
@@ -535,9 +585,9 @@ internal fun ChatPane(
                         Modifier
                             .liquidGlassBackdropSource(backdrop)
                             .modexAmbientGlassBackdrop(
-                                sessionKey = backdropSessionKey,
-                                isPlanMode = backdropIsPlanMode,
-                                isWorking = backdropIsWorking,
+                                sessionKey = chrome.backdropSessionKey,
+                                isPlanMode = chrome.backdropIsPlanMode,
+                                isWorking = chrome.backdropIsWorking,
                             )
                     } else {
                         Modifier
@@ -550,140 +600,19 @@ internal fun ChatPane(
                 .windowInsetsPadding(WindowInsets.safeDrawing.union(WindowInsets.ime).only(WindowInsetsSides.Bottom))
                 .modexSymmetricCutoutHorizontalPadding(),
         ) {
-        if (historyLoading && displayItems.isEmpty() && selectedDecisions.isEmpty()) {
-            Box(Modifier.weight(1f).fillMaxWidth().padding(top = topClearance, bottom = overlayBottomClearance).observeQuickTap(onDismissFocus)) {
-                SkeletonBubbleList()
-            }
-        } else if (!promptJump.active && displayItems.isEmpty() && selectedDecisions.isEmpty() && !hasOlderHistory) {
-            BoxWithConstraints(
-                Modifier.weight(1f).fillMaxWidth().observeQuickTap(onDismissFocus),
-            ) {
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = maxHeight)
-                        .verticalScroll(rememberScrollState())
-                        .padding(start = 28.dp, end = 28.dp, top = 20.dp + topClearance, bottom = 20.dp + overlayBottomClearance),
-                    verticalArrangement = Arrangement.Center,
-                ) {
-                    Text(
-                        tr("Your workspace.\nWithin reach.", "Workspace của bạn.\nNgay trong tầm tay."),
-                        style = MaterialTheme.typography.headlineMedium,
-                        fontWeight = FontWeight.Medium,
-                        color = palette.text,
-                    )
-                    Text(
-                        if (selected.isBlank()) {
-                            tr(
-                                "Type a message below to start a new chat, or tap New chat to choose options.",
-                                "Gõ tin nhắn bên dưới để tự tạo cuộc trò chuyện mới, hoặc bấm Cuộc trò chuyện mới để tùy chỉnh.",
-                            )
-                        } else {
-                            tr("Ask $agentLabel to explore, build or fix something.", "Nhờ $agentLabel tìm hiểu, xây dựng hoặc sửa lỗi.")
-                        },
-                        color = palette.subtext,
-                        style = MaterialTheme.typography.bodyLarge,
-                        modifier = Modifier.padding(top = 16.dp),
-                    )
-                    if (selected.isBlank() && onSelectEmptyAgent != null && emptyChatAgentsLoading) {
-                        val pulse = rememberSkeletonPulse("emptyChatAgentsSkeleton")
-                        val loadingAgentsDesc = tr("Loading agents…", "Đang tải tác nhân…")
-                        FlowRow(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 18.dp)
-                                .semantics { contentDescription = loadingAgentsDesc },
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            listOf(92.dp, 122.dp, 112.dp, 124.dp).forEach { pillWidth ->
-                                Box(
-                                    Modifier.heightIn(min = 48.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    SkeletonBox(
-                                        modifier = Modifier.width(pillWidth).graphicsLayer { alpha = pulse.value },
-                                        height = 38.dp,
-                                        shape = CircleShape,
-                                    )
-                                }
-                            }
-                        }
-                    } else if (selected.isBlank() && onSelectEmptyAgent != null && emptyChatAgents.count { it.ready } > 1) {
-                        FlowRow(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 18.dp)
-                                .graphicsLayer { alpha = if (emptyChatAgentsRefreshing) 0.55f else 1f }
-                                .selectableGroup(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            emptyChatAgents.filter { it.ready }.forEach { agent ->
-                                val isChosen = agent.id == selectedEmptyAgent
-                                val agentInteraction = remember(agent.id) { MutableInteractionSource() }
-                                val agentPressed by agentInteraction.collectModexPressedAsState(canSwitch)
-                                val basePillBg = if (isChosen) {
-                                    if (uiStyle == ModexUiStyle.GLASSY) {
-                                        androidx.compose.ui.graphics.lerp(palette.mantle, palette.accent, if (palette.isDark) 0.18f else 0.12f)
-                                    } else {
-                                        palette.accent.copy(alpha = if (palette.isDark) 0.18f else 0.12f)
-                                    }
-                                } else {
-                                    palette.mantle
-                                }
-                                val pillBg = modexGlassSurfaceColor(basePillBg, palette, strong = false)
-                                Box(
-                                    Modifier
-                                        .heightIn(min = 48.dp)
-                                        .clickable(
-                                            interactionSource = agentInteraction,
-                                            indication = null,
-                                            enabled = canSwitch,
-                                            role = Role.RadioButton,
-                                            onClick = { onSelectEmptyAgent(agent.id) },
-                                        )
-                                        .semantics { this.selected = isChosen },
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = if (agentPressed && canSwitch) pressedContainerColor(pillBg, palette) else pillBg,
-                                        modifier = Modifier.heightIn(min = 38.dp),
-                                    ) {
-                                        Row(
-                                            Modifier
-                                                .modexGlassSheen(CircleShape, palette, strong = false)
-                                                .padding(horizontal = 12.dp, vertical = 6.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        ) {
-                                            AgentLogo(agent.id, size = 16.dp)
-                                            Text(
-                                                agent.label,
-                                                style = MaterialTheme.typography.labelMedium,
-                                                fontWeight = if (isChosen) FontWeight.SemiBold else FontWeight.Medium,
-                                                color = if (isChosen) palette.accent else palette.text,
-                                                maxLines = 1,
-                                                softWrap = false,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if (selected.isBlank()) Button(
-                        onClick = onNewChat,
-                        enabled = canSwitch,
-                        colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent),
-                        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp),
-                        modifier = Modifier.padding(top = 16.dp).heightIn(min = 48.dp),
-                    ) { Text(tr("New chat", "Cuộc trò chuyện mới"), maxLines = 1, softWrap = false) }
-                }
-            }
-        } else Box(Modifier.weight(1f).fillMaxWidth().observeQuickTap(onDismissFocus)) {
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+        if (!showLoadingScreen && !promptJump.active && displayItems.isEmpty() && selectedDecisions.isEmpty() && !hasOlderHistory) {
+            ChatEmptyStateHero(
+                modifier = Modifier.fillMaxSize().observeQuickTap(onDismissFocus),
+                selected = selected,
+                agentLabel = agentLabel,
+                canSwitch = canSwitch,
+                emptyAndActivity = emptyAndActivity,
+                topClearance = chrome.topClearance,
+                bottomClearance = overlayBottomClearance,
+                onNewChat = onNewChat,
+            )
+        } else if (displayItems.isNotEmpty() || selectedDecisions.isNotEmpty() || hasOlderHistory || promptJump.active) Box(Modifier.fillMaxSize().observeQuickTap(onDismissFocus)) {
             val bottomIsLiveTurn = footerItemCount == 0 && reversedDisplayItems.firstOrNull() is TranscriptDisplayItem.LiveTurn
             LazyColumn(
                 state = scroll,
@@ -691,13 +620,13 @@ internal fun ChatPane(
                 modifier = Modifier
                     .fillMaxSize()
                     .modexChromeEdgeFade(
-                        topClearance = topClearance,
+                        topClearance = chrome.topClearance,
                         bottomClearance = overlayBottomClearance,
                     ),
                 contentPadding = PaddingValues(
                     start = 18.dp,
                     end = 18.dp,
-                    top = 16.dp + topClearance,
+                    top = 16.dp + chrome.topClearance,
                     bottom = overlayBottomClearance + if (bottomIsLiveTurn) 0.dp else 12.dp,
                 ),
                 verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.Top),
@@ -735,8 +664,8 @@ internal fun ChatPane(
                         }
                     },
                 ) { item ->
-                    val isActiveSearch = activeSearchMatch != null && activeSearchMatch.key == item.key
-                    val isAnySearchMatch = isActiveSearch || (searchQuery.isNotBlank() && item.key in searchMatchKeys)
+                    val isActiveSearch = searchAndBookmarks.activeSearchMatch != null && searchAndBookmarks.activeSearchMatch.key == item.key
+                    val isAnySearchMatch = isActiveSearch || (searchAndBookmarks.searchQuery.isNotBlank() && item.key in searchAndBookmarks.searchMatchKeys)
                     val isBookmarkHighlight = activeBookmarkHighlightKey.isNotEmpty() && activeBookmarkHighlightKey == item.key
                     val rowModifier = if (isActiveSearch) {
                         val shape = RoundedCornerShape(14.dp)
@@ -764,8 +693,8 @@ internal fun ChatPane(
                     } else {
                         Modifier.fillMaxWidth()
                     }
-                    val itemHighlight = remember(isAnySearchMatch, isActiveSearch, searchQuery) {
-                        if (isAnySearchMatch) TranscriptSearchHighlight(searchQuery.trim(), isActiveSearch)
+                    val itemHighlight = remember(isAnySearchMatch, isActiveSearch, searchAndBookmarks.searchQuery) {
+                        if (isAnySearchMatch) TranscriptSearchHighlight(searchAndBookmarks.searchQuery.trim(), isActiveSearch)
                         else TranscriptSearchHighlight()
                     }
                     CompositionLocalProvider(LocalTranscriptSearchHighlight provides itemHighlight) {
@@ -790,15 +719,15 @@ internal fun ChatPane(
                                 onPreviewGallery = onPreviewGallery,
                                 onEdit = if (entry.role == "You") ({ onEditPrompt(entry.text) }) else null,
                                 onForkFromHere = forkAction,
-                                isBookmarked = bookmarkMsgId.isNotBlank() && bookmarkMsgId in bookmarkedIds,
-                                onToggleBookmark = if (onToggleBookmark != null && bookmarkMsgId.isNotBlank()) {
-                                    { onToggleBookmark(entry) }
+                                isBookmarked = bookmarkMsgId.isNotBlank() && bookmarkMsgId in searchAndBookmarks.bookmarkedIds,
+                                onToggleBookmark = if (searchAndBookmarks.onToggleBookmark != null && bookmarkMsgId.isNotBlank()) {
+                                    { searchAndBookmarks.onToggleBookmark.invoke(entry) }
                                 } else null,
                                 workspace = activeWorkspace,
                                 onOpenFile = onOpenFile,
                                 onOpenLocalPreviewUrl = onOpenLocalPreviewUrl,
                                 turnTarget = if (entry.role in listOf("You", "command", "web", "file_change")) displayTurnTargets[item.key] else null,
-                                onOpenTurnActivity = onOpenTurnActivity,
+                                onOpenTurnActivity = emptyAndActivity.onOpenTurnActivity,
                                 suppressWorkTimer = item.key in promptKeysWithSummary,
                             )
                         }
@@ -806,20 +735,20 @@ internal fun ChatPane(
                             TurnSummaryRow(
                                 summary = item,
                                 onOpenTurnActivity = {
-                                    onOpenTurnActivity?.invoke(
+                                    emptyAndActivity.onOpenTurnActivity?.invoke(
                                         TurnActivityTarget(item.turnKey, item.focusStepKey, item.turnId),
                                     )
                                 },
                             )
                         }
                         is TranscriptDisplayItem.LiveTurn -> {
-                            val workEntry = liveWork ?: ChatEntry(
+                            val workEntry = emptyAndActivity.liveWork ?: ChatEntry(
                                 id = item.turnId.ifBlank { "active-$selected" },
                                 role = "You",
                                 status = "inProgress",
                                 turnId = item.turnId,
                             )
-                            val canOpen = item.hasSteps && item.turnKey.isNotBlank() && onOpenTurnActivity != null
+                            val canOpen = item.hasSteps && item.turnKey.isNotBlank() && emptyAndActivity.onOpenTurnActivity != null
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.Top,
@@ -827,21 +756,21 @@ internal fun ChatPane(
                             ) {
                                 Box(Modifier.weight(1f)) {
                                     LiveTurnActivityRow(
-                                        action = liveWorkAction.orEmpty(),
+                                        action = emptyAndActivity.liveWorkAction.orEmpty(),
                                         work = workEntry,
                                         onOpenTurnActivity = if (canOpen) {
                                             {
-                                                onOpenTurnActivity?.invoke(
+                                                emptyAndActivity.onOpenTurnActivity?.invoke(
                                                     TurnActivityTarget(item.turnKey, item.focusStepKey, item.turnId),
                                                 )
                                             }
                                         } else null,
                                     )
                                 }
-                                if (runningAgents > 0 && onOpenAgentActivity != null) {
+                                if (emptyAndActivity.runningAgents > 0 && emptyAndActivity.onOpenAgentActivity != null) {
                                     LiveTurnAgentActivityPill(
-                                        running = runningAgents,
-                                        onClick = onOpenAgentActivity,
+                                        running = emptyAndActivity.runningAgents,
+                                        onClick = emptyAndActivity.onOpenAgentActivity,
                                     )
                                 }
                             }
@@ -855,7 +784,7 @@ internal fun ChatPane(
                                     openAtLatest = false
                                 },
                                 onOpenTurnActivity = groupTarget?.let { target ->
-                                    onOpenTurnActivity?.let { open -> { open(target) } }
+                                    emptyAndActivity.onOpenTurnActivity?.let { open -> { open(target) } }
                                 },
                             )
                         }
@@ -871,7 +800,7 @@ internal fun ChatPane(
                                     openAtLatest = false
                                 },
                                 onOpenTurnActivity = diffTarget?.let { target ->
-                                    onOpenTurnActivity?.let { open -> { open(target) } }
+                                    emptyAndActivity.onOpenTurnActivity?.let { open -> { open(target) } }
                                 },
                             )
                         }
@@ -909,8 +838,29 @@ internal fun ChatPane(
                 }
             }
         }
+        androidx.compose.animation.AnimatedVisibility(
+            visible = showLoadingScreen,
+            enter = EnterTransition.None,
+            exit = fadeOut(tween(durationMillis = 220, easing = FastOutSlowInEasing)),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            TranscriptLoadingOverlay(
+                modifier = Modifier.fillMaxSize().observeQuickTap(onDismissFocus),
+                title = if (chrome.connecting || chrome.reconnecting) {
+                    tr("Reconnecting…", "Đang kết nối lại…")
+                } else {
+                    tr("Loading conversation…", "Đang tải cuộc trò chuyện…")
+                },
+                subtitle = chrome.sessionTitle.ifBlank {
+                    tr("Fetching history from host", "Đang tải lịch sử từ máy chủ")
+                },
+                topClearance = chrome.topClearance,
+                bottomClearance = overlayBottomClearance,
+            )
+        }
+        }
         checkpointSlot?.let { slot ->
-            Box(Modifier.fillMaxWidth().padding(bottom = composerBottomClearance)) {
+            Box(Modifier.fillMaxWidth().padding(bottom = chrome.composerBottomClearance)) {
                 slot()
             }
         }
@@ -918,18 +868,29 @@ internal fun ChatPane(
         }
         // Floating overlays sit OUTSIDE liquidGlassBackdropSource so lens invalidations never dirty the source.
         if (showTranscriptOverlaysNow) {
-            Box(
-                Modifier
+            ChatTranscriptFloatingOverlays(
+                modifier = Modifier
                     .fillMaxSize()
                     .windowInsetsPadding(WindowInsets.safeDrawing.union(WindowInsets.ime).only(WindowInsetsSides.Bottom))
                     .modexSymmetricCutoutHorizontalPadding(),
-            ) {
-            ScrollToLatestButtonPill(
-                visible = showScrollToLatest,
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(end = 12.dp, bottom = overlayBottomClearance + 8.dp),
-                onClick = {
+                selected = selected,
+                connected = connected,
+                historyLoading = historyLoading,
+                hasOlderHistory = hasOlderHistory,
+                showScrollToLatest = showScrollToLatest,
+                openAtLatest = openAtLatest,
+                autoScrolling = autoScrolling,
+                showPreviousPrompt = scrollState.showPreviousPrompt,
+                followLatest = scrollState.followLatest,
+                scroll = scroll,
+                displayItems = displayItems,
+                displayIndexByKey = displayIndexByKey,
+                footerItemCount = footerItemCount,
+                promptJump = promptJump,
+                topClearance = chrome.topClearance,
+                overlayBottomClearance = overlayBottomClearance,
+                liquidGlassActive = liquidGlassActive,
+                onJumpToLatest = {
                     if (promptJump.active) {
                         openAtLatest = true
                         scrollState = TranscriptScrollOverlayState(followLatest = true, allowAutoLoadEarlier = false, showPreviousPrompt = false)
@@ -946,123 +907,303 @@ internal fun ChatPane(
                         }
                     }
                 },
+                onJumpToPrevious = { target ->
+                    scrollState = scrollState.copy(showPreviousPrompt = false)
+                    when (target) {
+                        is PreviousPromptTarget.Local -> scope.launch {
+                            if (autoScrolling) return@launch
+                            autoScrolling = true
+                            try {
+                                scroll.scrollToItem(resolveReversedDisplayIndex(displayItems.size, footerItemCount, target.index))
+                            } finally {
+                                autoScrolling = false
+                            }
+                        }
+                        is PreviousPromptTarget.Remote -> promptJump.onJump(target.anchor)
+                    }
+                },
             )
-            if (selected.isNotBlank() && !historyLoading && !openAtLatest && !autoScrolling &&
-                scrollState.showPreviousPrompt && ((!scrollState.followLatest && scroll.canScrollBackward) || promptJump.active)) {
-                val previousPrompt by remember(displayItems, scroll, displayIndexByKey, promptJump.anchor, hasOlderHistory) {
-                    derivedStateOf {
-                        val topDisplayIdx = resolveTopVisibleDisplayIndex(
-                            visibleKeys = scroll.layoutInfo.visibleItemsInfo.map { it.key },
-                            indexByKey = displayIndexByKey,
-                            displayItemsSize = displayItems.size,
-                        )
-                        resolvePreviousPromptTarget(
-                            displayItems = displayItems,
-                            firstVisibleItemIndex = topDisplayIdx,
-                            headerOffset = 0,
-                            remoteAnchor = promptJump.anchor,
-                            hasOlderHistory = hasOlderHistory,
-                        )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ChatEmptyStateHero(
+    modifier: Modifier = Modifier,
+    selected: String,
+    agentLabel: String,
+    canSwitch: Boolean,
+    emptyAndActivity: ChatPaneEmptyAndActivityConfig,
+    topClearance: Dp,
+    bottomClearance: Dp,
+    onNewChat: () -> Unit,
+) {
+    val palette = LocalModexPalette.current
+    val uiStyle = LocalModexUiStyle.current
+    val onSelectEmptyAgent = emptyAndActivity.onSelectEmptyAgent
+    val emptyChatAgents = emptyAndActivity.emptyChatAgents
+    BoxWithConstraints(modifier) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = maxHeight)
+                .verticalScroll(rememberScrollState())
+                .padding(start = 28.dp, end = 28.dp, top = 20.dp + topClearance, bottom = 20.dp + bottomClearance),
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Text(
+                tr("Your workspace.\nWithin reach.", "Workspace của bạn.\nNgay trong tầm tay."),
+                style = MaterialTheme.typography.headlineMedium,
+                fontWeight = FontWeight.Medium,
+                color = palette.text,
+            )
+            Text(
+                if (selected.isBlank()) {
+                    tr(
+                        "Type a message below to start a new chat, or tap New chat to choose options.",
+                        "Gõ tin nhắn bên dưới để tự tạo cuộc trò chuyện mới, hoặc bấm Cuộc trò chuyện mới để tùy chỉnh.",
+                    )
+                } else {
+                    tr("Ask $agentLabel to explore, build or fix something.", "Nhờ $agentLabel tìm hiểu, xây dựng hoặc sửa lỗi.")
+                },
+                color = palette.subtext,
+                style = MaterialTheme.typography.bodyLarge,
+                modifier = Modifier.padding(top = 16.dp),
+            )
+            if (selected.isBlank() && onSelectEmptyAgent != null && emptyAndActivity.emptyChatAgentsLoading) {
+                val pulse = rememberSkeletonPulse("emptyChatAgentsSkeleton")
+                val loadingAgentsDesc = tr("Loading agents…", "Đang tải tác nhân…")
+                FlowRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 18.dp)
+                        .semantics { contentDescription = loadingAgentsDesc },
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    listOf(92.dp, 122.dp, 112.dp, 124.dp).forEach { pillWidth ->
+                        Box(
+                            Modifier.heightIn(min = 48.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            SkeletonBox(
+                                modifier = Modifier.width(pillWidth).graphicsLayer { alpha = pulse.value },
+                                height = 38.dp,
+                                shape = CircleShape,
+                            )
+                        }
                     }
                 }
-                previousPrompt?.let { target ->
-                    val previousPromptFallback = tr("Previous prompt", "Lời nhắc trước đó")
-                    val jumpToPreviousPromptDesc = tr("Jump to previous prompt", "Nhảy tới lời nhắc trước đó")
-                    val previewText = when (target) {
-                        is PreviousPromptTarget.Local -> remember(target.entry.text) { markdownPlainPreview(target.entry.text) }
-                            .ifBlank { target.entry.attachments.firstOrNull()?.name ?: previousPromptFallback }
-                        is PreviousPromptTarget.Remote -> remember(target.anchor.preview) { markdownPlainPreview(target.anchor.preview) }
-                            .ifBlank { previousPromptFallback }
-                    }
-                    val remoteLoading = target is PreviousPromptTarget.Remote && promptJump.loading
-                    val canTap = when (target) {
-                        is PreviousPromptTarget.Local -> true
-                        is PreviousPromptTarget.Remote -> connected && !promptJump.loading
-                    }
-                    val prevInteraction = remember { MutableInteractionSource() }
-                    val prevPressed by prevInteraction.collectModexPressedAsState(canTap)
-                    val prevBaseBg = palette.surface
-                    val prevRestBg = modexFloatingGlassOverlayColor(prevBaseBg, palette)
-                    val prevContainerBg = if (prevPressed && canTap) pressedContainerColor(prevRestBg, palette) else prevRestBg
-                    val prevLensTint = if (liquidGlassActive) {
-                        modexLiquidGlassLensTintColor(palette, LiquidGlassRole.FLOATING_PILL, pressed = prevPressed && canTap)
-                    } else {
-                        Color.Transparent
-                    }
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .fillMaxWidth()
-                            .padding(start = 16.dp, end = 16.dp, top = topClearance + 2.dp)
-                            .heightIn(min = 48.dp)
-                            .clip(CircleShape)
-                            .semantics { contentDescription = jumpToPreviousPromptDesc }
-                            .clickable(
-                                interactionSource = prevInteraction,
-                                indication = null,
-                                enabled = canTap,
-                                role = Role.Button,
-                            ) {
-                                scrollState = scrollState.copy(showPreviousPrompt = false)
-                                when (target) {
-                                    is PreviousPromptTarget.Local -> scope.launch {
-                                        if (autoScrolling) return@launch
-                                        autoScrolling = true
-                                        try {
-                                            scroll.scrollToItem(resolveReversedDisplayIndex(displayItems.size, footerItemCount, target.index))
-                                        } finally {
-                                            autoScrolling = false
-                                        }
-                                    }
-                                    is PreviousPromptTarget.Remote -> promptJump.onJump(target.anchor)
-                                }
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Surface(
-                            color = if (liquidGlassActive) Color.Transparent else prevContainerBg,
-                            contentColor = palette.text,
-                            shape = CircleShape,
-                            shadowElevation = 0.dp,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 40.dp)
-                                .then(
-                                    if (liquidGlassActive) {
-                                        Modifier.modexLiquidGlassLens(
-                                            shape = CircleShape,
-                                            cornerRadius = 20.dp,
-                                            tintColor = prevLensTint,
-                                            fallbackBase = palette.base,
-                                            blurRadius = 16.dp,
-                                            refractStrength = 11.dp,
-                                            bevelWidth = 12.dp,
-                                            rimIntensity = 0.95f,
-                                        )
-                                    } else {
-                                        Modifier
-                                    },
-                                ),
+            } else if (selected.isBlank() && onSelectEmptyAgent != null && emptyChatAgents.count { it.ready } > 1) {
+                FlowRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 18.dp)
+                        .graphicsLayer { alpha = if (emptyAndActivity.emptyChatAgentsRefreshing) 0.55f else 1f }
+                        .selectableGroup(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    emptyChatAgents.filter { it.ready }.forEach { agent ->
+                        val isChosen = agent.id == emptyAndActivity.selectedEmptyAgent
+                        val agentInteraction = remember(agent.id) { MutableInteractionSource() }
+                        val agentPressed by agentInteraction.collectModexPressedAsState(canSwitch)
+                        val basePillBg = if (isChosen) {
+                            if (uiStyle == ModexUiStyle.GLASSY) {
+                                androidx.compose.ui.graphics.lerp(palette.mantle, palette.accent, if (palette.isDark) 0.18f else 0.12f)
+                            } else {
+                                palette.accent.copy(alpha = if (palette.isDark) 0.18f else 0.12f)
+                            }
+                        } else {
+                            palette.mantle
+                        }
+                        val pillBg = modexGlassSurfaceColor(basePillBg, palette, strong = false)
+                        Box(
+                            Modifier
+                                .heightIn(min = 48.dp)
+                                .clickable(
+                                    interactionSource = agentInteraction,
+                                    indication = null,
+                                    enabled = canSwitch,
+                                    role = Role.RadioButton,
+                                    onClick = { onSelectEmptyAgent(agent.id) },
+                                )
+                                .semantics { this.selected = isChosen },
+                            contentAlignment = Alignment.Center,
                         ) {
-                            Row(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .then(if (liquidGlassActive) Modifier else Modifier.modexGlassSheen(CircleShape, palette, strong = true))
-                                    .padding(horizontal = 14.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            Surface(
+                                shape = CircleShape,
+                                color = if (agentPressed && canSwitch) pressedContainerColor(pillBg, palette) else pillBg,
+                                modifier = Modifier.heightIn(min = 38.dp),
                             ) {
-                                if (remoteLoading) {
-                                    CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp, color = palette.accent)
-                                } else {
-                                    Box(Modifier.rotate(180f)) { ChatGlyph(ChatIcon.Down, color = palette.accent) }
+                                Row(
+                                    Modifier
+                                        .modexGlassSheen(CircleShape, palette, strong = false)
+                                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    AgentLogo(agent.id, size = 16.dp)
+                                    Text(
+                                        agent.label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (isChosen) FontWeight.SemiBold else FontWeight.Medium,
+                                        color = if (isChosen) palette.accent else palette.text,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
                                 }
-                                Text(previewText, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = palette.text)
                             }
                         }
                     }
                 }
             }
+            if (selected.isBlank()) Button(
+                onClick = onNewChat,
+                enabled = canSwitch,
+                colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent),
+                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp),
+                modifier = Modifier.padding(top = 16.dp).heightIn(min = 48.dp),
+            ) { Text(tr("New chat", "Cuộc trò chuyện mới"), maxLines = 1, softWrap = false) }
+        }
+    }
+}
+
+@Composable
+private fun ChatTranscriptFloatingOverlays(
+    modifier: Modifier = Modifier,
+    selected: String,
+    connected: Boolean,
+    historyLoading: Boolean,
+    hasOlderHistory: Boolean,
+    showScrollToLatest: Boolean,
+    openAtLatest: Boolean,
+    autoScrolling: Boolean,
+    showPreviousPrompt: Boolean,
+    followLatest: Boolean,
+    scroll: androidx.compose.foundation.lazy.LazyListState,
+    displayItems: List<TranscriptDisplayItem>,
+    displayIndexByKey: Map<String, Int>,
+    footerItemCount: Int,
+    promptJump: PromptJumpState,
+    topClearance: Dp,
+    overlayBottomClearance: Dp,
+    liquidGlassActive: Boolean,
+    onJumpToLatest: () -> Unit,
+    onJumpToPrevious: (PreviousPromptTarget) -> Unit,
+) {
+    val palette = LocalModexPalette.current
+    Box(modifier) {
+        ScrollToLatestButtonPill(
+            visible = showScrollToLatest,
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 12.dp, bottom = overlayBottomClearance + 8.dp),
+            onClick = onJumpToLatest,
+        )
+        if (selected.isNotBlank() && !historyLoading && !openAtLatest && !autoScrolling &&
+            showPreviousPrompt && ((!followLatest && scroll.canScrollBackward) || promptJump.active)
+        ) {
+            val previousPrompt by remember(displayItems, scroll, displayIndexByKey, promptJump.anchor, hasOlderHistory) {
+                derivedStateOf {
+                    val topDisplayIdx = resolveTopVisibleDisplayIndex(
+                        visibleKeys = scroll.layoutInfo.visibleItemsInfo.map { it.key },
+                        indexByKey = displayIndexByKey,
+                        displayItemsSize = displayItems.size,
+                    )
+                    resolvePreviousPromptTarget(
+                        displayItems = displayItems,
+                        firstVisibleItemIndex = topDisplayIdx,
+                        headerOffset = 0,
+                        remoteAnchor = promptJump.anchor,
+                        hasOlderHistory = hasOlderHistory,
+                    )
+                }
+            }
+            previousPrompt?.let { target ->
+                val previousPromptFallback = tr("Previous prompt", "Lời nhắc trước đó")
+                val jumpToPreviousPromptDesc = tr("Jump to previous prompt", "Nhảy tới lời nhắc trước đó")
+                val previewText = when (target) {
+                    is PreviousPromptTarget.Local -> remember(target.entry.text) { markdownPlainPreview(target.entry.text) }
+                        .ifBlank { target.entry.attachments.firstOrNull()?.name ?: previousPromptFallback }
+                    is PreviousPromptTarget.Remote -> remember(target.anchor.preview) { markdownPlainPreview(target.anchor.preview) }
+                        .ifBlank { previousPromptFallback }
+                }
+                val remoteLoading = target is PreviousPromptTarget.Remote && promptJump.loading
+                val canTap = when (target) {
+                    is PreviousPromptTarget.Local -> true
+                    is PreviousPromptTarget.Remote -> connected && !promptJump.loading
+                }
+                val prevInteraction = remember { MutableInteractionSource() }
+                val prevPressed by prevInteraction.collectModexPressedAsState(canTap)
+                val prevBaseBg = palette.surface
+                val prevRestBg = modexFloatingGlassOverlayColor(prevBaseBg, palette)
+                val prevContainerBg = if (prevPressed && canTap) pressedContainerColor(prevRestBg, palette) else prevRestBg
+                val prevLensTint = if (liquidGlassActive) {
+                    modexLiquidGlassLensTintColor(palette, LiquidGlassRole.FLOATING_PILL, pressed = prevPressed && canTap)
+                } else {
+                    Color.Transparent
+                }
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 16.dp, top = topClearance + 2.dp)
+                        .heightIn(min = 48.dp)
+                        .clip(CircleShape)
+                        .semantics { contentDescription = jumpToPreviousPromptDesc }
+                        .clickable(
+                            interactionSource = prevInteraction,
+                            indication = null,
+                            enabled = canTap,
+                            role = Role.Button,
+                        ) { onJumpToPrevious(target) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Surface(
+                        color = if (liquidGlassActive) Color.Transparent else prevContainerBg,
+                        contentColor = palette.text,
+                        shape = CircleShape,
+                        shadowElevation = 0.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 40.dp)
+                            .then(
+                                if (liquidGlassActive) {
+                                    Modifier.modexLiquidGlassLens(
+                                        shape = CircleShape,
+                                        cornerRadius = 20.dp,
+                                        tintColor = prevLensTint,
+                                        fallbackBase = palette.base,
+                                        blurRadius = 16.dp,
+                                        refractStrength = 11.dp,
+                                        bevelWidth = 12.dp,
+                                        rimIntensity = 0.95f,
+                                    )
+                                } else {
+                                    Modifier
+                                },
+                            ),
+                    ) {
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .then(if (liquidGlassActive) Modifier else Modifier.modexGlassSheen(CircleShape, palette, strong = true))
+                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (remoteLoading) {
+                                CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp, color = palette.accent)
+                            } else {
+                                Box(Modifier.rotate(180f)) { ChatGlyph(ChatIcon.Down, color = palette.accent) }
+                            }
+                            Text(previewText, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = palette.text)
+                        }
+                    }
+                }
             }
         }
     }

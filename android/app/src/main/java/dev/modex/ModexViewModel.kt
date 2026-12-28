@@ -158,8 +158,11 @@ class ModexViewModel(application: Application, internal val storageName: String 
     internal val messages: List<ChatEntry> get() = sessions.messages
     internal val displayedMessages: List<ChatEntry>
         get() = if (selected.isNotBlank() || messages.isNotEmpty()) messages
-        else (offlineViewingThread.takeIf { !connected && it.isNotBlank() } ?: reconnectThread.takeIf(String::isNotBlank))
-            ?.let { historyCache.get(it)?.entries }.orEmpty()
+        else (
+            pendingSelectedThread.takeIf { connected && it.isNotBlank() }
+                ?: offlineViewingThread.takeIf { !connected && it.isNotBlank() }
+                ?: reconnectThread.takeIf(String::isNotBlank)
+            )?.let { historyCache.get(it)?.entries }.orEmpty()
     val runningThreads: Set<String> get() = sessions.runningThreads
     var decisions by mutableStateOf(listOf<JSONObject>()); internal set
     var handledPlans by mutableStateOf(setOf<String>()); internal set
