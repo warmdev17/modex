@@ -1,5 +1,7 @@
 package dev.modex
 
+import androidx.core.content.edit
+
 import android.annotation.SuppressLint
 import android.content.Context
 import androidx.compose.runtime.Composable
@@ -249,7 +251,7 @@ internal class AppPreferences(app: Context) {
     init {
         ModexI18n.setPreference(language)
         if (shouldPersistInitialOnboardingPending(hasOnboardingKey, hasExistingAppPrefs, hasExistingHosts)) {
-            store.edit().putBoolean("onboarding_completed", false).apply()
+            store.edit { putBoolean("onboarding_completed", false) }
         }
     }
 
@@ -259,94 +261,96 @@ internal class AppPreferences(app: Context) {
     fun updateLanguage(next: AppLanguage) {
         ModexI18n.setPreference(next)
         language = next
-        store.edit().putString("language", next.code).apply()
+        store.edit { putString("language", next.code) }
         modexApp?.refreshConnectionNotification()
     }
 
     fun updateVoiceLanguage(next: VoiceLanguage) {
         voiceLanguage = next
-        store.edit().putString("voice_language", next.code).apply()
+        store.edit { putString("voice_language", next.code) }
     }
 
     fun updateAutoSuggestPreview(enabled: Boolean) {
         autoSuggestPreview = enabled
-        store.edit().putBoolean("auto_suggest_preview", enabled).apply()
+        store.edit { putBoolean("auto_suggest_preview", enabled) }
     }
 
     fun updateSendOriginalMedia(enabled: Boolean) {
         sendOriginalMedia = enabled
-        store.edit().putBoolean("send_original_media", enabled).apply()
+        store.edit { putBoolean("send_original_media", enabled) }
     }
 
     fun updateBackgroundIdleSleep(enabled: Boolean) {
         backgroundIdleSleep = enabled
-        store.edit().putBoolean("background_idle_sleep", enabled).apply()
+        store.edit { putBoolean("background_idle_sleep", enabled) }
     }
 
     fun updateShowHeaderUsage(enabled: Boolean) {
         showHeaderUsage = enabled
-        store.edit().putBoolean("show_header_usage", enabled).apply()
+        store.edit { putBoolean("show_header_usage", enabled) }
     }
 
     fun updateAutoExpandTurnActivity(enabled: Boolean) {
         autoExpandTurnActivity = enabled
-        store.edit().putBoolean("auto_expand_turn_activity", enabled).apply()
+        store.edit { putBoolean("auto_expand_turn_activity", enabled) }
     }
 
     fun updateUiStyle(next: String) {
         val resolved = normalizeUiStyle(next)
         uiStyle = resolved
-        store.edit().putString("ui_style", resolved).apply()
+        store.edit { putString("ui_style", resolved) }
     }
 
     fun updateEnhancedEffects(enabled: Boolean) {
         enhancedEffects = enabled
-        store.edit().putBoolean("enhanced_effects", enabled).apply()
+        store.edit { putBoolean("enhanced_effects", enabled) }
     }
 
     fun updateBackdropIntensity(next: String) {
         val resolved = normalizeBackdropIntensity(next)
         backdropIntensity = resolved
-        store.edit().putString("backdrop_intensity", resolved).apply()
+        store.edit { putString("backdrop_intensity", resolved) }
     }
 
     fun updateOnboardingCompleted(completed: Boolean) {
         onboardingCompleted = completed
-        store.edit().putBoolean("onboarding_completed", completed).apply()
+        store.edit { putBoolean("onboarding_completed", completed) }
     }
 
     fun updateUserGoals(next: List<String>) {
         val clean = sanitizeUserGoals(next)
         userGoals = clean
-        store.edit().putString("user_goals_json", encodeUserGoalsJson(clean)).apply()
+        store.edit { putString("user_goals_json", encodeUserGoalsJson(clean)) }
     }
 
     fun updateThemeMode(next: ThemeMode) {
         themeMode = next
-        store.edit()
-            .putString("theme_mode", next.code)
-            .putString("theme_id", when (next) {
+        store.edit {
+            putString("theme_mode", next.code)
+            putString("theme_id", when (next) {
                 ThemeMode.DARK -> darkThemeId
                 ThemeMode.LIGHT -> lightThemeId
                 ThemeMode.SYSTEM -> darkThemeId
             })
-            .apply()
+        }
     }
 
     fun updateDarkThemeId(next: String) {
         val resolved = darkThemeSpecById(next).id
         darkThemeId = resolved
-        val editor = store.edit().putString("dark_theme_id", resolved)
-        if (themeMode == ThemeMode.DARK) editor.putString("theme_id", resolved)
-        editor.apply()
+        store.edit {
+            putString("dark_theme_id", resolved)
+            if (themeMode == ThemeMode.DARK) putString("theme_id", resolved)
+        }
     }
 
     fun updateLightThemeId(next: String) {
         val resolved = lightThemeSpecById(next).id
         lightThemeId = resolved
-        val editor = store.edit().putString("light_theme_id", resolved)
-        if (themeMode == ThemeMode.LIGHT) editor.putString("theme_id", resolved)
-        editor.apply()
+        store.edit {
+            putString("light_theme_id", resolved)
+            if (themeMode == ThemeMode.LIGHT) putString("theme_id", resolved)
+        }
     }
 
     fun updateThemeId(next: String) {
@@ -363,7 +367,7 @@ internal class AppPreferences(app: Context) {
     fun updateAccentId(next: String) {
         val resolved = normalizeAccentId(next)
         accentId = resolved
-        store.edit().putString("accent_id", resolved).apply()
+        store.edit { putString("accent_id", resolved) }
         modexApp?.refreshConnectionNotification()
     }
 
@@ -373,7 +377,7 @@ internal class AppPreferences(app: Context) {
     fun updateDefaultAgent(agent: String) {
         val clean = agent.trim().lowercase().takeIf { it.isNotEmpty() && validRuntimeId(it) }.orEmpty()
         defaultAgent = clean
-        store.edit().putString("default_agent", clean).apply()
+        store.edit { putString("default_agent", clean) }
     }
 
     fun setDefaultModel(agent: String, choice: ModelChoice) {
@@ -383,7 +387,7 @@ internal class AppPreferences(app: Context) {
         if (!validRuntimeId(cleanAgent) || cleanModel.isBlank() || !validModelId(cleanModel) || !validEffort(cleanEffort)) return
         val next = defaultModels + (cleanAgent to ModelChoice(cleanModel, cleanEffort))
         defaultModels = next
-        store.edit().putString("default_models_json", modelChoicesJson(next).toString()).apply()
+        store.edit { putString("default_models_json", modelChoicesJson(next).toString()) }
     }
 
     fun clearDefaultModel(agent: String) {
@@ -391,7 +395,7 @@ internal class AppPreferences(app: Context) {
         if (cleanAgent !in defaultModels) return
         val next = defaultModels - cleanAgent
         defaultModels = next
-        store.edit().putString("default_models_json", modelChoicesJson(next).toString()).apply()
+        store.edit { putString("default_models_json", modelChoicesJson(next).toString()) }
     }
 
     @SuppressLint("ApplySharedPref") // Test-only helper: callers explicitly request synchronous flush before exit/relaunch.

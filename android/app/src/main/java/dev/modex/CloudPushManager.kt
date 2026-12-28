@@ -1,6 +1,7 @@
 package dev.modex
 
 import android.content.Context
+import androidx.core.content.edit
 import android.os.Build
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -227,7 +228,7 @@ internal class CloudPushManager(private val app: ModexApplication) {
         synchronized(knownBaseUrlsLock) {
             if (clean == knownBaseUrls && prefs.contains(KNOWN_PUSH_BASE_URLS_KEY)) return
             knownBaseUrls = clean
-            prefs.edit().putStringSet(KNOWN_PUSH_BASE_URLS_KEY, HashSet(clean)).apply()
+            prefs.edit { putStringSet(KNOWN_PUSH_BASE_URLS_KEY, HashSet(clean)) }
         }
     }
 
@@ -241,7 +242,7 @@ internal class CloudPushManager(private val app: ModexApplication) {
             }
             val updated = base + normUrl
             knownBaseUrls = updated
-            prefs.edit().putStringSet(KNOWN_PUSH_BASE_URLS_KEY, HashSet(updated)).apply()
+            prefs.edit { putStringSet(KNOWN_PUSH_BASE_URLS_KEY, HashSet(updated)) }
         }
     }
 
@@ -299,18 +300,18 @@ internal class CloudPushManager(private val app: ModexApplication) {
         val clean = eventId.trim()
         if (clean.isBlank()) return
         val norm = normalizePushEventBaseUrl(baseUrl)
-        val editor = prefs.edit()
         if (norm.isNotBlank()) {
             rememberKnownBaseUrl(norm)
-            editor.putString(lastEventIdKey(norm), clean)
-            editor.putLong(lastEventTsKey(norm), timestampMs)
+            prefs.edit {
+                putString(lastEventIdKey(norm), clean)
+                putLong(lastEventTsKey(norm), timestampMs)
+            }
         } else if (shouldWriteGlobalPushEventCursor(norm, currentKnownBaseUrls())) {
-            editor.putString("last_push_event_id", clean)
-            editor.putLong("last_push_event_ts", timestampMs)
-        } else {
-            return
+            prefs.edit {
+                putString("last_push_event_id", clean)
+                putLong("last_push_event_ts", timestampMs)
+            }
         }
-        editor.apply()
     }
 
     fun onFcmToken(token: String) {

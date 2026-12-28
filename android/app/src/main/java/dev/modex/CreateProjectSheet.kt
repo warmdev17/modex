@@ -146,7 +146,7 @@ internal fun CreateProjectSheet(
     var openNewChat by rememberSaveable { mutableStateOf(true) }
     var idempotencyKey by rememberSaveable { mutableStateOf(UUID.randomUUID().toString()) }
     var hasSubmitted by rememberSaveable { mutableStateOf(false) }
-    var lastConsumedPickToken by rememberSaveable { mutableStateOf(pickedFolderToken) }
+    var lastConsumedPickToken by rememberSaveable { mutableLongStateOf(pickedFolderToken) }
 
     fun rotateSubmissionKey() {
         idempotencyKey = UUID.randomUUID().toString()

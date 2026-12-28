@@ -1,6 +1,7 @@
 package dev.modex
 
 import java.io.BufferedInputStream
+import android.annotation.SuppressLint
 import java.io.ByteArrayOutputStream
 import java.io.EOFException
 import java.io.IOException
@@ -277,6 +278,9 @@ internal object RelayClient {
 
     internal fun clearCache() = popCache.clear()
 
+    // Intentional custom TrustManager for SHA-256 leaf-cert SPKI pinning when tlsPin is supplied;
+    // falls back to the platform default SSLSocketFactory when tlsPin is blank.
+    @SuppressLint("CustomX509TrustManager")
     private fun sslFactory(tlsPin: String): SSLSocketFactory {
         val cleanPin = tlsPin.trim()
         if (cleanPin.isEmpty()) return SSLSocketFactory.getDefault() as SSLSocketFactory

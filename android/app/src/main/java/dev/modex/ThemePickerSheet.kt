@@ -31,6 +31,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -69,8 +70,8 @@ import kotlin.math.roundToInt
 @Composable
 internal fun ThemeFourDotSwatch(
     spec: ModexThemeSpec,
-    accentId: String = "theme",
     modifier: Modifier = Modifier,
+    accentId: String = "theme",
 ) {
     val activePalette = LocalModexPalette.current
     val (resolvedPalette, _) = resolveThemeAndSyntax(spec.id, accentId)
@@ -230,7 +231,7 @@ private fun AccentHueSlider(
             hslToColor(stopHue, saturation.coerceAtLeast(0.55f), lightness.coerceIn(0.42f, 0.66f))
         }
     }
-    var trackWidthPx by remember { mutableStateOf(1f) }
+    var trackWidthPx by remember { mutableFloatStateOf(1f) }
     val currentOnHueChange by rememberUpdatedState(onHueChange)
     val fraction = clampedHue / 360f
 
@@ -339,7 +340,7 @@ internal fun ThemePickerSheet(
     }
     val initialHsl = remember(initialCustomColor) { colorToHsl(initialCustomColor) }
     var hexInput by rememberSaveable { mutableStateOf(customHex ?: colorToHex(previewPalette.accent)) }
-    var customHue by rememberSaveable { mutableStateOf(initialHsl.hue) }
+    var customHue by rememberSaveable { mutableFloatStateOf(initialHsl.hue) }
     var customTone by rememberSaveable { mutableStateOf(closestAccentTone(initialHsl.saturation)) }
     val activeCustomLightness = if (previewPalette.isDark) customTone.darkLightness else customTone.lightLightness
     val customDotColor = customHex?.let(::parseHexColor) ?: hslToColor(customHue, customTone.saturation, activeCustomLightness)

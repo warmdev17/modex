@@ -318,7 +318,7 @@ internal fun HostWorkspace(
         }
     }
     var phoneThread by rememberSaveable { mutableStateOf("") }
-    var phoneGeneration by rememberSaveable { mutableStateOf(0) }
+    var phoneGeneration by rememberSaveable { mutableIntStateOf(0) }
     var phoneTarget by rememberSaveable { mutableStateOf("") }
     var remoteThread by rememberSaveable { mutableStateOf("") }
     var remotePreview by rememberSaveable(remoteThread, saver = AttachmentPreviewStateSaver) {
@@ -351,7 +351,7 @@ internal fun HostWorkspace(
     var createProjectBrowseOpen by rememberSaveable { mutableStateOf(false) }
     var createProjectBrowseStart by rememberSaveable { mutableStateOf("~") }
     var createProjectPickedFolder by rememberSaveable { mutableStateOf("") }
-    var createProjectPickedToken by rememberSaveable { mutableStateOf(0L) }
+    var createProjectPickedToken by rememberSaveable { mutableLongStateOf(0L) }
     var pendingOpenNewChatProject by remember { mutableStateOf<Pair<Long, RemoteProject>?>(null) }
     LaunchedEffect(vm.connected) {
         if (!vm.connected) {

@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.BitmapFactory
 import android.net.Uri
+import androidx.core.net.toUri
 import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -346,7 +347,7 @@ internal fun AttachmentViewer(
                 pendingApkInstallAfterGrant = true
                 val permIntent = Intent(
                     Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                    Uri.parse("package:${context.packageName}"),
+                    "package:${context.packageName}".toUri(),
                 ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 try {
                     context.startActivity(permIntent)
@@ -1140,7 +1141,7 @@ internal fun AttachmentViewer(
                                                     return@TextButton
                                                 }
                                                 try {
-                                                    openUri(Uri.parse(activeToast.uriString), activeToast.mime)
+                                                    openUri(activeToast.uriString.toUri(), activeToast.mime)
                                                     toast = null
                                                 } catch (_: Exception) {
                                                     actionError = if (activeToast.inDownloads) {

@@ -11,6 +11,8 @@ import android.graphics.Matrix
 import android.media.ExifInterface
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import androidx.core.graphics.createBitmap
+import androidx.core.graphics.scale
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
@@ -236,7 +238,7 @@ private fun compressImageUriToJpeg(resolver: ContentResolver, uri: Uri, dest: Fi
         }
         if (dest.length() > IMAGE_MAX_TARGET_BYTES && max(working.width, working.height) > 1600) {
             val (w, h) = scaledImageDimensions(working.width, working.height, 1600)
-            val smaller = Bitmap.createScaledBitmap(working, w, h, true)
+            val smaller = working.scale(w, h)
             if (smaller !== working) {
                 working.recycle()
                 working = smaller
@@ -274,7 +276,7 @@ private fun decodeScaledBitmap(resolver: ContentResolver, uri: Uri, maxLongEdge:
     val oriented = applyExifOrientation(resolver, uri, sampled)
     val (targetW, targetH) = scaledImageDimensions(oriented.width, oriented.height, maxLongEdge)
     if (oriented.width == targetW && oriented.height == targetH) return oriented
-    val scaled = Bitmap.createScaledBitmap(oriented, targetW, targetH, true)
+    val scaled = oriented.scale(targetW, targetH)
     if (scaled !== oriented) oriented.recycle()
     return scaled
 }
@@ -301,7 +303,7 @@ private fun applyExifOrientation(resolver: ContentResolver, uri: Uri, bitmap: Bi
 
 private fun flattenAlphaForJpeg(bitmap: Bitmap): Bitmap {
     if (!bitmap.hasAlpha()) return bitmap
-    val out = Bitmap.createBitmap(bitmap.width, bitmap.height, Bitmap.Config.ARGB_8888)
+    val out = createBitmap(bitmap.width, bitmap.height)
     val canvas = Canvas(out)
     canvas.drawColor(Color.WHITE)
     canvas.drawBitmap(bitmap, 0f, 0f, null)

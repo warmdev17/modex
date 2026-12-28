@@ -1,5 +1,7 @@
 package dev.modex
 
+import androidx.core.content.edit
+
 import android.app.Application
 import android.content.Context
 import android.content.Intent
@@ -647,9 +649,7 @@ internal fun ModexViewModel.forgetImpl() {
     runCatching {
         getApplication<Application>()
             .getSharedPreferences(followUpQueuesPrefsName(storageName), Context.MODE_PRIVATE)
-            .edit()
-            .clear()
-            .apply()
+            .edit { clear() }
     }
     pendingAutoSend = null
     attachments.clear(); sentAttachmentPaths.clear(); steeringDrafts.clear(); modelChoices = emptyMap(); hostChoice = ModelChoice()

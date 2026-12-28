@@ -1,7 +1,7 @@
 package dev.modex
 
 import android.content.Intent
-import android.net.Uri
+import androidx.core.net.toUri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -186,7 +186,7 @@ internal fun AccountScreen(
                                 OutlinedButton(
                                     onClick = {
                                         onPrepareOAuth(serverUrl)?.let { base ->
-                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("$base/v1/auth/oauth/github/start?mobile=1")))
+                                            context.startActivity(Intent(Intent.ACTION_VIEW, "$base/v1/auth/oauth/github/start?mobile=1".toUri()))
                                         }
                                     },
                                     enabled = oauthEnabled,
@@ -197,7 +197,7 @@ internal fun AccountScreen(
                                 OutlinedButton(
                                     onClick = {
                                         onPrepareOAuth(serverUrl)?.let { base ->
-                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("$base/v1/auth/oauth/google/start?mobile=1")))
+                                            context.startActivity(Intent(Intent.ACTION_VIEW, "$base/v1/auth/oauth/google/start?mobile=1".toUri()))
                                         }
                                     },
                                     enabled = oauthEnabled,
@@ -222,7 +222,7 @@ internal fun AccountScreen(
                             Button(
                                 onClick = {
                                     onPrepareOAuth(serverUrl)?.let { base ->
-                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("$base/v1/auth/oauth/github/start?mobile=1")))
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, "$base/v1/auth/oauth/github/start?mobile=1".toUri()))
                                     }
                                 },
                                 enabled = oauthEnabled,
@@ -238,7 +238,7 @@ internal fun AccountScreen(
                         if (providers.google) {
                             val onGoogle = {
                                 onPrepareOAuth(serverUrl)?.let { base ->
-                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("$base/v1/auth/oauth/google/start?mobile=1")))
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, "$base/v1/auth/oauth/google/start?mobile=1".toUri()))
                                 }
                                 Unit
                             }

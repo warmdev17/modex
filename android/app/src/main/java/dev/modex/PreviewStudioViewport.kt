@@ -1,5 +1,7 @@
 package dev.modex
 
+import androidx.core.graphics.createBitmap
+
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
@@ -96,7 +98,7 @@ internal fun captureWebViewBitmap(webView: WebView, onCaptured: (Bitmap?) -> Uni
         return
     }
     fun fallbackDraw(): Bitmap? = runCatching {
-        Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also { bmp ->
+        createBitmap(width, height).also { bmp ->
             val canvas = AndroidCanvas(bmp)
             webView.draw(canvas)
         }
@@ -110,7 +112,7 @@ internal fun captureWebViewBitmap(webView: WebView, onCaptured: (Bitmap?) -> Uni
     val location = IntArray(2)
     webView.getLocationInWindow(location)
     val rect = AndroidRect(location[0], location[1], location[0] + width, location[1] + height)
-    val bitmap = runCatching { Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888) }.getOrNull()
+    val bitmap = runCatching { createBitmap(width, height) }.getOrNull()
     if (bitmap == null) {
         onCaptured(null)
         return

@@ -1,5 +1,7 @@
 package dev.modex
 
+import androidx.core.content.edit
+
 import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -285,7 +287,7 @@ internal class PromptSnippetStore(context: Context) {
 
     private fun persist(next: List<PromptSnippet>) {
         snippets = next
-        prefs.edit().putString("items", serializePromptSnippets(next)).apply()
+        prefs.edit { putString("items", serializePromptSnippets(next)) }
     }
 
     fun replaceAll(next: List<PromptSnippet>) {

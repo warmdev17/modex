@@ -1,5 +1,7 @@
 package dev.modex
 
+import androidx.core.content.edit
+
 import android.Manifest
 import android.app.Activity
 import android.content.Context
@@ -151,7 +153,7 @@ internal fun ConnectionHome(
         app.pushManager.sync()
     }
     fun requestNotificationPermission() {
-        notificationPreferences.edit().putBoolean("requested", true).apply()
+        notificationPreferences.edit { putBoolean("requested", true) }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
@@ -190,7 +192,7 @@ internal fun ConnectionHome(
             onOpenAgentsOrchestrator = { openHostAgentsOrchestrator(host.id, 0) },
         )
     }
-    var notificationJumpNonce by rememberSaveable { mutableStateOf(0) }
+    var notificationJumpNonce by rememberSaveable { mutableIntStateOf(0) }
     var create by rememberSaveable { mutableStateOf(false) }
     var delete by rememberSaveable { mutableStateOf("") }
     var issue by remember { mutableStateOf<Pair<HostProfile, String>?>(null) }
@@ -248,7 +250,7 @@ internal fun ConnectionHome(
                 if (shouldOfferNotificationPermission(Build.VERSION.SDK_INT,
                         notificationPreferences.getBoolean("seen", false), manual = true,
                         connected = vm.connected, granted = notificationAllowed)) {
-                    notificationPreferences.edit().putBoolean("seen", true).apply()
+                    notificationPreferences.edit { putBoolean("seen", true) }
                     showNotificationPrompt = true
                 }
                 manualConnectHost = ""

@@ -1,5 +1,7 @@
 package dev.modex
 
+import androidx.core.content.edit
+
 import android.app.Application
 import android.content.Context
 import androidx.compose.runtime.getValue
@@ -521,7 +523,7 @@ class ModexViewModel(application: Application, internal val storageName: String 
     private fun persistFollowUpQueues(next: Map<String, ThreadFollowUpQueue>) {
         followUpQueues = next
         runCatching {
-            followUpPrefs.edit().putString(FOLLOW_UP_QUEUES_KEY, encodeFollowUpQueuesJson(next)).apply()
+            followUpPrefs.edit { putString(FOLLOW_UP_QUEUES_KEY, encodeFollowUpQueuesJson(next)) }
         }
     }
 

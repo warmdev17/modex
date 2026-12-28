@@ -33,7 +33,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -149,7 +148,7 @@ internal fun TurnActivitySheet(
             }
         }
 
-        val screenHeightDp = LocalConfiguration.current.screenHeightDp.dp
+        val screenHeightDp = rememberContainerDpSize().height
         val maxListHeight = (screenHeightDp - 148.dp).coerceAtLeast(220.dp)
         Box(
             Modifier
@@ -560,9 +559,9 @@ private fun StepTrailingMeta(step: TurnActivityStep) {
 internal fun TurnCodeBox(
     langLabel: String,
     copyText: String,
+    modifier: Modifier = Modifier,
     exitCode: Int? = null,
     onExpand: (() -> Unit)? = null,
-    modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val palette = LocalModexPalette.current

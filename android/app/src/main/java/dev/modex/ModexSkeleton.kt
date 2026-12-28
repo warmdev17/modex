@@ -124,9 +124,9 @@ internal fun SkeletonBox(
 
 @Composable
 internal fun SkeletonLine(
-    fraction: Float = 1f,
-    height: Dp = 12.dp,
+    fraction: Float,
     modifier: Modifier = Modifier,
+    height: Dp = 12.dp,
 ) {
     SkeletonBox(
         modifier = modifier.fillMaxWidth(fraction.coerceIn(0.1f, 1f)),
@@ -137,10 +137,10 @@ internal fun SkeletonLine(
 
 @Composable
 internal fun SkeletonListRow(
+    modifier: Modifier = Modifier,
     leadingSize: Dp = 0.dp,
     showTrailing: Boolean = false,
     pulseAlpha: Float? = null,
-    modifier: Modifier = Modifier,
 ) {
     val ownedPulse = if (pulseAlpha == null) rememberSkeletonPulse("skeletonRow") else null
     val alpha = pulseAlpha ?: ownedPulse!!.value
@@ -168,10 +168,10 @@ internal fun SkeletonListRow(
 
 @Composable
 internal fun SkeletonCard(
+    modifier: Modifier = Modifier,
     lines: List<Float> = listOf(0.45f, 0.85f, 0.62f),
     showButton: Boolean = false,
     contentDesc: String = "",
-    modifier: Modifier = Modifier,
 ) {
     val palette = LocalModexPalette.current
     val glassy = LocalModexUiStyle.current == ModexUiStyle.GLASSY

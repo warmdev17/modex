@@ -27,7 +27,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -1925,8 +1924,8 @@ private fun WorkspaceChatHeaderAndBanners(
     onToggleSearch: () -> Unit = {},
 ) {
     val palette = LocalModexPalette.current
-    val config = LocalConfiguration.current
-    val compactLandscape = isCompactLandscapeHeight(config.screenHeightDp, config.screenWidthDp)
+    val containerSize = rememberContainerDpSize()
+    val compactLandscape = isCompactLandscapeHeight(containerSize.height.value.toInt(), containerSize.width.value.toInt())
     val selected = sessions.selected
     val connected = connection.connected
     val sessionCapabilities = runtime.sessionCapabilities

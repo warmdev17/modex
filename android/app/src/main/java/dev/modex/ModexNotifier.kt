@@ -11,6 +11,8 @@ import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.net.Uri
+import androidx.core.content.edit
+import androidx.core.net.toUri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -739,7 +741,7 @@ internal class ModexNotifier(private val app: ModexApplication) {
     private val manager by lazy { NotificationManagerCompat.from(app) }
     private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
     private val dedup = NotificationDeduplicator(
-        onPersist = { snapshot -> store.edit().putString(PREF_DEDUP_CACHE, snapshot).apply() },
+        onPersist = { snapshot -> store.edit { putString(PREF_DEDUP_CACHE, snapshot) } },
     )
 
     init {
@@ -826,16 +828,16 @@ internal class ModexNotifier(private val app: ModexApplication) {
 
     fun updatePrefs(next: NotificationPrefs) {
         prefs = next
-        store.edit()
-            .putBoolean("action_required", next.actionRequired)
-            .putBoolean("turn_updates", next.turnUpdates)
-            .putBoolean("hide_titles_lock", next.hideTitlesOnLockScreen)
-            .putBoolean("in_app_banners", next.inAppBanners)
-            .putBoolean("sound", next.sound)
-            .putString("custom_sound_path", next.customSoundPath)
-            .putString("custom_sound_name", next.customSoundName)
-            .putInt("sound_channel_version", next.soundChannelVersion.coerceAtLeast(0))
-            .apply()
+        store.edit {
+            putBoolean("action_required", next.actionRequired)
+            putBoolean("turn_updates", next.turnUpdates)
+            putBoolean("hide_titles_lock", next.hideTitlesOnLockScreen)
+            putBoolean("in_app_banners", next.inAppBanners)
+            putBoolean("sound", next.sound)
+            putString("custom_sound_path", next.customSoundPath)
+            putString("custom_sound_name", next.customSoundName)
+            putInt("sound_channel_version", next.soundChannelVersion.coerceAtLeast(0))
+        }
     }
 
     private fun notificationSoundsDir(): File = File(app.filesDir, "notification-sounds")
@@ -1243,10 +1245,10 @@ internal class ModexNotifier(private val app: ModexApplication) {
                 }
                 uri
             }.getOrElse {
-                Uri.parse("android.resource://${app.packageName}/${R.raw.modex_notify}")
+                "android.resource://${app.packageName}/${R.raw.modex_notify}".toUri()
             }
         } else {
-            Uri.parse("android.resource://${app.packageName}/${R.raw.modex_notify}")
+            "android.resource://${app.packageName}/${R.raw.modex_notify}".toUri()
         }
         val soundAttrs = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_NOTIFICATION)

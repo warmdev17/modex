@@ -2,6 +2,7 @@ package dev.modex
 
 import android.annotation.SuppressLint
 import android.app.*
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
@@ -302,6 +303,22 @@ class ModexApplication : Application(), ViewModelStoreOwner {
             priority = Thread.MIN_PRIORITY
             isDaemon = true
             start()
+        }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
+            RelayClient.clearCache()
+            Thread({
+                runCatching {
+                    pruneAttachmentPreviewCache(File(cacheDir, "attachment-preview"))
+                }
+            }, "modex-memory-trim").apply {
+                priority = Thread.MIN_PRIORITY
+                isDaemon = true
+                start()
+            }
         }
     }
     override val viewModelStore = ViewModelStore()

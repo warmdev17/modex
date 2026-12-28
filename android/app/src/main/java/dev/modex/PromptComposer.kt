@@ -64,7 +64,6 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -226,6 +225,7 @@ private fun ComposerModePill(
 @Composable
 internal fun PromptComposer(
     prompt: String, onChange: (String, PromptReference?) -> Unit, busy: Boolean, model: String, modelEnabled: Boolean, onModel: () -> Unit, enabled: Boolean,
+    modifier: Modifier = Modifier,
     modelLoading: Boolean = false,
     attachments: List<Attachment>, attachmentWorking: Boolean, attachmentProgress: String, attachmentError: String,
     attachmentProgressFraction: Float? = null,
@@ -272,7 +272,6 @@ internal fun PromptComposer(
     onEditQueuedFollowUp: ((String) -> Unit)? = null,
     onClearQueuedFollowUps: (() -> Unit)? = null,
     onDispatchNextFollowUp: (() -> Unit)? = null,
-    modifier: Modifier = Modifier,
     onDockedHeightChanged: ((Int) -> Unit)? = null,
     dockedBannerSlot: (@Composable () -> Unit)? = null,
     onSend: (String) -> Boolean,
@@ -670,8 +669,8 @@ internal fun PromptComposer(
         )
     }
 
-    val config = LocalConfiguration.current
-    val compactLandscape = isCompactLandscapeHeight(config.screenHeightDp, config.screenWidthDp)
+    val containerSize = rememberContainerDpSize()
+    val compactLandscape = isCompactLandscapeHeight(containerSize.height.value.toInt(), containerSize.width.value.toInt())
     val modeAvailable = modeEnabled && control.enabled
     val modeStateDesc = if (mode == "plan") {
         tr("Plan mode enabled", "Đã bật chế độ Plan")
@@ -1286,7 +1285,7 @@ internal fun PromptComposer(
                                     onClick = { if (control.refresh) onModeRefresh() else onMode(control.target) },
                                 )
                             }
-                            val showMicHere = (hasContent || busy) && (!showInlineQueueButton || config.screenWidthDp >= 420)
+                            val showMicHere = (hasContent || busy) && (!showInlineQueueButton || containerSize.width >= 420.dp)
                             if (showMicHere) {
                                 val micInteraction = remember { MutableInteractionSource() }
                                 val micPressed by micInteraction.collectModexPressedAsState(expanded)
