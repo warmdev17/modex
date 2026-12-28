@@ -209,7 +209,8 @@ export function TurnActivityTimeline({
 
   return (
     <div className="mx-steps-list">
-      {visibleRows.map((row, rowIdx) => {
+      <div className="mx-steps-list-scroll">
+        {visibleRows.map((row, rowIdx) => {
         if (row.kind === 'fold') {
           return (
             <div key="__folded_completed_agents__" className="mx-step-fold-row">
@@ -365,6 +366,7 @@ export function TurnActivityTimeline({
           </button>
         </div>
       )}
+      </div>
     </div>
   );
 }

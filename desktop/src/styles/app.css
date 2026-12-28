@@ -65,18 +65,40 @@ textarea:focus-visible,
 }
 
 ::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 10px;
+  height: 10px;
 }
 ::-webkit-scrollbar-track {
   background: transparent;
+  margin: 4px 0;
+}
+::-webkit-scrollbar-track:horizontal {
+  margin: 0 4px;
 }
 ::-webkit-scrollbar-thumb {
   background: var(--mx-hairline);
   border-radius: 99px;
+  border: 2px solid transparent;
+  background-clip: content-box;
 }
 ::-webkit-scrollbar-thumb:hover {
   background: var(--mx-overlay);
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+.mx-popover::-webkit-scrollbar-track,
+.mx-popup-menu::-webkit-scrollbar-track,
+.mx-cascade-anchor.inline > .mx-cascade-col::-webkit-scrollbar-track,
+.mx-diff-box::-webkit-scrollbar-track:vertical,
+.mx-step-detail-content::-webkit-scrollbar-track {
+  margin: 10px 0;
+}
+.mx-diff-box::-webkit-scrollbar-track:horizontal,
+.mx-codeblock pre::-webkit-scrollbar-track:horizontal {
+  margin: 0 10px;
 }
 
 .mono {
@@ -1007,13 +1029,20 @@ textarea:focus-visible,
 
 .mx-steps-list {
   margin-top: 4px;
-  padding: 6px 8px 6px 10px;
-  max-height: min(42vh, 340px);
-  overflow-y: auto;
-  overscroll-behavior: contain;
+  padding: 6px 2px 6px 0;
   background: var(--mx-mantle);
   border: 1px solid var(--mx-hairline);
   border-radius: var(--mx-r-card);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.mx-steps-list-scroll {
+  padding: 0 6px 0 10px;
+  max-height: min(42vh, 328px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
   gap: 0;
