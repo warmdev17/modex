@@ -9,9 +9,11 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/warmdev/modex/internal/diagnostic"
+	"github.com/warmdev/modex/internal/procgroup"
 )
 
 const (
@@ -259,6 +261,7 @@ func startProcess(ctx context.Context, binary string, args []string, cwd string,
 	cmd.Dir = cwd
 	cmd.Env = env
 	cmd.Stderr = io.Discard
+	procgroup.Configure(cmd)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, errors.New("cannot create Codex input pipe")
@@ -298,9 +301,26 @@ func (p *Process) close(idle bool) {
 		}
 		p.mu.Unlock()
 		_ = p.stdin.Close()
+		pgid := procgroup.PGID(p.cmd)
 		if !idle {
-			_ = p.cmd.Process.Kill()
-			_ = p.cmd.Wait()
+			if pgid > 0 {
+				_ = procgroup.Signal(pgid, syscall.SIGTERM)
+			} else {
+				_ = p.cmd.Process.Kill()
+			}
+			done := make(chan struct{})
+			go func() { _ = p.cmd.Wait(); close(done) }()
+			select {
+			case <-done:
+			case <-time.After(250 * time.Millisecond):
+				if pgid > 0 {
+					_ = procgroup.Kill(pgid)
+				} else {
+					_ = p.cmd.Process.Kill()
+				}
+				<-done
+			}
+			procgroup.TerminateRemaining(pgid, 150*time.Millisecond)
 			return
 		}
 		done := make(chan struct{})
@@ -308,9 +328,20 @@ func (p *Process) close(idle bool) {
 		select {
 		case <-done:
 		case <-time.After(2 * time.Second):
-			_ = p.cmd.Process.Kill()
-			<-done
+			if pgid > 0 {
+				_ = procgroup.Signal(pgid, syscall.SIGTERM)
+				select {
+				case <-done:
+				case <-time.After(500 * time.Millisecond):
+					_ = procgroup.Kill(pgid)
+					<-done
+				}
+			} else {
+				_ = p.cmd.Process.Kill()
+				<-done
+			}
 		}
+		procgroup.TerminateRemaining(pgid, 150*time.Millisecond)
 	})
 }
 

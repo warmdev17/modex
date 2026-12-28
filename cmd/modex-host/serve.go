@@ -95,6 +95,7 @@ func serveHostWithIO(
 		backend.codexIdentity = initialIdentity
 		backend.cwd = cwd
 		backend.home = absHome
+		backend.SetIdleTTL(15 * time.Minute)
 		defer backend.Close()
 		closeGateway, err := backend.listen(socket)
 		if err != nil {

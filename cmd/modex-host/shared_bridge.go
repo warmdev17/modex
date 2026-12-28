@@ -97,6 +97,12 @@ type sharedBackend struct {
 	emit                func(string, json.RawMessage)
 	coordinator         *execution.Coordinator
 	drainGate           *drainController
+	lastActivity        time.Time
+	idleTTL             time.Duration
+	idleReaperStarted   bool
+	stopReap            chan struct{}
+	stopReapOnce        sync.Once
+	reapWG              sync.WaitGroup
 }
 
 type nativeClient struct {
@@ -112,7 +118,7 @@ type nativeClient struct {
 var errCodexUnavailable = errors.New("Codex CLI is not installed or ready on this host")
 
 func newSharedBackendWithCoordinator(ctx context.Context, p *bridge.Process, emit func(string, json.RawMessage), coord *execution.Coordinator) (*sharedBackend, error) {
-	s := &sharedBackend{ctx: ctx, p: p, clients: map[*nativeClient]bool{}, pending: map[string]bridge.Decision{}, sessions: map[string]*sharedSession{}, threadCwd: map[string]string{}, nativeParams: map[string]json.RawMessage{}, emit: emit, coordinator: coord}
+	s := &sharedBackend{ctx: ctx, p: p, clients: map[*nativeClient]bool{}, pending: map[string]bridge.Decision{}, sessions: map[string]*sharedSession{}, threadCwd: map[string]string{}, nativeParams: map[string]json.RawMessage{}, emit: emit, coordinator: coord, lastActivity: time.Now(), stopReap: make(chan struct{})}
 	s.plans = bridge.NewPlanActions(os.Getenv("MODEX_PLAN_STATE_DIR"), func(ctx context.Context, method string, params any) (json.RawMessage, error) {
 		return s.call(ctx, method, params, nil)
 	})
@@ -150,9 +156,128 @@ func (s *sharedBackend) Close() {
 	p := s.p
 	s.p = nil
 	s.mu.Unlock()
+	if s.stopReap != nil {
+		s.stopReapOnce.Do(func() { close(s.stopReap) })
+	}
 	if p != nil {
 		p.Close()
 	}
+	s.reapWG.Wait()
+}
+
+// SetIdleTTL configures automatic shutdown of the shared Codex app-server when idle
+// (zero active turns, pending decisions, attached native TUI clients, or in-flight calls).
+func (s *sharedBackend) SetIdleTTL(ttl time.Duration) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	if ttl < 0 {
+		ttl = 0
+	}
+	s.idleTTL = ttl
+	if s.lastActivity.IsZero() {
+		s.lastActivity = time.Now()
+	}
+	if s.stopReap == nil {
+		s.stopReap = make(chan struct{})
+	}
+	if ttl > 0 && !s.idleReaperStarted && !s.closed && s.ctx != nil && s.ctx.Err() == nil {
+		s.idleReaperStarted = true
+		s.reapWG.Add(1)
+		go s.runIdleReaper(ttl)
+	}
+	s.mu.Unlock()
+}
+
+func (s *sharedBackend) runIdleReaper(initialTTL time.Duration) {
+	defer s.reapWG.Done()
+	interval := initialTTL / 4
+	if interval < 25*time.Millisecond {
+		interval = 25 * time.Millisecond
+	}
+	if interval > 30*time.Second {
+		interval = 30 * time.Second
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-s.stopReap:
+			return
+		case <-ticker.C:
+			s.reapIdleNow()
+		}
+	}
+}
+
+func (s *sharedBackend) touchActivity() {
+	s.mu.Lock()
+	s.lastActivity = time.Now()
+	s.mu.Unlock()
+}
+
+func (s *sharedBackend) reapIdleNow() bool {
+	if s == nil {
+		return false
+	}
+	s.dispatchMu.Lock()
+	defer s.dispatchMu.Unlock()
+	s.mu.Lock()
+	if s.closed || s.p == nil || s.idleTTL <= 0 || s.lastActivity.IsZero() || time.Since(s.lastActivity) < s.idleTTL {
+		s.mu.Unlock()
+		return false
+	}
+	if s.idleSwapErrLocked() != nil {
+		s.mu.Unlock()
+		return false
+	}
+	oldP := s.p
+	s.p = nil
+	s.decisions = nil
+	s.sessions = map[string]*sharedSession{}
+	s.threadCwd = map[string]string{}
+	s.mu.Unlock()
+	oldP.CloseIdle()
+	return true
+}
+
+func (s *sharedBackend) ensureRunningUnderDispatch(ctx context.Context) error {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return errors.New("Codex backend is closed")
+	}
+	if s.p != nil {
+		s.mu.Unlock()
+		return nil
+	}
+	bin := s.codexBin
+	home := s.home
+	s.mu.Unlock()
+	if bin == "" {
+		return errCodexUnavailable
+	}
+	nextID, hasID := resolveBinaryIdentity(bin)
+	swapCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	return s.swapBackendUnderDispatch(swapCtx, home, nextID, hasID)
+}
+
+func (s *sharedBackend) ensureRunning(ctx context.Context) error {
+	s.mu.Lock()
+	ready := s.p != nil
+	closed := s.closed
+	bin := s.codexBin
+	s.mu.Unlock()
+	if ready || closed || bin == "" {
+		return nil
+	}
+	s.dispatchMu.Lock()
+	defer s.dispatchMu.Unlock()
+	return s.ensureRunningUnderDispatch(ctx)
 }
 
 func (s *sharedBackend) callPersistent(ctx context.Context, method string, params any) (*bridge.Process, json.RawMessage, error) {
@@ -167,6 +292,7 @@ func (s *sharedBackend) callPersistent(ctx context.Context, method string, param
 	}
 	p := s.p
 	s.inFlightCalls++
+	s.lastActivity = time.Now()
 	s.mu.Unlock()
 
 	defer func() {
@@ -174,6 +300,7 @@ func (s *sharedBackend) callPersistent(ctx context.Context, method string, param
 		if s.inFlightCalls > 0 {
 			s.inFlightCalls--
 		}
+		s.lastActivity = time.Now()
 		s.mu.Unlock()
 	}()
 
@@ -302,6 +429,7 @@ func (s *sharedBackend) swapBackendUnderDispatch(ctx context.Context, absHome st
 	s.home = absHome
 	s.sessions = map[string]*sharedSession{}
 	s.threadCwd = map[string]string{}
+	s.lastActivity = time.Now()
 	if updateIdentity {
 		s.codexIdentity = targetIdentity
 	}
@@ -503,6 +631,7 @@ func (s *sharedBackend) event(method string, params json.RawMessage) {
 }
 
 func (s *sharedBackend) call(ctx context.Context, method string, params any, emit func(string, json.RawMessage)) (json.RawMessage, error) {
+	s.touchActivity()
 	if emit != nil {
 		s.mu.Lock()
 		s.emit = emit
@@ -538,8 +667,14 @@ func (s *sharedBackend) call(ctx context.Context, method string, params any, emi
 		if method == "thread/start" || method == "thread/resume" || method == "thread/fork" {
 			s.maybeReloadUpgradedBinary(ctx, true, id, method != "thread/start")
 		}
+		if method != "modex/thread/mode" {
+			_ = s.ensureRunningUnderDispatch(ctx)
+		}
 	} else if method == "thread/list" || (method == "client/attached" && values["attached"] == true) {
 		s.maybeReloadUpgradedBinary(ctx, false, "", false)
+		_ = s.ensureRunning(ctx)
+	} else if method != "modex/thread/status" && method != "decision/respond" && method != "client/attached" {
+		_ = s.ensureRunning(ctx)
 	}
 	var turnStartCoord *execution.Coordinator
 	var turnStartCwd string
@@ -1038,6 +1173,11 @@ func (s *sharedBackend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			s.mu.Lock()
+			if s.p == nil && s.codexBin != "" {
+				s.mu.Unlock()
+				_ = s.ensureRunning(ctx)
+				s.mu.Lock()
+			}
 			initRaw := s.initialization
 			if len(initRaw) == 0 {
 				s.mu.Unlock()
@@ -1046,6 +1186,7 @@ func (s *sharedBackend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			initialized = true
 			s.clients[c] = true
+			s.lastActivity = time.Now()
 			s.mu.Unlock()
 			c.reply(m.ID, initRaw, nil)
 			continue

@@ -29,6 +29,7 @@ func (r *Router) updateResolved(workspace string, client *acp.Client, u acp.Upda
 	if r.clients[workspace] != client {
 		return
 	}
+	r.touchClientLocked(workspace)
 	var c *chat
 	for _, candidate := range r.chats {
 		if candidate.Workspace == workspace && candidate.Native == u.SessionID {

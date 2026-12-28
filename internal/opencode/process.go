@@ -23,6 +23,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/warmdev/modex/internal/procgroup"
 )
 
 const (
@@ -119,6 +121,7 @@ func startProcess(ctx context.Context, binary, cwd string, env []string, isolate
 	cmd := exec.CommandContext(ctx, binary, "serve", "--port", "0")
 	cmd.Dir = cwd
 	cmd.Env = childEnvironment(env, password, dataDir, stateDir)
+	procgroup.Configure(cmd)
 	if !removeDir {
 		filtered := cmd.Env[:0]
 		for _, kv := range cmd.Env {
@@ -224,10 +227,14 @@ func (p *Process) wait() {
 // never called twice for one directory.
 func (p *Process) kill() {
 	_ = p.stdout.Close()
-	if p.cmd.Process != nil {
+	pgid := procgroup.PGID(p.cmd)
+	if pgid > 0 {
+		_ = procgroup.Kill(pgid)
+	} else if p.cmd.Process != nil {
 		_ = p.cmd.Process.Kill()
 	}
 	<-p.waitDone
+	procgroup.TerminateRemaining(pgid, 150*time.Millisecond)
 	if p.removeDir {
 		_ = os.RemoveAll(p.isolatedDir)
 	}
@@ -242,19 +249,27 @@ func (p *Process) CloseIdle() { p.close() }
 
 func (p *Process) close() {
 	p.once.Do(func() {
-		if p.cmd.Process != nil {
+		pgid := procgroup.PGID(p.cmd)
+		if pgid > 0 {
+			_ = procgroup.Signal(pgid, syscall.SIGTERM)
+		} else if p.cmd != nil && p.cmd.Process != nil {
 			_ = p.cmd.Process.Signal(syscall.SIGTERM)
 		}
 		select {
 		case <-p.waitDone:
 		case <-time.After(shutdownGrace):
-			if p.cmd.Process != nil {
+			if pgid > 0 {
+				_ = procgroup.Kill(pgid)
+			} else if p.cmd != nil && p.cmd.Process != nil {
 				_ = p.cmd.Process.Kill()
 			}
 			<-p.waitDone
 		}
+		procgroup.TerminateRemaining(pgid, 150*time.Millisecond)
 		// Unblock the scanner even if a grandchild still holds the write end.
-		_ = p.stdout.Close()
+		if p.stdout != nil {
+			_ = p.stdout.Close()
+		}
 		if p.removeDir {
 			_ = os.RemoveAll(p.isolatedDir)
 		}

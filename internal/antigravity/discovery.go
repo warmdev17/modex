@@ -103,7 +103,53 @@ func (r *Router) lockDiscovery(ctx context.Context) error {
 	}
 }
 
+func (r *Router) stopDiscoveryIdleTimerLocked() {
+	r.discoveryIdleGen++
+	if r.discoveryIdleTimer != nil {
+		r.discoveryIdleTimer.Stop()
+		r.discoveryIdleTimer = nil
+	}
+}
+
+func (r *Router) armDiscoveryIdleTimer(client *acp.Client) {
+	r.mu.Lock()
+	ttl := r.discoveryIdleTTL
+	if ttl <= 0 || r.closing || r.ctx == nil || r.ctx.Err() != nil {
+		r.mu.Unlock()
+		return
+	}
+	r.stopDiscoveryIdleTimerLocked()
+	gen := r.discoveryIdleGen
+	var timer *time.Timer
+	timer = time.AfterFunc(ttl, func() {
+		r.mu.Lock()
+		if r.discoveryIdleGen != gen || r.discoveryIdleTimer != timer || r.closing {
+			r.mu.Unlock()
+			return
+		}
+		r.discoveryIdleTimer = nil
+		r.mu.Unlock()
+		select {
+		case r.discoveryLock <- struct{}{}:
+			defer func() { <-r.discoveryLock }()
+			r.mu.Lock()
+			ok := r.discoveryIdleGen == gen && !r.closing
+			r.mu.Unlock()
+			if ok && r.discoveryClient == client {
+				r.retireDiscoveryClientLocked(client, false)
+			}
+		default:
+			// Discovery currently active; leave timer cleared until it finishes.
+		}
+	})
+	r.discoveryIdleTimer = timer
+	r.mu.Unlock()
+}
+
 func (r *Router) closeDiscoveryClient() {
+	r.mu.Lock()
+	r.stopDiscoveryIdleTimerLocked()
+	r.mu.Unlock()
 	r.discoveryLock <- struct{}{}
 	client := r.discoveryClient
 	r.discoveryClient = nil
@@ -117,6 +163,7 @@ func (r *Router) closeDiscoveryClient() {
 
 func (r *Router) acquireDiscoveryClient(ctx context.Context, workspace string, all bool, env []string, envKey string) (*acp.Client, error) {
 	r.mu.Lock()
+	r.stopDiscoveryIdleTimerLocked()
 	stale := r.discoveryClientStale
 	r.discoveryClientStale = false
 	r.mu.Unlock()
@@ -261,7 +308,9 @@ func (r *Router) discoverThreadsSync(ctx context.Context, workspace string, all 
 		stopCancel()
 		if !keepWarm {
 			r.retireDiscoveryClientLocked(client, ctx.Err() != nil)
+			return
 		}
+		r.armDiscoveryIdleTimer(client)
 	}()
 	if !client.Info().LoadSession {
 		return errors.New("Antigravity ACP does not advertise session loading")

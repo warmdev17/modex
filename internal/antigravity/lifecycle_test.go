@@ -8,7 +8,9 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/warmdev/modex/internal/acp"
 	"github.com/warmdev/modex/internal/bridge"
 )
 
@@ -333,6 +335,90 @@ for line in sys.stdin:
 	rpcRaw, _ := os.ReadFile(logPath)
 	if strings.Count(string(rpcRaw), `"method": "session/close"`) != 2 {
 		t.Fatalf("expected 2 session/close calls on archive+delete, got log:\n%s", rpcRaw)
+	}
+}
+
+func TestIdleReapWorkspaceAndDiscoveryClients(t *testing.T) {
+	root, bin, state, fixture, trace := discoveryFixture(t)
+	fixture(map[string]acp.Page{"": {Sessions: []acp.Session{{ID: "native-1", CWD: root, Title: "One"}}}})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r := New(ctx, bin, root, state)
+	defer r.Close()
+	r.SetIdleClientTTL(80 * time.Millisecond)
+	r.SetDiscoveryClientIdleTTL(80 * time.Millisecond)
+
+	// Test 1: standalone discoveryClient is reaped automatically after idle TTL
+	// and transparently respawns on the next discovery scan.
+	if err := r.DiscoverThreads(ctx, root, false); err != nil {
+		t.Fatalf("initial DiscoverThreads: %v", err)
+	}
+	if got := strings.Count(trace(), "initialize\n"); got != 1 {
+		t.Fatalf("expected 1 initialize after initial discovery, got %d", got)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	reapedDiscovery := false
+	for time.Now().Before(deadline) {
+		r.discoveryLock <- struct{}{}
+		nilClient := r.discoveryClient == nil
+		<-r.discoveryLock
+		if nilClient {
+			reapedDiscovery = true
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if !reapedDiscovery {
+		t.Fatal("expected standalone discoveryClient to be reaped after idle TTL")
+	}
+	r.mu.Lock()
+	r.discoveryAt = nil
+	r.mu.Unlock()
+	if err := r.DiscoverThreads(ctx, root, false); err != nil {
+		t.Fatalf("respawn DiscoverThreads: %v", err)
+	}
+	if got := strings.Count(trace(), "initialize\n"); got != 2 {
+		t.Fatalf("expected 2 initialize calls after discovery respawn, got %d", got)
+	}
+
+	// Test 2: workspace client idle-reap respects busy chats, resets loaded state,
+	// and transparently respawns on next access.
+	c1, err := r.client(root)
+	if err != nil {
+		t.Fatalf("r.client: %v", err)
+	}
+	r.mu.Lock()
+	r.chats["agy:busy"] = &chat{record: record{ID: "agy:busy", Native: "n1", Workspace: root}, loaded: true, active: "turn-1"}
+	r.clientLastUsed[root] = time.Now().Add(-time.Second)
+	r.mu.Unlock()
+	if reaped := r.ReapIdleClientsNow(); reaped != 0 {
+		t.Fatalf("expected busy workspace NOT to be reaped, reaped=%d", reaped)
+	}
+
+	r.mu.Lock()
+	r.chats["agy:busy"].active = ""
+	r.clientLastUsed[root] = time.Now().Add(-time.Second)
+	r.mu.Unlock()
+	if reaped := r.ReapIdleClientsNow(); reaped != 1 {
+		t.Fatalf("expected idle workspace client to be reaped, reaped=%d", reaped)
+	}
+	r.mu.Lock()
+	stillPresent := r.clients[root] != nil
+	stillLoaded := r.chats["agy:busy"].loaded
+	r.mu.Unlock()
+	if stillPresent {
+		t.Fatal("expected r.clients[root] cleared after idle reap")
+	}
+	if stillLoaded {
+		t.Fatal("expected chat.loaded cleared after idle reap")
+	}
+
+	c2, err := r.client(root)
+	if err != nil {
+		t.Fatalf("respawn r.client: %v", err)
+	}
+	if c2 == c1 {
+		t.Fatal("expected a fresh acp.Client after idle reap")
 	}
 }
 
