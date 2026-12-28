@@ -153,6 +153,11 @@ func TestSnippetsDecodeDrainAndHandlers(t *testing.T) {
 	t.Setenv("MODEX_CONFIG_DIR", "")
 	t.Setenv("XDG_CONFIG_HOME", "")
 	t.Setenv("HOME", "")
+	t.Setenv("AppData", "")
+	t.Setenv("APPDATA", "")
+	t.Setenv("USERPROFILE", "")
+	t.Setenv("HOMEDRIVE", "")
+	t.Setenv("HOMEPATH", "")
 	if _, err := handleSnippetsCommand(bridge.Command{
 		Method: "snippets/list",
 		Params: json.RawMessage(`{}`),
