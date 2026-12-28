@@ -1,11 +1,5 @@
 package dev.modex
 
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -41,30 +35,25 @@ import kotlinx.coroutines.withContext
 
 @Composable
 internal fun LiveThinkingDots(color: Color, modifier: Modifier = Modifier) {
-    val transition = rememberInfiniteTransition(label = "liveThinkingDots")
-    val phaseState = transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 4f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1200, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "liveThinkingDotsPhase",
-    )
+    var step by remember { mutableIntStateOf(0) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(100L)
+            step = (step + 1) % 12
+        }
+    }
     Canvas(modifier.size(12.dp)) {
-        val phase = phaseState.value
+        val phase = (step / 12f) * 4f
         val radius = 1.35.dp.toPx()
-        val positions = listOf(
-            Offset(3.2.dp.toPx(), 3.2.dp.toPx()),
-            Offset(8.8.dp.toPx(), 3.2.dp.toPx()),
-            Offset(8.8.dp.toPx(), 8.8.dp.toPx()),
-            Offset(3.2.dp.toPx(), 8.8.dp.toPx()),
-        )
-        positions.forEachIndexed { idx, center ->
-            val dist = kotlin.math.abs(((phase - idx + 4f) % 4f))
+        val near = 3.2.dp.toPx()
+        val far = 8.8.dp.toPx()
+        for (idx in 0..3) {
+            val cx = if (idx == 0 || idx == 3) near else far
+            val cy = if (idx == 0 || idx == 1) near else far
+            val dist = kotlin.math.abs((phase - idx + 4f) % 4f)
             val wave = if (dist < 1f) 1f - dist else if (dist > 3f) dist - 3f else 0f
             val alpha = 0.28f + 0.72f * wave
-            drawCircle(color = color.copy(alpha = alpha), radius = radius, center = center)
+            drawCircle(color = color.copy(alpha = alpha), radius = radius, center = Offset(cx, cy))
         }
     }
 }

@@ -81,13 +81,38 @@ internal fun shouldAutoBackfillHistory(
 /** Cached display data never represents an acquired remote writer. */
 internal class HistoryCache(private val maxSessions: Int = 10, private val maxBytes: Int = 4 * 1024 * 1024) {
     private val sessions = linkedMapOf<String, CachedHistory>()
+    private val sessionBytes = HashMap<String, Int>()
+    private var totalPayloadBytes = 0
+
+    private fun entryPayloadBytes(id: String, page: CachedHistory): Int =
+        JSONObject.quote(id).toByteArray(Charsets.UTF_8).size + 1 + page.toJson().toString().toByteArray(Charsets.UTF_8).size
+
+    private fun currentTotalJsonBytes(): Int =
+        if (sessions.isEmpty()) 2 else 2 + totalPayloadBytes + (sessions.size - 1)
+
     fun get(id: String): CachedHistory? = sessions[id]
     fun pages(): List<Pair<String, CachedHistory>> = sessions.toList()
     fun invalidateRevision(id: String) {
-        sessions[id]?.let { if (it.revision.isNotEmpty()) sessions[id] = it.copy(revision = "") }
+        sessions[id]?.let {
+            if (it.revision.isNotEmpty()) {
+                val oldBytes = sessionBytes.remove(id) ?: 0
+                val updated = it.copy(revision = "")
+                val newBytes = entryPayloadBytes(id, updated)
+                sessions[id] = updated
+                sessionBytes[id] = newBytes
+                totalPayloadBytes = (totalPayloadBytes - oldBytes + newBytes).coerceAtLeast(0)
+            }
+        }
     }
-    fun clear() = sessions.clear()
-    fun remove(id: String) { sessions.remove(id) }
+    fun clear() {
+        sessions.clear()
+        sessionBytes.clear()
+        totalPayloadBytes = 0
+    }
+    fun remove(id: String) {
+        sessions.remove(id)
+        sessionBytes.remove(id)?.let { totalPayloadBytes = (totalPayloadBytes - it).coerceAtLeast(0) }
+    }
     fun latest(
         id: String,
         entries: List<ChatEntry>,
@@ -142,15 +167,21 @@ internal class HistoryCache(private val maxSessions: Int = 10, private val maxBy
         } else page
     }
     fun remember(id: String, page: CachedHistory) {
-        sessions.remove(id)
-        if (JSONObject().put(id, page.toJson()).toString().toByteArray(Charsets.UTF_8).size > maxBytes) return
+        remove(id)
         // The in-memory cache must age live agent observations like the on-disk cache.
         val entries = page.entries.map { entry ->
             val agent = entry.agentActivity
             if (agent?.live == true) entry.copy(agentActivity = agent.copy(live = false)) else entry
         }
-        sessions[id] = page.copy(entries = entries)
-        while (sessions.isNotEmpty() && (sessions.size > maxSessions || toJson().toString().toByteArray(Charsets.UTF_8).size > maxBytes)) sessions.remove(sessions.keys.first())
+        val aged = page.copy(entries = entries)
+        val entryBytes = entryPayloadBytes(id, aged)
+        if (2 + entryBytes > maxBytes) return
+        sessions[id] = aged
+        sessionBytes[id] = entryBytes
+        totalPayloadBytes += entryBytes
+        while (sessions.isNotEmpty() && (sessions.size > maxSessions || currentTotalJsonBytes() > maxBytes)) {
+            remove(sessions.keys.first())
+        }
     }
     fun toJson() = JSONObject().apply {
         sessions.forEach { (id, page) -> put(id, page.toJson()) }
