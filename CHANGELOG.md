@@ -21,6 +21,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Performance
 - **Desktop hidden-tab timer throttling:** Paused `LiveTurnActivity` and `OrchestratorView` 1s tick intervals while `document.hidden` is true, catching up immediately on `visibilitychange` (`8473e72`).
+- **`modex-host` idle agent server reaping & child MCP process-group isolation:** Isolated agent server child processes into dedicated Unix process groups (`internal/procgroup/`, `Setpgid` + `-pgid` + descendant cleanup, avoiding Linux `Pdeathsig` thread-exit kills) across Codex, Antigravity, OpenCode, and Claude Code so orphan MCP servers are reaped together with their agent; added automatic idle reaping (`15m` for workspace Codex/Antigravity/OpenCode servers, `45s` for standalone Antigravity discovery clients with generation-guarded timers and transparent lazy respawn).
 
 ### Fixed
 - **Android `ChatPane` D8 `>256`-register spiller crash:** Grouped 28 optional `ChatPane` parameters into 3 `@Stable` config data classes and extracted `ChatEmptyStateHero` / `ChatTranscriptFloatingOverlays`, reducing `ChatPane` from 67 → 42 params and `registers` to `241` (`< 256`) so D8 no longer clobbers `promptJump` (`a58daed`).
