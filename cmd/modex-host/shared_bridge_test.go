@@ -864,4 +864,36 @@ for line in sys.stdin:
 	if !started || !strings.Contains(initRaw, "lazy-1.0") {
 		t.Fatalf("expected lazy Codex startup via maybeReloadUpgradedBinary, started=%v init=%s", started, initRaw)
 	}
+
+	// Idle reaper must refuse while a session turn is busy.
+	s.SetIdleTTL(50 * time.Millisecond)
+	s.mu.Lock()
+	s.sessions["thr-busy"] = &sharedSession{busy: true}
+	s.lastActivity = time.Now().Add(-time.Second)
+	s.mu.Unlock()
+	if s.reapIdleNow() {
+		t.Fatal("expected reapIdleNow to block while session turn is busy")
+	}
+
+	// Once idle, reaper shuts down the process and next call transparently respawns it.
+	s.mu.Lock()
+	s.sessions = map[string]*sharedSession{}
+	s.lastActivity = time.Now().Add(-time.Second)
+	s.mu.Unlock()
+	if !s.reapIdleNow() {
+		t.Fatal("expected reapIdleNow to reap idle Codex process")
+	}
+	s.mu.Lock()
+	reaped := s.p == nil
+	s.mu.Unlock()
+	if !reaped {
+		t.Fatal("expected s.p to be nil after reapIdleNow")
+	}
+	raw, err := s.call(ctx, "thread/list", map[string]any{}, nil)
+	if err != nil {
+		t.Fatalf("expected lazy respawn on thread/list after reap: %v", err)
+	}
+	if !strings.Contains(string(raw), `"data"`) {
+		t.Fatalf("unexpected thread/list response after respawn: %s", raw)
+	}
 }

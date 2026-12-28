@@ -176,6 +176,35 @@ func TestRouterDrainProbesPendingStartingAndNativeCLI(t *testing.T) {
 	stream.nativeMu.Unlock()
 	r := &Router{workspaces: map[string]*managedWorkspace{dir: {synth: synth, decisions: dec, stream: stream}}}
 	if !r.HasAnyPendingDecision() || r.ActiveNativeCLICount() != 1 {
-		t.Fatalf("expected pending=true & native=1, got pending=%v native=%d", r.HasAnyPendingDecision(), r.ActiveNativeCLICount())
+		t.Fatalf("expected pending=true & native=%d, got pending=%v native=%d", 1, r.HasAnyPendingDecision(), r.ActiveNativeCLICount())
+	}
+
+	// Idle reaper must refuse to reap when work/decisions/native leases are active.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r.ctx = ctx
+	r.process = &Process{cmd: nil, waitDone: make(chan struct{})}
+	close(r.process.waitDone)
+	r.idleProcessTTL = 50 * time.Millisecond
+	r.lastManagedActivity = time.Now().Add(-time.Second)
+	if r.ReapIdleProcessNow() {
+		t.Fatal("expected ReapIdleProcessNow to block while pending decision and native lease are active")
+	}
+
+	// Clearing pending decision & native lease allows idle reaping to detach and clear workspaces.
+	dec.mu.Lock()
+	delete(dec.pending, "d1")
+	dec.mu.Unlock()
+	stream.nativeMu.Lock()
+	stream.native = map[string]*nativeWatch{}
+	stream.nativeMu.Unlock()
+	pCtx, pCancel := context.WithCancel(ctx)
+	r.processCtx = pCtx
+	r.processCancel = pCancel
+	if !r.ReapIdleProcessNow() {
+		t.Fatal("expected ReapIdleProcessNow to reap idle managed process")
+	}
+	if r.process != nil || len(r.workspaces) != 0 || pCtx.Err() == nil {
+		t.Fatalf("expected process nil, workspaces cleared, and processCtx cancelled after reap")
 	}
 }

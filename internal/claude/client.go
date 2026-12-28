@@ -11,7 +11,10 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
+
+	"github.com/warmdev/modex/internal/procgroup"
 )
 
 // ClientConfig configures a persistent bidirectional Claude Code stream-json worker.
@@ -147,6 +150,7 @@ func StartClient(ctx context.Context, cfg ClientConfig) (*Client, error) {
 	}
 
 	cmd := exec.Command(path, args...)
+	procgroup.Configure(cmd)
 	if cfg.Workspace != "" {
 		cmd.Dir = cfg.Workspace
 	}
@@ -442,8 +446,12 @@ func (c *Client) Close() {
 		_ = c.stdin.Close()
 	}
 
+	pgid := procgroup.PGID(c.cmd)
 	if c.done == nil {
-		if c.cmd != nil && c.cmd.Process != nil {
+		if pgid > 0 {
+			_ = procgroup.Kill(pgid)
+			procgroup.TerminateRemaining(pgid, 150*time.Millisecond)
+		} else if c.cmd != nil && c.cmd.Process != nil {
 			_ = c.cmd.Process.Kill()
 		}
 		return
@@ -453,14 +461,28 @@ func (c *Client) Close() {
 	select {
 	case <-c.done:
 		timer.Stop()
+		procgroup.TerminateRemaining(pgid, 150*time.Millisecond)
 		c.replyWG.Wait()
 		return
 	case <-timer.C:
 	}
-	if c.cmd != nil && c.cmd.Process != nil {
+	if pgid > 0 {
+		_ = procgroup.Signal(pgid, syscall.SIGTERM)
+		grace := time.NewTimer(500 * time.Millisecond)
+		select {
+		case <-c.done:
+			grace.Stop()
+		case <-grace.C:
+			_ = procgroup.Kill(pgid)
+			<-c.done
+		}
+	} else if c.cmd != nil && c.cmd.Process != nil {
 		_ = c.cmd.Process.Kill()
+		<-c.done
+	} else {
+		<-c.done
 	}
-	<-c.done
+	procgroup.TerminateRemaining(pgid, 150*time.Millisecond)
 	c.replyWG.Wait()
 }
 

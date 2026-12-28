@@ -234,6 +234,13 @@ type Router struct {
 	binaryCheckIntervalSet   bool
 	binaryStaleClients       map[*acp.Client]bool
 	discoveryClientStale     bool
+	clientLastUsed           map[string]time.Time
+	idleClientTTL            time.Duration
+	idleReaperStarted        bool
+	discoveryIdleTTL         time.Duration
+	discoveryIdleTimer       *time.Timer
+	discoveryIdleGen         uint64
+	reapWG                   sync.WaitGroup
 }
 
 // SetExecutionCoordinator attaches a shared cross-runtime execution coordinator.
@@ -290,6 +297,112 @@ func (r *Router) SetReadinessCacheTTL(ttl time.Duration) {
 	r.mu.Lock()
 	r.readinessTTL = ttl
 	r.mu.Unlock()
+}
+
+// SetDiscoveryClientIdleTTL configures how long a standalone discovery ACP process
+// may sit idle before being shut down automatically.
+func (r *Router) SetDiscoveryClientIdleTTL(ttl time.Duration) {
+	r.mu.Lock()
+	if ttl < 0 {
+		ttl = 0
+	}
+	r.discoveryIdleTTL = ttl
+	r.mu.Unlock()
+}
+
+// SetIdleClientTTL configures idle reaping for inactive workspace ACP clients.
+// Cached session lists, models, and disk transcripts remain intact across reaps.
+func (r *Router) SetIdleClientTTL(ttl time.Duration) {
+	r.mu.Lock()
+	if ttl < 0 {
+		ttl = 0
+	}
+	r.idleClientTTL = ttl
+	if ttl > 0 && !r.idleReaperStarted && !r.closing && r.ctx != nil && r.ctx.Err() == nil {
+		r.idleReaperStarted = true
+		r.reapWG.Add(1)
+		go r.runIdleReaper(ttl)
+	}
+	r.mu.Unlock()
+}
+
+func (r *Router) touchClientLocked(workspace string) {
+	if r.clientLastUsed == nil {
+		r.clientLastUsed = map[string]time.Time{}
+	}
+	r.clientLastUsed[workspace] = time.Now()
+}
+
+func (r *Router) runIdleReaper(initialTTL time.Duration) {
+	defer r.reapWG.Done()
+	interval := initialTTL / 4
+	if interval < 25*time.Millisecond {
+		interval = 25 * time.Millisecond
+	}
+	if interval > 30*time.Second {
+		interval = 30 * time.Second
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-r.ctx.Done():
+			return
+		case <-ticker.C:
+			r.ReapIdleClientsNow()
+		}
+	}
+}
+
+func (r *Router) workspaceIdleForReapLocked(ws string) bool {
+	if !r.workspaceIdleLocked(ws) {
+		return false
+	}
+	for _, ch := range r.chats {
+		if ch.Workspace != ws {
+			continue
+		}
+		if ch.admitting || ch.finishPending != nil {
+			return false
+		}
+		if r.subagentWatching[ch.ID] {
+			return false
+		}
+	}
+	return true
+}
+
+// ReapIdleClientsNow shuts down workspace ACP clients whose idle time meets idleClientTTL
+// and that have no active turns, admissions, pending decisions, or subagent watchers.
+func (r *Router) ReapIdleClientsNow() int {
+	if r == nil {
+		return 0
+	}
+	var toClose []*acp.Client
+	r.mu.Lock()
+	ttl := r.idleClientTTL
+	if ttl <= 0 || r.closing {
+		r.mu.Unlock()
+		return 0
+	}
+	now := time.Now()
+	for ws, c := range r.clients {
+		lastUsed, ok := r.clientLastUsed[ws]
+		if !ok || now.Sub(lastUsed) < ttl {
+			continue
+		}
+		if !r.workspaceIdleForReapLocked(ws) {
+			continue
+		}
+		if r.retireLocked(ws, c) {
+			toClose = append(toClose, c)
+		}
+	}
+	r.mu.Unlock()
+	for _, c := range toClose {
+		c.Close()
+	}
+	return len(toClose)
 }
 
 // InvalidateReadinessCache drops cached readiness results cleanly.
@@ -364,8 +477,10 @@ func (r *Router) Close() {
 	r.cancel()
 	r.mu.Lock()
 	r.closing = true
+	r.stopDiscoveryIdleTimerLocked()
 	clients := r.clients
 	r.clients = map[string]*acp.Client{}
+	r.clientLastUsed = map[string]time.Time{}
 	for id, p := range r.pending {
 		r.resolveDecisionLocked(id, p)
 	}
@@ -374,6 +489,7 @@ func (r *Router) Close() {
 		c.Close()
 	}
 	r.closeDiscoveryClient()
+	r.reapWG.Wait()
 	r.discoveryWG.Wait()
 	r.quotaWG.Wait()
 	r.subagentWG.Wait()
@@ -675,6 +791,7 @@ func (r *Router) client(workspace string) (*acp.Client, error) {
 				}
 				continue
 			}
+			r.touchClientLocked(workspace)
 			r.mu.Unlock()
 			return c, nil
 		}
@@ -752,6 +869,7 @@ func (r *Router) client(workspace string) (*acp.Client, error) {
 			r.binaryStaleClients[c] = true
 		}
 		r.clients[workspace] = c
+		r.touchClientLocked(workspace)
 		r.mu.Unlock()
 		return c, nil
 	}
@@ -991,6 +1109,7 @@ func (r *Router) retireLocked(workspace string, client *acp.Client) bool {
 		return false
 	}
 	delete(r.clients, workspace)
+	delete(r.clientLastUsed, workspace)
 	for id, p := range r.pending {
 		if p.client == client {
 			r.resolveDecisionLocked(id, p)

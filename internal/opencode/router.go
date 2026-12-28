@@ -59,7 +59,13 @@ type Router struct {
 	mu                   sync.Mutex
 	closing              bool
 	process              *Process
+	processCtx           context.Context
+	processCancel        context.CancelFunc
 	processStarting      chan struct{}
+	lastManagedActivity  time.Time
+	idleProcessTTL       time.Duration
+	idleReaperStarted    bool
+	reapWG               sync.WaitGroup
 	workspaces           map[string]*managedWorkspace
 	externalServicePath  string
 	externalCtx          context.Context
@@ -212,6 +218,103 @@ func (r *Router) SetReadinessCacheTTL(ttl time.Duration) {
 	r.readinessTTL = ttl
 	r.mu.Unlock()
 }
+
+// SetIdleProcessTTL configures automatic shutdown of the managed `opencode serve`
+// process when idle (zero active turns, pending decisions, or native TUI leases).
+func (r *Router) SetIdleProcessTTL(ttl time.Duration) {
+	r.mu.Lock()
+	if ttl < 0 {
+		ttl = 0
+	}
+	r.idleProcessTTL = ttl
+	if ttl > 0 && !r.idleReaperStarted && !r.closing && r.ctx != nil && r.ctx.Err() == nil {
+		r.idleReaperStarted = true
+		r.reapWG.Add(1)
+		go r.runIdleReaper(ttl)
+	}
+	r.mu.Unlock()
+}
+
+func (r *Router) runIdleReaper(initialTTL time.Duration) {
+	defer r.reapWG.Done()
+	interval := initialTTL / 4
+	if interval < 25*time.Millisecond {
+		interval = 25 * time.Millisecond
+	}
+	if interval > 30*time.Second {
+		interval = 30 * time.Second
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-r.ctx.Done():
+			return
+		case <-ticker.C:
+			r.ReapIdleProcessNow()
+		}
+	}
+}
+
+// ReapIdleProcessNow shuts down the managed OpenCode server if it has been idle
+// for at least idleProcessTTL with no active work, pending decisions, or native leases.
+func (r *Router) ReapIdleProcessNow() bool {
+	if r == nil {
+		return false
+	}
+	r.mu.Lock()
+	ttl := r.idleProcessTTL
+	if r.closing || ttl <= 0 || r.process == nil || r.processStarting != nil {
+		r.mu.Unlock()
+		return false
+	}
+	if r.lastManagedActivity.IsZero() || time.Since(r.lastManagedActivity) < ttl {
+		r.mu.Unlock()
+		return false
+	}
+	ws := make([]*managedWorkspace, 0, len(r.workspaces))
+	for _, w := range r.workspaces {
+		if w != nil {
+			ws = append(ws, w)
+		}
+	}
+	for _, w := range ws {
+		if w.synth != nil && w.synth.HasActiveWork() {
+			r.mu.Unlock()
+			return false
+		}
+		if w.decisions != nil && w.decisions.HasAnyPending() {
+			r.mu.Unlock()
+			return false
+		}
+		if w.stream != nil {
+			w.stream.nativeMu.Lock()
+			busy := false
+			for _, watch := range w.stream.native {
+				if watch != nil && watch.refs > 0 {
+					busy = true
+					break
+				}
+			}
+			w.stream.nativeMu.Unlock()
+			if busy {
+				r.mu.Unlock()
+				return false
+			}
+		}
+	}
+	p := r.process
+	pCancel := r.processCancel
+	r.process = nil
+	r.processCancel = nil
+	r.workspaces = map[string]*managedWorkspace{}
+	r.mu.Unlock()
+	if pCancel != nil {
+		pCancel()
+	}
+	p.CloseIdle()
+	return true
+}
 func (r *Router) WarmReadiness() {
 	r.mu.Lock()
 	if r.closing || r.readinessTTL <= 0 || r.cwd == "" || r.readinessWarm || r.ctx == nil || r.ctx.Err() != nil {
@@ -237,14 +340,21 @@ func (r *Router) Close() {
 	r.mu.Lock()
 	r.closing = true
 	p := r.process
+	pCancel := r.processCancel
+	r.process = nil
+	r.processCancel = nil
 	extCancel := r.externalCancel
 	r.mu.Unlock()
+	if pCancel != nil {
+		pCancel()
+	}
 	if extCancel != nil {
 		extCancel()
 	}
 	if p != nil {
 		p.Close()
 	}
+	r.reapWG.Wait()
 	r.readinessWG.Wait()
 	r.discoveryWG.Wait()
 	r.goalWG.Wait()
@@ -450,12 +560,18 @@ func (r *Router) workspace(path string) (*managedWorkspace, error) {
 			r.workspaces = map[string]*managedWorkspace{}
 		}
 		if w := r.workspaces[path]; w != nil {
+			r.lastManagedActivity = time.Now()
 			r.mu.Unlock()
 			return w, nil
 		}
 		if r.process != nil {
-			w := r.newWorkspaceLocked(sourceManaged, path, r.process.BaseURL(), r.process.Client(), r.ctx)
+			pCtx := r.processCtx
+			if pCtx == nil {
+				pCtx = r.ctx
+			}
+			w := r.newWorkspaceLocked(sourceManaged, path, r.process.BaseURL(), r.process.Client(), pCtx)
 			r.workspaces[path] = w
+			r.lastManagedActivity = time.Now()
 			r.mu.Unlock()
 			return w, nil
 		}
@@ -493,7 +609,10 @@ func (r *Router) workspace(path string) (*managedWorkspace, error) {
 			return nil, errors.New("OpenCode runtime is closed")
 		}
 		if r.process == nil {
+			pCtx, pCancel := context.WithCancel(r.ctx)
 			r.process = p
+			r.processCtx = pCtx
+			r.processCancel = pCancel
 		} else {
 			p.Close()
 		}
@@ -501,11 +620,17 @@ func (r *Router) workspace(path string) (*managedWorkspace, error) {
 			r.workspaces = map[string]*managedWorkspace{}
 		}
 		if w := r.workspaces[path]; w != nil {
+			r.lastManagedActivity = time.Now()
 			r.mu.Unlock()
 			return w, nil
 		}
-		w := r.newWorkspaceLocked(sourceManaged, path, r.process.BaseURL(), r.process.Client(), r.ctx)
+		pCtx := r.processCtx
+		if pCtx == nil {
+			pCtx = r.ctx
+		}
+		w := r.newWorkspaceLocked(sourceManaged, path, r.process.BaseURL(), r.process.Client(), pCtx)
 		r.workspaces[path] = w
+		r.lastManagedActivity = time.Now()
 		r.mu.Unlock()
 		return w, nil
 	}
@@ -530,6 +655,11 @@ func (r *Router) emitEvent(workspace, method string, raw json.RawMessage) {
 	r.emitEventForSource(sourceManaged, workspace, method, raw)
 }
 func (r *Router) emitEventForSource(source, workspace, method string, raw json.RawMessage) {
+	if source == sourceManaged {
+		r.mu.Lock()
+		r.lastManagedActivity = time.Now()
+		r.mu.Unlock()
+	}
 	var p map[string]any
 	if json.Unmarshal(raw, &p) != nil {
 		return
