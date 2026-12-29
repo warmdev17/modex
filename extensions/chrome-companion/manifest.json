@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Modex Browser Companion",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Share selected browser tabs with Modex Computer Use and @tab targeting over Zero-Trust Native Messaging.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEApHKR29xyCm47OvtkU6p813ZxJgoFHk1lQYsdgzRp+15LtP/HigeDNY7YXInMJ1Mwdgsq10kKcJLR3ykmdPfs6nQbWM+/BtiALOSNWEmhfV90tYG06/uvlzOsWjrrapPK5UVUHT1gw25MScEWtoXU1hiY/RBG0SZzd7hZL1R8F3leWxGMqPypwqgUpBgga8egtRPvmdQU+MdA5+wfszaZO3sDBphEYmeYSYIyyd5elw9O2/opNepYEEbqG1OTdZqleCIuFprcZkvesL/9gjUbtIw1rhCaqTF4FOnoZN3N5e3nS2LX58fVvsi7G9ipqSRRClgyG33XE7AzHe0cEQNIDQIDAQAB",
   "permissions": [

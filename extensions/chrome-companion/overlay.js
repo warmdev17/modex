@@ -6,7 +6,7 @@
     const HOST_ID = '__modex_control_overlay_host';
     const GLOBAL_KEY = '__modexOverlay';
     const STOP_BINDING = '__modexCompanionStop';
-    const OVERLAY_VERSION = 2;
+    const OVERLAY_VERSION = 3;
     const WATCHDOG_MS = 10000;
     const WATCHDOG_TICK_MS = 3000;
     const BUSY_RESET_MS = 1800;
@@ -20,7 +20,8 @@
       existingHost.isConnected &&
       existing.version === OVERLAY_VERSION &&
       typeof existing.setCaptureHidden === 'function' &&
-      typeof existing.prepareInput === 'function'
+      typeof existing.prepareInput === 'function' &&
+      typeof existing.setTakeover === 'function'
     ) {
       if (typeof existing.updateToken === 'function') existing.updateToken(initialToken);
       if (typeof existing.ping === 'function') existing.ping();
@@ -99,6 +100,22 @@
           inset 0 0 0 6px rgba(116, 199, 236, 0.28),
           inset 0 0 38px rgba(137, 180, 250, 0.36),
           inset 0 0 84px rgba(116, 199, 236, 0.16);
+      }
+      .mx-root[data-takeover="1"] .mx-frame {
+        box-shadow:
+          inset 0 0 0 3.5px rgba(250, 179, 135, 0.92),
+          inset 0 0 0 7px rgba(249, 226, 175, 0.28),
+          inset 0 0 42px rgba(250, 179, 135, 0.34),
+          inset 0 0 90px rgba(249, 226, 175, 0.18);
+      }
+      .mx-root[data-takeover="1"] .mx-dock {
+        border-color: rgba(250, 179, 135, 0.72);
+      }
+      .mx-root[data-takeover="1"] .mx-live-dot {
+        background: #fab387;
+      }
+      .mx-root[data-takeover="1"] .mx-cursor {
+        opacity: 0 !important;
       }
       @keyframes mx-breathe {
         0%, 100% {
@@ -566,6 +583,27 @@
       return true;
     }
 
+    function setTakeover(active, reason) {
+      if (!mounted) return false;
+      lastPing = Date.now();
+      if (busyTimer) {
+        clearTimeout(busyTimer);
+        busyTimer = null;
+      }
+      if (active) {
+        root.setAttribute('data-takeover', '1');
+        root.setAttribute('data-busy', '0');
+        cursorVisible = false;
+        cursor.classList.remove('mx-visible');
+        const clean = String(reason || 'Your turn').trim().slice(0, 44);
+        statusLabel.textContent = clean ? `Take Over · ${clean}` : 'Take Over';
+      } else {
+        root.setAttribute('data-takeover', '0');
+        statusLabel.textContent = 'Modex in control';
+      }
+      return true;
+    }
+
     function moveCursor(x, y) {
       if (!mounted) return;
       const vw = Math.max(1, window.innerWidth || 1280);
@@ -697,7 +735,7 @@
       }
     }, WATCHDOG_TICK_MS);
 
-    const api = { version: OVERLAY_VERSION, handle, ping, unmount, updateToken, prepareInput, setCaptureHidden };
+    const api = { version: OVERLAY_VERSION, handle, ping, unmount, updateToken, prepareInput, setCaptureHidden, setTakeover };
     globalScope[GLOBAL_KEY] = api;
   }
 
@@ -727,12 +765,17 @@
     return `window.__modexOverlay?window.__modexOverlay.setCaptureHidden(${hidden ? 'true' : 'false'}):true;`;
   }
 
+  function buildOverlayTakeoverScript(active, reason) {
+    return `window.__modexOverlay&&window.__modexOverlay.setTakeover(${active ? 'true' : 'false'},${JSON.stringify(String(reason || ''))});`;
+  }
+
   globalScope.buildOverlayMountScript = buildOverlayMountScript;
   globalScope.buildOverlayEventScript = buildOverlayEventScript;
   globalScope.buildOverlayPingScript = buildOverlayPingScript;
   globalScope.buildOverlayUnmountScript = buildOverlayUnmountScript;
   globalScope.buildOverlayPrepareInputScript = buildOverlayPrepareInputScript;
   globalScope.buildOverlayCaptureHideScript = buildOverlayCaptureHideScript;
+  globalScope.buildOverlayTakeoverScript = buildOverlayTakeoverScript;
 
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
@@ -742,6 +785,7 @@
       buildOverlayUnmountScript,
       buildOverlayPrepareInputScript,
       buildOverlayCaptureHideScript,
+      buildOverlayTakeoverScript,
     };
   }
 })(typeof self !== 'undefined' ? self : globalThis);

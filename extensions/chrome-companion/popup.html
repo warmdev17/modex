@@ -17,11 +17,15 @@
     </header>
 
     <div class="status-line" id="statusLine">Connecting to modex-host…</div>
+    <div id="versionWarn" class="warn-box" hidden></div>
 
     <section class="card" id="activeCard">
       <div class="card-title" id="activeTitle">Current tab</div>
       <div class="card-sub" id="activeUrl">—</div>
-      <button id="shareBtn" class="primary-btn" type="button">Share this tab</button>
+      <div class="btn-row">
+        <button id="shareBtn" class="primary-btn" type="button">Share this tab</button>
+        <button id="blockHostBtn" class="secondary-pill-btn" type="button" hidden>Block domain</button>
+      </div>
     </section>
 
     <section class="card">
@@ -34,6 +38,17 @@
         <input id="autoAttachToggle" type="checkbox" />
       </label>
     </section>
+
+    <details class="card" id="guardSection">
+      <summary class="section-lbl guard-summary">Zero-Trust Domain Guard</summary>
+      <div class="guard-body">
+        <div class="guard-input-row">
+          <input id="denyInput" class="guard-input" type="text" placeholder="e.g. *.bank.com" />
+          <button id="addDenyBtn" class="secondary-pill-btn" type="button">Block</button>
+        </div>
+        <ul id="denyList" class="tab-list"></ul>
+      </div>
+    </details>
 
     <section class="card" id="sharedSection" hidden>
       <div class="section-lbl">Shared tabs</div>

@@ -7,6 +7,8 @@ const DEBUGGER_PROTOCOL_VERSION = '1.3';
 const DEFAULT_SETTINGS = {
   allowTabListing: true,
   autoAttachOnTarget: true,
+  domainDenylist: [],
+  domainAllowlist: [],
 };
 
 let nativePort = null;
@@ -17,6 +19,88 @@ let reconnectDelayMs = 1000;
 let snapshotTimer = null;
 let settings = { ...DEFAULT_SETTINGS };
 let detectedBrand = 'chrome';
+let expectedExtensionVersion = '';
+let hostDenylist = [];
+let hostAllowlist = [];
+
+function normalizeDomainPatterns(list) {
+  if (!Array.isArray(list)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const raw of list) {
+    let s = String(raw || '').trim().toLowerCase();
+    if (!s || s === '*' || s === '*.') continue;
+    if (s.includes('://')) {
+      try {
+        s = new URL(s).hostname.toLowerCase();
+      } catch {
+        continue;
+      }
+    } else {
+      s = s.split(/[/?#]/)[0];
+      if (!s.includes(']')) s = s.split(':')[0];
+    }
+    s = s.replace(/^\.+|\.+$/g, '');
+    let wildcard = false;
+    if (s.startsWith('*.')) {
+      wildcard = true;
+      s = s.slice(2).replace(/^\.+|\.+$/g, '');
+    }
+    if (!s || !s.includes('.') || /[\s*@\\]/.test(s)) continue;
+    const pat = wildcard ? `*.${s}` : s;
+    if (!seen.has(pat)) {
+      seen.add(pat);
+      out.push(pat);
+      if (out.length >= 100) break;
+    }
+  }
+  return out;
+}
+
+function matchDomainPattern(host, pattern) {
+  const h = String(host || '').trim().toLowerCase().replace(/^\.+|\.+$/g, '');
+  const p = String(pattern || '').trim().toLowerCase().replace(/^\.+|\.+$/g, '');
+  if (!h || !p) return false;
+  if (p.startsWith('*.')) {
+    const base = p.slice(2);
+    return h === base || h.endsWith(`.${base}`);
+  }
+  return h === p;
+}
+
+function effectiveDenylist() {
+  return normalizeDomainPatterns([...hostDenylist, ...(settings.domainDenylist || [])]);
+}
+
+function effectiveAllowlist() {
+  const local = normalizeDomainPatterns(settings.domainAllowlist || []);
+  return local.length > 0 ? local : normalizeDomainPatterns(hostAllowlist);
+}
+
+function extractHost(rawUrl) {
+  try {
+    const u = new URL(String(rawUrl || ''));
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
+    return u.hostname.toLowerCase().replace(/^\.+|\.+$/g, '');
+  } catch {
+    return '';
+  }
+}
+
+function isDomainAllowed(rawUrl) {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed || trimmed.toLowerCase() === 'about:blank') return true;
+  const host = extractHost(trimmed);
+  if (!host) return true;
+  for (const pat of effectiveDenylist()) {
+    if (matchDomainPattern(host, pat)) return false;
+  }
+  const allow = effectiveAllowlist();
+  if (allow.length > 0) {
+    return allow.some((pat) => matchDomainPattern(host, pat));
+  }
+  return true;
+}
 
 async function detectBrowserBrand() {
   try {
@@ -285,6 +369,8 @@ async function loadSettings() {
     settings = {
       allowTabListing: stored.allowTabListing !== false,
       autoAttachOnTarget: stored.autoAttachOnTarget !== false,
+      domainDenylist: normalizeDomainPatterns(stored.domainDenylist),
+      domainAllowlist: normalizeDomainPatterns(stored.domainAllowlist),
     };
   } catch {
     settings = { ...DEFAULT_SETTINGS };
@@ -293,8 +379,25 @@ async function loadSettings() {
 }
 
 async function saveSettings(patch) {
-  settings = { ...settings, ...patch };
+  const next = { ...settings, ...patch };
+  if (patch && 'domainDenylist' in patch) {
+    next.domainDenylist = normalizeDomainPatterns(patch.domainDenylist);
+  }
+  if (patch && 'domainAllowlist' in patch) {
+    next.domainAllowlist = normalizeDomainPatterns(patch.domainAllowlist);
+  }
+  settings = next;
   await chrome.storage.local.set(settings);
+  for (const tabId of Array.from(attachedTabIds)) {
+    try {
+      const tab = await chrome.tabs.get(tabId);
+      if (!isDomainAllowed(tab.url || '')) {
+        await detachTab(tabId, 'domain_blocked');
+      }
+    } catch {
+      // Ignore closed tabs.
+    }
+  }
   scheduleTabsSnapshot();
 }
 
@@ -336,6 +439,7 @@ async function buildTabsList() {
     const isShared = sharedTabIds.has(tab.id);
     const isAttached = attachedTabIds.has(tab.id);
     const tabUrl = String(tab.url || tab.pendingUrl || '');
+    if (isControllableUrl(tabUrl) && !isDomainAllowed(tabUrl)) continue;
     if (!isShared && !isAttached) {
       if (!settings.allowTabListing) continue;
       if (!isControllableUrl(tabUrl)) continue;
@@ -371,6 +475,16 @@ function scheduleTabsSnapshot() {
 }
 
 async function ensureAttached(tabId, allowAutoAttach) {
+  let currentTab = null;
+  try {
+    currentTab = await chrome.tabs.get(tabId);
+  } catch (err) {
+    throw new Error(formatTabError(err, tabId));
+  }
+  if (isControllableUrl(currentTab.url || '') && !isDomainAllowed(currentTab.url || '')) {
+    await detachTab(tabId, 'domain_blocked');
+    throw new Error(`domain_blocked: ${extractHost(currentTab.url || '')} is blocked by Zero-Trust guard`);
+  }
   if (attachedTabIds.has(tabId)) return;
   if (!sharedTabIds.has(tabId)) {
     const stoppedUntil = userStoppedUntil.get(tabId) || 0;
@@ -380,13 +494,7 @@ async function ensureAttached(tabId, allowAutoAttach) {
     if (!allowAutoAttach || !settings.autoAttachOnTarget) {
       throw new Error('tab_not_shared: click the Modex extension icon to share this tab first');
     }
-    let tab;
-    try {
-      tab = await chrome.tabs.get(tabId);
-    } catch (err) {
-      throw new Error(formatTabError(err, tabId));
-    }
-    if (!isControllableUrl(tab.url || '')) {
+    if (!isControllableUrl(currentTab.url || '')) {
       throw new Error('restricted_url: only http and https tabs can be attached');
     }
     sharedTabIds.add(tabId);
@@ -517,6 +625,9 @@ async function handleHostRequest(msg) {
         if (url !== 'about:blank' && !isControllableUrl(url)) {
           throw new Error('invalid_url: only http and https URLs are allowed');
         }
+        if (url !== 'about:blank' && !isDomainAllowed(url)) {
+          throw new Error(`domain_blocked: ${extractHost(url)} is blocked by Zero-Trust guard`);
+        }
         const tab = await chrome.tabs.create({ url, active: params.active !== false });
         if (typeof tab.id === 'number') {
           sharedTabIds.add(tab.id);
@@ -546,6 +657,22 @@ async function handleHostRequest(msg) {
         await detachTab(tabId);
         await chrome.tabs.remove(tabId);
         replyOk({ closed: true });
+        return;
+      }
+      case 'set_takeover': {
+        const tabId = Number(params.tab_id);
+        const active = Boolean(params.active);
+        const reason = String(params.reason || '');
+        if (!Number.isInteger(tabId) || tabId <= 0) throw new Error('invalid tab_id');
+        if (attachedTabIds.has(tabId)) {
+          await chrome.debugger
+            .sendCommand({ tabId }, 'Runtime.evaluate', {
+              expression: buildOverlayTakeoverScript(active, reason),
+              silent: true,
+            })
+            .catch(() => {});
+        }
+        replyOk({ ok: true, active });
         return;
       }
       case 'cdp': {
@@ -625,7 +752,37 @@ function connectNativeHost() {
 
     port.onMessage.addListener((msg) => {
       if (!msg || typeof msg !== 'object') return;
-      if (msg.type === 'pong') return;
+      if (msg.type === 'pong') {
+        if (typeof msg.expected_extension_version === 'string') {
+          expectedExtensionVersion = msg.expected_extension_version.trim();
+        }
+        if (Array.isArray(msg.domain_denylist)) {
+          hostDenylist = normalizeDomainPatterns(msg.domain_denylist);
+        }
+        if (Array.isArray(msg.domain_allowlist)) {
+          hostAllowlist = normalizeDomainPatterns(msg.domain_allowlist);
+        }
+        scheduleTabsSnapshot();
+        return;
+      }
+      if (msg.type === 'policy_sync') {
+        if (Array.isArray(msg.domain_denylist)) {
+          hostDenylist = normalizeDomainPatterns(msg.domain_denylist);
+        }
+        if (Array.isArray(msg.domain_allowlist)) {
+          hostAllowlist = normalizeDomainPatterns(msg.domain_allowlist);
+        }
+        for (const tabId of Array.from(attachedTabIds)) {
+          chrome.tabs.get(tabId).then((tab) => {
+            if (!isDomainAllowed(tab.url || '')) {
+              return detachTab(tabId, 'domain_blocked');
+            }
+            return null;
+          }).catch(() => {});
+        }
+        scheduleTabsSnapshot();
+        return;
+      }
       if (typeof msg.id === 'number' && typeof msg.method === 'string') {
         handleHostRequest(msg);
       }
@@ -806,6 +963,9 @@ chrome.tabs.onCreated.addListener((tab) => {
     openerByTabId.set(tab.id, tab.openerTabId);
     sharedTabIds.add(tab.id);
     const tabUrl = String(tab.pendingUrl || tab.url || '');
+    if (isControllableUrl(tabUrl) && !isDomainAllowed(tabUrl)) {
+      return;
+    }
     sendNative({
       type: 'tab_opened',
       tab_id: tab.id,
@@ -845,12 +1005,16 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   pushTabsSnapshot().catch(() => {});
 });
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+  const curUrl = String(changeInfo.url || (tab && (tab.url || tab.pendingUrl)) || '');
+  if (curUrl && isControllableUrl(curUrl) && !isDomainAllowed(curUrl) && (attachedTabIds.has(tabId) || sharedTabIds.has(tabId))) {
+    detachTab(tabId, 'domain_blocked').catch(() => {});
+    return;
+  }
   if (changeInfo.status === 'complete' && attachedTabIds.has(tabId)) {
     mountControlOverlay(tabId).catch(() => {});
   }
   if (openerByTabId.has(tabId)) {
-    const curUrl = String(changeInfo.url || (tab && (tab.url || tab.pendingUrl)) || '');
-    if (changeInfo.url && isControllableUrl(curUrl)) {
+    if (changeInfo.url && isControllableUrl(curUrl) && isDomainAllowed(curUrl)) {
       sendNative({
         type: 'tab_opened',
         tab_id: tabId,
@@ -901,23 +1065,59 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
             attachedTabIds.delete(tabId);
           }
         }
+        const curVersion = chrome.runtime.getManifest().version;
+        const activeUrl = activeTab ? String(activeTab.url || '') : '';
+        const activeHost = extractHost(activeUrl);
         sendResponse({
           ok: true,
           connected,
           lastError,
+          version: curVersion,
+          expectedExtensionVersion,
+          versionMismatch: Boolean(expectedExtensionVersion && curVersion !== expectedExtensionVersion),
+          domainDenylist: effectiveDenylist(),
+          domainAllowlist: settings.domainAllowlist || [],
           settings,
           activeTab: activeTab
             ? {
                 tab_id: activeTab.id,
                 title: String(activeTab.title || '').slice(0, 80),
-                url: String(activeTab.url || ''),
-                controllable: isControllableUrl(activeTab.url || ''),
+                url: activeUrl,
+                host: activeHost,
+                blocked: Boolean(activeHost && !isDomainAllowed(activeUrl)),
+                controllable: isControllableUrl(activeUrl),
                 shared: sharedTabIds.has(activeTab.id),
                 attached: attachedTabIds.has(activeTab.id),
               }
             : null,
           sharedTabs,
         });
+        return;
+      }
+      case 'toggle_block_host': {
+        const host = String(msg.host || '').trim().toLowerCase();
+        const block = Boolean(msg.block);
+        if (!host) {
+          sendResponse({ ok: false, error: 'invalid host' });
+          return;
+        }
+        let nextLocal = [...(settings.domainDenylist || [])];
+        if (block) {
+          if (!nextLocal.includes(host)) nextLocal.push(host);
+        } else {
+          nextLocal = nextLocal.filter((p) => !matchDomainPattern(host, p));
+          hostDenylist = hostDenylist.filter((p) => !matchDomainPattern(host, p));
+        }
+        await saveSettings({ domainDenylist: nextLocal });
+        sendResponse({ ok: true, domainDenylist: effectiveDenylist() });
+        return;
+      }
+      case 'update_domain_lists': {
+        const patch = {};
+        if (Array.isArray(msg.domainDenylist)) patch.domainDenylist = msg.domainDenylist;
+        if (Array.isArray(msg.domainAllowlist)) patch.domainAllowlist = msg.domainAllowlist;
+        await saveSettings(patch);
+        sendResponse({ ok: true, domainDenylist: effectiveDenylist(), domainAllowlist: settings.domainAllowlist || [] });
         return;
       }
       case 'toggle_share_active': {
