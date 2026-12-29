@@ -281,6 +281,8 @@ internal fun turnStartParams(
     JSONObject().put("thread_id", thread).put("text", text).apply {
         require(validRuntimeId(agent))
         if (!supportsTurnModelOverride) {
+            val tabRefs = references.filter { it.kind == "browser_tab" }
+            if (tabRefs.isNotEmpty()) put("references", org.json.JSONArray().apply { tabRefs.forEach { put(it.selectionJson()) } })
             if (attachments.isNotEmpty()) put("attachments", org.json.JSONArray().apply { attachments.forEach { put(it.toJson()) } })
             return@apply
         }
@@ -297,10 +299,12 @@ internal fun turnSteerParams(
     text: String,
     workspace: String,
     attachments: List<Attachment> = emptyList(),
+    references: List<PromptReference> = emptyList(),
 ): JSONObject =
     JSONObject().put("thread_id", thread).put("turn_id", turn).put("text", text).apply {
         if (workspace.isNotBlank()) put("workspace", workspace)
         if (attachments.isNotEmpty()) put("attachments", org.json.JSONArray().apply { attachments.forEach { put(it.toJson()) } })
+        if (references.isNotEmpty()) put("references", org.json.JSONArray().apply { references.forEach { put(it.selectionJson()) } })
     }
 
 internal fun BackendCapabilities.supportedNewThreadParams(model: String, mode: String, workspace: String = "", projectId: String = ""): JSONObject =
@@ -329,7 +333,7 @@ internal fun BackendCapabilities.supportedTurnStartParams(
     model = model,
     effort = effort,
     attachments = files,
-    references = if (this.references) references else emptyList(),
+    references = if (this.references) references else references.filter { it.kind == "browser_tab" },
     agent = backend.takeIf(::validRuntimeId) ?: CODEX_AGENT,
     supportsTurnModelOverride = turnModelOverride,
 )

@@ -97,9 +97,23 @@ internal fun ReferencePicker(
                                 CompositionLocalProvider(LocalContentColor provides if (enabled) palette.accent else palette.subtext) { ChatGlyph(icon) }
                             }
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(entry.title, style = MaterialTheme.typography.bodyMedium, color = if (enabled) palette.text else palette.subtext, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                if (entry.description.isNotBlank()) Text(entry.description, style = MaterialTheme.typography.bodySmall, color = palette.subtext, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                Text(if (!entry.enabled) tr("Disabled on host", "Đã tắt trên máy chủ") else listOf(entry.marker, entry.scope, entry.path).filter { it.isNotBlank() }.joinToString(" · "), style = MaterialTheme.typography.labelSmall, color = palette.subtext, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                if (entry.kind == "browser_tab") {
+                                    Text(
+                                        browserTabDisplayName(entry.title, entry.description, entry.name),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = if (enabled) palette.text else palette.subtext,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    val sub = compactBrowserTabSubtitle(entry.scope, entry.description)
+                                    if (sub.isNotBlank()) {
+                                        Text(sub, style = MaterialTheme.typography.bodySmall, color = palette.subtext, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                } else {
+                                    Text(entry.title, style = MaterialTheme.typography.bodyMedium, color = if (enabled) palette.text else palette.subtext, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    if (entry.description.isNotBlank()) Text(entry.description, style = MaterialTheme.typography.bodySmall, color = palette.subtext, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    Text(if (!entry.enabled) tr("Disabled on host", "Đã tắt trên máy chủ") else listOf(entry.marker, entry.scope, entry.path).filter { it.isNotBlank() }.joinToString(" · "), style = MaterialTheme.typography.labelSmall, color = palette.subtext, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
                             }
                         }
                     }

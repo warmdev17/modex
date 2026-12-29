@@ -286,4 +286,61 @@ class HostComputerTest {
         assertFalse(ctrl.uiState.mcpAgents[0].needsUpdate)
         assertTrue(ctrl.uiState.mcpRegisterNotice.contains("modex-computer"))
     }
+
+    @Test
+    fun browserTargetBlockParsesAndHidesCleanlyAndTabChipsWorkWithoutMarkerText() {
+        val legacy = """
+            @tab:ext-116862-facebook-com xem bài viết này
+
+            [Modex Browser Target]
+            The user tagged these live browser tab(s). Use Modex browser MCP tools targeting the exact tab_id below:
+            - @tab:ext-116862-facebook-com -> tab_id=ext:1168621563 source=extension title="1. (1) \"Facebook\"" url=https://www.facebook.com/story.php?story_fbid=2978599795829994
+        """.trimIndent()
+        val parsedLegacy = parseBrowserTargetBlock(legacy)
+        assertEquals("xem bài viết này", parsedLegacy.cleanText)
+        assertEquals(1, parsedLegacy.tabs.size)
+        assertEquals("chrome", parsedLegacy.tabs[0].brand)
+        assertEquals("""1. (1) "Facebook"""", parsedLegacy.tabs[0].title)
+
+        val withBrand = """
+            Check page
+
+            [Modex Browser Target]
+            Hint:
+            - @tab:ext-9-google-com -> tab_id=ext:9 source=extension brand=brave title="Google" url=https://www.google.com/
+        """.trimIndent()
+        val parsedBrand = parseBrowserTargetBlock(withBrand)
+        assertEquals("Check page", parsedBrand.cleanText)
+        assertEquals("brave", parsedBrand.tabs[0].brand)
+        assertEquals("google.com", browserTabDisplayName("", "https://www.google.com/search?q=hi", "ext-9-google-com"))
+        assertEquals("Brave · google.com", compactBrowserTabSubtitle("Brave", "https://www.google.com/"))
+
+        val q = referenceQuery("Check @tab", 10)!!
+        val (stripped, cursor) = stripReferenceQuery("Check @tab", q)
+        assertEquals("Check", stripped)
+        assertEquals(5, cursor)
+
+        val tabRef = PromptReference(
+            kind = "browser_tab",
+            name = "ext-9-google-com",
+            path = "tab://ext:9",
+            title = "Google",
+            description = "https://www.google.com/",
+            scope = "Brave",
+            enabled = true,
+            marker = "@tab:ext-9-google-com",
+            pluginId = "brave",
+        )
+        assertEquals(1, referencesInText("Check", listOf(tabRef)).size)
+
+        // Antigravity (supportsTurnModelOverride=false, references=false) still forwards browser_tab refs.
+        val agCaps = BackendCapabilities.LegacyCodex.copy(
+            backend = ANTIGRAVITY_AGENT,
+            references = false,
+            turnModelOverride = false,
+        )
+        val agParams = agCaps.supportedTurnStartParams("t1", "Check", "", "", emptyList(), listOf(tabRef))
+        assertEquals(1, agParams.getJSONArray("references").length())
+        assertEquals("browser_tab", agParams.getJSONArray("references").getJSONObject(0).getString("kind"))
+    }
 }

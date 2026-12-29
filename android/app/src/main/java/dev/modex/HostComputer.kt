@@ -75,6 +75,90 @@ internal data class BrowserTab(
 )
 
 @Immutable
+internal data class TaggedBrowserTab(
+    val tabId: String,
+    val source: String = "extension",
+    val brand: String = "chrome",
+    val title: String = "",
+    val url: String = "",
+    val marker: String = "",
+)
+
+internal data class ParsedBrowserTargetPrompt(
+    val cleanText: String,
+    val tabs: List<TaggedBrowserTab>,
+)
+
+internal fun compactBrowserHost(url: String): String {
+    val raw = url.trim()
+    if (raw.isEmpty()) return ""
+    return runCatching {
+        java.net.URI(raw).host?.removePrefix("www.")?.removePrefix("WWW.").orEmpty()
+    }.getOrDefault("")
+}
+
+internal fun browserTabDisplayName(title: String, url: String = "", fallback: String = ""): String {
+    val cleanTitle = title.trim()
+    if (cleanTitle.isNotEmpty()) return cleanTitle
+    val host = compactBrowserHost(url)
+    if (host.isNotEmpty()) return host
+    return fallback.trim().ifEmpty { "Browser tab" }
+}
+
+internal fun compactBrowserTabSubtitle(scope: String, url: String): String =
+    listOf(scope.trim(), compactBrowserHost(url)).filter { it.isNotEmpty() }.joinToString(" · ")
+
+private val browserTargetBlockRegex = Regex("""\r?\n*\[Modex Browser Target\]\r?\n([\s\S]*)$""")
+private val browserTargetLineRegex = Regex(
+    """^- (@tab:[^\s]+)\s*->\s*tab_id=([^\s]+)\s+source=([^\s]+)(?:\s+brand=([^\s]+))?\s+title=("(?:\\.|[^"\\])*")\s+url=(\S+)""",
+    RegexOption.MULTILINE,
+)
+
+private fun unquoteTargetTitle(rawQuoted: String): String {
+    val s = rawQuoted.trim()
+    if (s.length < 2 || !s.startsWith('"') || !s.endsWith('"')) return s
+    return runCatching {
+        JSONObject("""{"t":$s}""").getString("t")
+    }.getOrElse {
+        s.substring(1, s.length - 1).replace("\\\"", "\"").replace("\\\\", "\\")
+    }
+}
+
+internal fun parseBrowserTargetBlock(rawText: String): ParsedBrowserTargetPrompt {
+    if (rawText.isEmpty() || !rawText.contains("[Modex Browser Target]")) {
+        return ParsedBrowserTargetPrompt(rawText, emptyList())
+    }
+    val blockMatch = browserTargetBlockRegex.find(rawText)
+        ?: return ParsedBrowserTargetPrompt(rawText, emptyList())
+    val blockBody = blockMatch.groupValues[1]
+    val tabs = browserTargetLineRegex.findAll(blockBody).map { m ->
+        val marker = m.groupValues[1]
+        val tabId = m.groupValues[2]
+        val source = m.groupValues[3]
+        val explicitBrand = m.groupValues[4].trim().lowercase()
+        val brand = explicitBrand.ifEmpty { if (source == "extension") "chrome" else "internal" }
+        val title = unquoteTargetTitle(m.groupValues[5])
+        val url = m.groupValues[6]
+        TaggedBrowserTab(tabId = tabId, source = source, brand = brand, title = title, url = url, marker = marker)
+    }.toList()
+    if (tabs.isEmpty()) {
+        return ParsedBrowserTargetPrompt(rawText, emptyList())
+    }
+    var clean = rawText.substring(0, blockMatch.range.first)
+    for (tab in tabs) {
+        if (tab.marker.isNotEmpty()) {
+            val markerRegex = Regex("""(^|\s)${Regex.escape(tab.marker)}(?=\s|$)""")
+            clean = markerRegex.replace(clean, "$1")
+        }
+    }
+    clean = clean
+        .replace(Regex("""(?m)^[ \t]+"""), "")
+        .replace(Regex(""" {2,}"""), " ")
+        .trim()
+    return ParsedBrowserTargetPrompt(clean, tabs)
+}
+
+@Immutable
 internal data class BrowserStatus(
     val internalRunning: Boolean = false,
     val extensionConnected: Boolean = false,

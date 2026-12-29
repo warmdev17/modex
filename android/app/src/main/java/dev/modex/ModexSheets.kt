@@ -1188,9 +1188,15 @@ internal fun WorkspaceFilePicker(
                             ) {
                                 BrowserBrandLogo(ref.pluginId.ifBlank { "internal" }, size = 18.dp)
                                 Column(Modifier.weight(1f)) {
-                                    Text(ref.marker, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall, color = palette.accent, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    val sub = listOf(ref.scope, ref.title, ref.description).filter { it.isNotBlank() }.joinToString(" · ")
-                                    if (sub.isNotBlank()) Text(sub, style = MaterialTheme.typography.bodySmall, color = palette.subtext, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        browserTabDisplayName(ref.title, ref.description, ref.name),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = palette.text,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    val sub = compactBrowserTabSubtitle(ref.scope, ref.description)
+                                    if (sub.isNotBlank()) Text(sub, style = MaterialTheme.typography.labelSmall, color = palette.subtext, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
                         }

@@ -11,6 +11,7 @@ internal data class ChatEntry(
     val queuedQuestions: List<QueuedQuestion> = emptyList(), val queuedAnswerIds: List<String> = emptyList(),
     val planProposal: Boolean = false,
     val nativeMessageId: String = "",
+    val browserTabs: List<TaggedBrowserTab> = emptyList(),
 ) {
     fun toJson(): JSONObject = JSONObject().put("id", id).put("role", when (role) { "You" -> "user"; "Codex" -> "assistant"; else -> role })
         .put("activity_item", agentActivity?.toJson()).put("turn_notice", notice?.toJson() ?: JSONObject.NULL).put("turn_id", turnId).put("started_at_ms", startedAtMs ?: JSONObject.NULL).put("duration_ms", durationMs ?: JSONObject.NULL).put("activity", activity)
@@ -192,7 +193,11 @@ internal fun updateChat(entries: List<ChatEntry>, event: String, params: JSONObj
                 }
                 val files = readChatAttachments(item.optJSONArray("attachments")).ifEmpty { recovered.second + images }
                 val user = (previous ?: ChatEntry(id, "You", recovered.first, attachments = files, status = "inProgress"))
-                    .copy(id = id, turnId = turnId)
+                    .copy(
+                        id = id,
+                        turnId = turnId,
+                        browserTabs = if (previous != null && !body.contains("[Modex Browser Target]")) previous.browserTabs else parseBrowserTargetBlock(body).tabs,
+                    )
                 if (replies.isEmpty()) user else user.copy(
                     text = replies.joinToString("\n\n") { "${it.title}\n${it.answer}" },
                     queuedAnswerIds = replies.map { it.id },

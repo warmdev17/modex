@@ -247,6 +247,8 @@ internal fun PromptComposer(
     draftKey: String, referenceCatalog: ReferenceCatalog, referencesLoading: Boolean, referenceStatus: String,
     referencesAvailable: Boolean, referenceEnabled: Boolean, chosenReferences: List<PromptReference>,
     onRefreshReferences: () -> Unit,
+    onRemoveReference: ((PromptReference) -> Unit)? = null,
+    onClearBrowserTabs: (() -> Unit)? = null,
     workspaceFilesAvailable: Boolean, workspaceFiles: List<WorkspaceFile>, workspaceFilesLoading: Boolean,
     workspaceFilesStatus: String, onQueryWorkspaceFiles: (String) -> Unit, onAttachWorkspaceFile: (WorkspaceFile) -> Unit,
     suggestionsEnabled: Boolean, mode: String, modeChanging: Boolean, modeUncertain: Boolean, showMode: Boolean, modeEnabled: Boolean,
@@ -362,6 +364,7 @@ internal fun PromptComposer(
         }
         if (accepted) {
             updateEditor("", TextRange(0))
+            onClearBrowserTabs?.invoke()
         }
     }
     val triggerQueueFromPopover: () -> Unit = {
@@ -734,7 +737,11 @@ internal fun PromptComposer(
                         runCatching { focus.requestFocus() }
                     },
                     onSelectReference = if (referencesAvailable) ({ reference ->
-                        val (text, cursor) = insertReference(textState.text.toString(), activeAt, reference)
+                        val (text, cursor) = if (reference.kind == "browser_tab") {
+                            stripReferenceQuery(textState.text.toString(), activeAt)
+                        } else {
+                            insertReference(textState.text.toString(), activeAt, reference)
+                        }
                         manualReferences = false
                         updateEditor(text, TextRange(cursor.coerceAtMost(text.length)), reference)
                         runCatching { focus.requestFocus() }
@@ -750,7 +757,11 @@ internal fun PromptComposer(
                     onSelect = { reference ->
                         val curSel = textState.selection
                         val range = atQuery ?: ReferenceQuery(curSel.min, curSel.max, "")
-                        val (text, cursor) = insertReference(textState.text.toString(), range, reference)
+                        val (text, cursor) = if (reference.kind == "browser_tab") {
+                            stripReferenceQuery(textState.text.toString(), range)
+                        } else {
+                            insertReference(textState.text.toString(), range, reference)
+                        }
                         manualReferences = false
                         updateEditor(text, TextRange(cursor), reference)
                         runCatching { focus.requestFocus() }
@@ -967,8 +978,12 @@ internal fun PromptComposer(
                         chosenReferences = chosenReferences,
                         scrollState = refScroll,
                         onRemoveReference = { reference ->
-                            val next = removeReferenceMarkers(textState.text.toString(), reference)
-                            updateEditor(next, TextRange(next.length))
+                            if (reference.kind == "browser_tab" && onRemoveReference != null) {
+                                onRemoveReference(reference)
+                            } else {
+                                val next = removeReferenceMarkers(textState.text.toString(), reference)
+                                updateEditor(next, TextRange(next.length))
+                            }
                         },
                     )
                 }

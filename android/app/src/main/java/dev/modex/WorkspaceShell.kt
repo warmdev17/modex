@@ -231,6 +231,23 @@ internal fun ChatWorkspace(
         if (composer.promptDrafts != null) composer.promptDrafts.update(activeDraftThread, next)
         else if (text.isEmpty()) localDrafts.remove(activeDraftThread) else localDrafts[activeDraftThread] = next
     }
+    fun removeReference(target: PromptReference) {
+        val currentDraft = (composer.promptDrafts?.get(activeDraftThread) ?: localDrafts[activeDraftThread]) ?: PromptDraft()
+        val nextRefs = currentDraft.references.filterNot { it.kind == target.kind && it.path == target.path }
+        val next = PromptDraft(currentDraft.text, nextRefs)
+        if (composer.promptDrafts != null) composer.promptDrafts.update(activeDraftThread, next)
+        else if (next.text.isEmpty() && next.references.isEmpty()) localDrafts.remove(activeDraftThread)
+        else localDrafts[activeDraftThread] = next
+    }
+    fun clearBrowserTabs() {
+        val currentDraft = (composer.promptDrafts?.get(activeDraftThread) ?: localDrafts[activeDraftThread]) ?: return
+        val nextRefs = currentDraft.references.filterNot { it.kind == "browser_tab" }
+        if (nextRefs.size == currentDraft.references.size) return
+        val next = PromptDraft(currentDraft.text, nextRefs)
+        if (composer.promptDrafts != null) composer.promptDrafts.update(activeDraftThread, next)
+        else if (next.text.isEmpty() && next.references.isEmpty()) localDrafts.remove(activeDraftThread)
+        else localDrafts[activeDraftThread] = next
+    }
     fun applyEdit(text: String) {
         updatePrompt(text)
         scope.launch { focus.requestFocus(); keyboard?.show() }
@@ -757,6 +774,8 @@ internal fun ChatWorkspace(
                 onOpenNewChat = { openNewChat() },
                 onOpenModel = { openModel() },
                 onUpdatePrompt = { text, ref -> updatePrompt(text, ref) },
+                onRemoveReference = { target -> removeReference(target) },
+                onClearBrowserTabs = { clearBrowserTabs() },
                 onApplyEdit = { applyEdit(it) },
                 defaultEffort = { id -> defaultEffort(id) },
                 emptyChatAgent = emptyChatAgent,
@@ -1143,6 +1162,8 @@ private fun WorkspaceMainScaffold(
     onOpenNewChat: () -> Unit,
     onOpenModel: () -> Unit,
     onUpdatePrompt: (String, PromptReference?) -> Unit,
+    onRemoveReference: (PromptReference) -> Unit = {},
+    onClearBrowserTabs: () -> Unit = {},
     onApplyEdit: (String) -> Unit,
     defaultEffort: (String) -> String,
     emptyChatAgent: String,
@@ -1716,6 +1737,8 @@ private fun WorkspaceMainScaffold(
                 composer.onRefreshReferences()
                 computerBindings.onRefreshStatus()
             },
+            onRemoveReference = onRemoveReference,
+            onClearBrowserTabs = onClearBrowserTabs,
             workspaceFilesAvailable = sessionCapabilities.workspaceFiles && activeWorkspace.isNotBlank() && attachmentsEnabled,
             workspaceFiles = composer.workspaceFiles, workspaceFilesLoading = composer.workspaceFilesLoading,
             workspaceFilesStatus = composer.workspaceFilesStatus,
@@ -1906,7 +1929,11 @@ private fun WorkspaceMainScaffold(
                     activeWorkspace,
                 )
             } else {
-                val activeRefs = if (!sessionCapabilities.references) emptyList() else referencesInText(liveText, chosenReferences)
+                val activeRefs = if (sessionCapabilities.references) {
+                    referencesInText(liveText, chosenReferences)
+                } else {
+                    chosenReferences.filter { it.kind == "browser_tab" }
+                }
                 composer.onSend(
                     liveText,
                     if (!sessionCapabilities.turnModelOverride) "" else runtime.sessionModel,
