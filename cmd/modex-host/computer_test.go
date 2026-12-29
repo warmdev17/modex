@@ -240,7 +240,30 @@ func TestInjectBrowserTabReferencesStripsUnknownKindAndAppendsContext(t *testing
 	if len(p.References) != 1 || p.References[0]["kind"] != "skill" {
 		t.Fatalf("expected browser_tab stripped and skill retained, got %+v", p.References)
 	}
-	if !strings.Contains(p.Text, "[Modex Browser Target]") || !strings.Contains(p.Text, "tab_id=ext:7") {
-		t.Fatalf("expected target block injected into text, got %q", p.Text)
+	if !strings.Contains(p.Text, "[Modex Browser Target]") || !strings.Contains(p.Text, "tab_id=ext:7") || !strings.Contains(p.Text, "brand=chrome") {
+		t.Fatalf("expected target block with brand injected into text, got %q", p.Text)
+	}
+
+	// Chip-only reference (no @tab marker in text) resolves cleanly and strips browser_tab.
+	chipOnly := mustJSON(map[string]any{
+		"thread_id": "t1",
+		"text":      "Check this page for errors",
+		"references": []map[string]any{
+			{"kind": "browser_tab", "name": "ext-7-example-com", "path": "tab://ext:7"},
+		},
+	})
+	chipOut := injectBrowserTabReferences(mgr, chipOnly)
+	var cp struct {
+		Text       string           `json:"text"`
+		References []map[string]any `json:"references"`
+	}
+	if err := json.Unmarshal(chipOut, &cp); err != nil {
+		t.Fatalf("unmarshal chip-only params: %v", err)
+	}
+	if len(cp.References) != 0 {
+		t.Fatalf("expected browser_tab stripped completely, got %+v", cp.References)
+	}
+	if !strings.HasPrefix(cp.Text, "Check this page for errors\n\n[Modex Browser Target]\n") || !strings.Contains(cp.Text, "tab_id=ext:7") || !strings.Contains(cp.Text, "brand=chrome") {
+		t.Fatalf("unexpected chip-only target injection: %q", cp.Text)
 	}
 }
