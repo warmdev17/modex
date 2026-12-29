@@ -26,6 +26,7 @@ internal val COMPUTER_RPC_METHODS: Set<String> = setOf(
     "computer/browser/navigate",
     "computer/browser/close_tab",
     "computer/browser/clear_profile",
+    "computer/browser/connect",
     "computer/view/source",
 )
 
@@ -49,9 +50,20 @@ internal data class ComputerConfig(
 )
 
 @Immutable
+internal data class InstalledBrowser(
+    val id: String,
+    val name: String,
+    val binary: String = "",
+    val manifestInstalled: Boolean = false,
+    val connected: Boolean = false,
+    val tabCount: Int = 0,
+)
+
+@Immutable
 internal data class BrowserTab(
     val id: String,
     val source: String = "internal",
+    val brand: String = "",
     val slug: String,
     val marker: String = "@tab:$slug",
     val title: String = "",
@@ -73,10 +85,24 @@ internal data class BrowserStatus(
     val profileExists: Boolean = false,
     val extensionPath: String = "",
     val extensionInstallCmd: String = "modex browser install-extension",
+    val installedBrowsers: List<InstalledBrowser> = emptyList(),
+    val chromeWebStoreUrl: String = "",
 ) {
     val isLiveBrowser: Boolean
         get() = internalRunning || (extensionConnected && tabs.isNotEmpty())
 }
+
+internal fun browserBrandLabel(brand: String, source: String): String =
+    when (brand.trim().lowercase()) {
+        "chrome", "google-chrome" -> "Chrome"
+        "brave" -> "Brave"
+        "chromium" -> "Chromium"
+        "edge", "msedge" -> "Edge"
+        "vivaldi" -> "Vivaldi"
+        "opera" -> "Opera"
+        "internal" -> "Internal"
+        else -> if (source == "extension") "Chrome" else "Internal"
+    }
 
 @Immutable
 internal data class ComputerToolCheck(
@@ -176,6 +202,7 @@ internal data class ComputerUseUiState(
     val takeoverAlert: ComputerTakeoverAlert? = null,
     val watching: Boolean = false,
     val lastClipboardText: String = "",
+    val browserConnectNotice: String = "",
     val hasLoadedStatus: Boolean = false,
 )
 
@@ -238,10 +265,13 @@ internal fun parseBrowserStatus(obj: JSONObject?): BrowserStatus {
             val id = t.optString("id").trim()
             val slug = t.optString("slug").trim()
             if (id.isEmpty() || slug.isEmpty()) continue
+            val source = if (t.optString("source") == "extension") "extension" else "internal"
+            val rawBrand = t.optString("brand").trim().lowercase()
             add(
                 BrowserTab(
                     id = id,
-                    source = if (t.optString("source") == "extension") "extension" else "internal",
+                    source = source,
+                    brand = rawBrand.ifEmpty { if (source == "extension") "chrome" else "internal" },
                     slug = slug,
                     marker = t.optString("marker").trim().ifEmpty { "@tab:$slug" },
                     title = t.optString("title").trim(),
@@ -249,6 +279,25 @@ internal fun parseBrowserStatus(obj: JSONObject?): BrowserStatus {
                     shared = t.optBoolean("shared", false),
                     attached = t.optBoolean("attached", false),
                     active = t.optBoolean("active", false),
+                ),
+            )
+        }
+    }
+    val browsersArr = obj.optJSONArray("installed_browsers") ?: JSONArray()
+    val installedBrowsers = buildList {
+        for (i in 0 until browsersArr.length()) {
+            val b = browsersArr.optJSONObject(i) ?: continue
+            val bid = b.optString("id").trim()
+            val bname = b.optString("name").trim()
+            if (bid.isEmpty() || bname.isEmpty()) continue
+            add(
+                InstalledBrowser(
+                    id = bid,
+                    name = bname,
+                    binary = b.optString("binary").trim(),
+                    manifestInstalled = b.optBoolean("manifest_installed", false),
+                    connected = b.optBoolean("connected", false),
+                    tabCount = b.optInt("tab_count", 0),
                 ),
             )
         }
@@ -264,18 +313,24 @@ internal fun parseBrowserStatus(obj: JSONObject?): BrowserStatus {
         profileExists = obj.optBoolean("profile_exists", false),
         extensionPath = obj.optString("extension_path").trim(),
         extensionInstallCmd = obj.optString("extension_install_cmd").trim().ifEmpty { "modex browser install-extension" },
+        installedBrowsers = installedBrowsers,
+        chromeWebStoreUrl = obj.optString("chrome_web_store_url").trim(),
     )
 }
 
 internal fun browserTabsToPromptReferences(tabs: List<BrowserTab>): List<PromptReference> =
     tabs.map { tab ->
+        val resolvedBrand = tab.brand.trim().lowercase().ifEmpty {
+            if (tab.source == "extension") "chrome" else "internal"
+        }
         PromptReference(
             kind = "browser_tab",
             name = tab.slug,
             path = "tab://${tab.id}",
             title = tab.title.ifBlank { tab.url.ifBlank { tab.slug } },
             description = tab.url,
-            scope = if (tab.source == "extension") "Chrome" else "Internal",
+            scope = browserBrandLabel(resolvedBrand, tab.source),
+            pluginId = resolvedBrand,
             enabled = true,
             marker = tab.marker,
         )

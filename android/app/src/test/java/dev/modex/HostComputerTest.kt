@@ -173,4 +173,46 @@ class HostComputerTest {
         assertTrue(matchesPromptReferenceQuery(skillRef, "deploy"))
         assertTrue(!matchesPromptReferenceQuery(skillRef, "tab:youtube"))
     }
+
+    @Test
+    fun parseBrowserStatusPreservesBrandsAndInstalledBrowsers() {
+        val raw = JSONObject()
+            .put("internal_running", false)
+            .put("extension_connected", true)
+            .put("extension_clients", 1)
+            .put("view_source", "browser")
+            .put(
+                "tabs",
+                JSONArray().put(
+                    JSONObject()
+                        .put("id", "ext:9")
+                        .put("source", "extension")
+                        .put("brand", "brave")
+                        .put("slug", "ext-9-github-com")
+                        .put("marker", "@tab:ext-9-github-com")
+                        .put("title", "PR")
+                        .put("url", "https://github.com")
+                        .put("shared", true)
+                        .put("attached", true)
+                        .put("active", true),
+                ),
+            )
+            .put(
+                "installed_browsers",
+                JSONArray()
+                    .put(JSONObject().put("id", "chrome").put("name", "Google Chrome").put("manifest_installed", true).put("connected", false).put("tab_count", 0))
+                    .put(JSONObject().put("id", "brave").put("name", "Brave").put("manifest_installed", true).put("connected", true).put("tab_count", 1)),
+            )
+
+        val br = parseBrowserStatus(raw)
+        assertEquals("brave", br.tabs[0].brand)
+        assertEquals(2, br.installedBrowsers.size)
+        assertEquals("Brave", br.installedBrowsers[1].name)
+        assertEquals("Brave", browserBrandLabel("brave", "extension"))
+        assertEquals("Internal", browserBrandLabel("", "internal"))
+
+        val refs = browserTabsToPromptReferences(br.tabs)
+        assertEquals("brave", refs[0].pluginId)
+        assertEquals("Brave", refs[0].scope)
+    }
 }

@@ -176,6 +176,13 @@ internal class ComputerUseController(
         uiState = uiState.copy(busy = true, error = "")
     }
 
+    fun connectBrowser(browserId: String) {
+        if (!isConnected() || !isSupported() || browserId.isBlank()) return
+        val id = onRequest("computer/browser/connect", JSONObject().put("browser_id", browserId), "computer") ?: return
+        pending[id] = "computer/browser/connect"
+        uiState = uiState.copy(busy = true, error = "", browserConnectNotice = "")
+    }
+
     fun setViewSource(source: String, tabId: String = "") {
         if (!isConnected() || !isSupported()) return
         val params = JSONObject().put("source", source).apply {
@@ -316,6 +323,32 @@ internal class ComputerUseController(
                     browser = if (brObj != null) parseBrowserStatus(brObj) else uiState.browser,
                 )
                 if (uiState.watching) fetchFrame(force = true)
+            }
+            "computer/browser/connect" -> {
+                val brObj = res?.optJSONObject("browser")
+                val bName = res?.optString("browser_name").orEmpty().ifBlank { "Browser" }
+                val storeUrl = res?.optString("store_url").orEmpty()
+                val launched = res?.optBoolean("launched", false) == true
+                val notice = when {
+                    storeUrl.isNotBlank() && launched -> trNow(
+                        "Opened $bName to install the Modex extension.",
+                        "Đã mở $bName để cài Modex extension.",
+                    )
+                    launched -> trNow(
+                        "Opened $bName extensions on host · manifest ready.",
+                        "Đã mở trang extensions của $bName trên máy chủ · manifest sẵn sàng.",
+                    )
+                    else -> trNow(
+                        "Manifest registered for $bName.",
+                        "Đã đăng ký manifest cho $bName.",
+                    )
+                }
+                uiState = uiState.copy(
+                    busy = false,
+                    error = "",
+                    browserConnectNotice = notice,
+                    browser = if (brObj != null) parseBrowserStatus(brObj) else uiState.browser,
+                )
             }
             else -> {
                 uiState = uiState.copy(loading = false, busy = false)

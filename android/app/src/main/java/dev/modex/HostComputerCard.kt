@@ -7,6 +7,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -43,6 +44,7 @@ internal fun HostComputerCard(
     onPanicStop: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
     onClearBrowserProfile: () -> Unit = {},
+    onConnectBrowser: (String) -> Unit = {},
 ) {
     if (!supported) return
     val palette = LocalModexPalette.current
@@ -186,24 +188,91 @@ internal fun HostComputerCard(
 
             HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(8.dp)
-                        .clip(CircleShape)
-                        .background(if (state.browser.extensionConnected) palette.success else palette.warning),
-                )
-                Column(modifier = Modifier.weight(1f)) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(if (state.browser.extensionConnected) palette.success else palette.warning),
+                    )
                     Text(
-                        tr("Chrome Companion extension", "Chrome Companion extension"),
+                        tr("Connect browser", "Kết nối trình duyệt"),
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = palette.text,
+                        modifier = Modifier.weight(1f),
                     )
+                    val copyExtDesc = tr("Copy extension path", "Sao chép đường dẫn extension")
+                    IconButton(
+                        onClick = {
+                            val clip = state.browser.extensionPath.ifBlank { state.browser.extensionInstallCmd }
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            cm?.setPrimaryClip(ClipData.newPlainText("modex-browser-ext", clip))
+                        },
+                        modifier = Modifier.size(48.dp).semantics { contentDescription = copyExtDesc },
+                    ) {
+                        ChatGlyph(ChatIcon.Copy, color = palette.accent, glyphSize = 16.dp)
+                    }
+                }
+                if (state.browser.installedBrowsers.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        state.browser.installedBrowsers.forEach { br ->
+                            val sub = when {
+                                br.connected -> tr(
+                                    "Connected · ${br.tabCount} tabs",
+                                    "Đã kết nối · ${br.tabCount} tab",
+                                )
+                                br.manifestInstalled -> tr(
+                                    "Manifest ready · load unpacked",
+                                    "Manifest sẵn sàng · tải unpacked",
+                                )
+                                else -> tr("Tap Connect to register", "Bấm Kết nối để đăng ký")
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                BrowserBrandLogo(br.id, size = 20.dp)
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        br.name,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = palette.text,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        sub,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (br.connected) palette.accent else palette.subtext,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                FilledTonalButton(
+                                    onClick = { onConnectBrowser(br.id) },
+                                    enabled = connected && !state.busy,
+                                    shape = CircleShape,
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                ) {
+                                    Text(
+                                        if (br.connected || br.manifestInstalled) tr("Open", "Mở")
+                                        else tr("Connect", "Kết nối"),
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } else {
                     Text(
                         if (state.browser.extensionConnected) tr("Connected · ${state.browser.tabs.count { it.source == "extension" }} tabs", "Đã kết nối · ${state.browser.tabs.count { it.source == "extension" }} tab")
                         else state.browser.extensionInstallCmd,
@@ -214,15 +283,14 @@ internal fun HostComputerCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                val copyExtDesc = tr("Copy extension install command", "Sao chép lệnh cài extension")
-                IconButton(
-                    onClick = {
-                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                        cm?.setPrimaryClip(ClipData.newPlainText("modex-browser-ext", state.browser.extensionInstallCmd))
-                    },
-                    modifier = Modifier.size(48.dp).semantics { contentDescription = copyExtDesc },
-                ) {
-                    ChatGlyph(ChatIcon.Copy, color = palette.accent, glyphSize = 16.dp)
+                if (state.browserConnectNotice.isNotBlank()) {
+                    Text(
+                        state.browserConnectNotice,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.accent,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
 

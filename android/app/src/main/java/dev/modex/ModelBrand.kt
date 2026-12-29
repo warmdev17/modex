@@ -133,3 +133,36 @@ internal fun AgentLogo(agent: String, size: Dp = 18.dp, tint: Color? = null) {
         )
     }
 }
+
+@Composable
+internal fun BrowserBrandLogo(brand: String, size: Dp = 16.dp) {
+    val palette = LocalModexPalette.current
+    val norm = brand.trim().lowercase()
+    when (norm) {
+        "chrome", "google-chrome" -> Image(
+            painterResource(R.drawable.ic_browser_chrome),
+            contentDescription = null,
+            modifier = Modifier.size(size),
+        )
+        "brave" -> Image(
+            painterResource(R.drawable.ic_browser_brave),
+            contentDescription = null,
+            modifier = Modifier.size(size),
+        )
+        "edge", "msedge" -> Image(
+            painterResource(R.drawable.ic_browser_edge),
+            contentDescription = null,
+            modifier = Modifier.size(size),
+        )
+        "chromium" -> Image(
+            painterResource(R.drawable.ic_browser_chromium),
+            contentDescription = null,
+            modifier = Modifier.size(size),
+        )
+        else -> ChatGlyph(
+            ChatIcon.Computer,
+            color = palette.accent,
+            glyphSize = size,
+        )
+    }
+}

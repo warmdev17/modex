@@ -77,7 +77,11 @@ internal data class BackendCapabilities(
         "computer/status", "computer/config/set", "computer/session/start",
         "computer/session/stop", "computer/session/launch", "computer/frame",
         "computer/stream/set", "computer/input", "computer/takeover/set",
-        "computer/panic_stop", "computer/clipboard/get", "computer/clipboard/set" -> computerUse
+        "computer/panic_stop", "computer/clipboard/get", "computer/clipboard/set",
+        "computer/tabs/list", "computer/browser/start", "computer/browser/stop",
+        "computer/browser/open", "computer/browser/select", "computer/browser/navigate",
+        "computer/browser/close_tab", "computer/browser/clear_profile",
+        "computer/browser/connect", "computer/view/source" -> computerUse
         "accounts/list", "accounts/create", "accounts/switch", "accounts/delete",
         "accounts/login/start", "accounts/login/cancel" -> agentAccounts
         "orchestrator/config/get", "orchestrator/config/set" -> orchestratorConfig

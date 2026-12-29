@@ -887,6 +887,7 @@ class ModexViewModel(application: Application, internal val storageName: String 
     fun navigateBrowserTab(url: String, tabId: String = "") = computerState.navigateBrowserTab(url, tabId)
     fun closeBrowserTab(tabId: String) = computerState.closeBrowserTab(tabId)
     fun clearBrowserProfile() = computerState.clearBrowserProfile()
+    fun connectBrowser(browserId: String) = computerState.connectBrowser(browserId)
     fun setComputerViewSource(source: String, tabId: String = "") = computerState.setViewSource(source, tabId)
     fun dismissComputerTakeoverAlert() = computerState.dismissTakeoverAlert()
 

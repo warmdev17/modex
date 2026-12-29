@@ -287,7 +287,7 @@ internal fun ComputerViewPane(
                         )
                         Text(
                             when {
-                                isBrowserMode && activeTab != null -> "${if (activeTab.source == "extension") "Chrome" else "Internal"} · $stateLabel"
+                                isBrowserMode && activeTab != null -> "${browserBrandLabel(activeTab.brand, activeTab.source)} · $stateLabel"
                                 isBrowserMode -> "${tr("Browser", "Trình duyệt")} · $stateLabel"
                                 session != null -> "${session.display.ifBlank { "sandbox" }} · $stateLabel"
                                 else -> stateLabel
@@ -505,13 +505,7 @@ internal fun ComputerViewPane(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                Text(
-                                    if (tab.source == "extension") "Chrome" else "Int",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = palette.accent,
-                                    maxLines = 1,
-                                )
+                                BrowserBrandLogo(tab.brand.ifBlank { if (tab.source == "extension") "chrome" else "internal" }, size = 14.dp)
                                 Text(
                                     tab.title.ifBlank { tab.url.ifBlank { tab.slug } },
                                     style = MaterialTheme.typography.labelSmall,

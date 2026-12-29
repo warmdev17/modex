@@ -90,12 +90,12 @@ internal fun ReferencePicker(
                     val selectEntryDesc = tr("Select ${entry.kind} ${entry.name}", "Chọn $kindVi ${entry.name}")
                     Surface(onClick = { onSelect(entry) }, enabled = enabled, color = rowBg, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth().semantics { contentDescription = selectEntryDesc }) {
                         Row(Modifier.padding(horizontal = 4.dp, vertical = 8.dp).heightIn(min = 48.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                            val icon = when (entry.kind) {
-                                "browser_tab" -> ChatIcon.Computer
-                                "plugin" -> ChatIcon.Plugin
-                                else -> ChatIcon.Skill
+                            if (entry.kind == "browser_tab") {
+                                BrowserBrandLogo(entry.pluginId.ifBlank { "internal" }, size = 18.dp)
+                            } else {
+                                val icon = if (entry.kind == "plugin") ChatIcon.Plugin else ChatIcon.Skill
+                                CompositionLocalProvider(LocalContentColor provides if (enabled) palette.accent else palette.subtext) { ChatGlyph(icon) }
                             }
-                            CompositionLocalProvider(LocalContentColor provides if (enabled) palette.accent else palette.subtext) { ChatGlyph(icon) }
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(entry.title, style = MaterialTheme.typography.bodyMedium, color = if (enabled) palette.text else palette.subtext, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 if (entry.description.isNotBlank()) Text(entry.description, style = MaterialTheme.typography.bodySmall, color = palette.subtext, maxLines = 2, overflow = TextOverflow.Ellipsis)

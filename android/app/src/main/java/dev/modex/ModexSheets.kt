@@ -1186,7 +1186,7 @@ internal fun WorkspaceFilePicker(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                ChatGlyph(ChatIcon.Computer, color = palette.accent)
+                                BrowserBrandLogo(ref.pluginId.ifBlank { "internal" }, size = 18.dp)
                                 Column(Modifier.weight(1f)) {
                                     Text(ref.marker, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall, color = palette.accent, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     val sub = listOf(ref.scope, ref.title, ref.description).filter { it.isNotBlank() }.joinToString(" · ")
