@@ -75,6 +75,19 @@ internal fun insertReference(text: String, query: ReferenceQuery, reference: Pro
     val cursor = query.start + replacement.length + if (space.isEmpty()) 1 else 0
     return text.replaceRange(query.start, query.end, replacement) to cursor
 }
+internal fun stripReferenceQuery(text: String, query: ReferenceQuery): Pair<String, Int> {
+    val start = query.start.coerceIn(0, text.length)
+    val end = query.end.coerceIn(start, text.length)
+    val before = text.substring(0, start)
+    val after = text.substring(end)
+    val next = when {
+        before.endsWith(" ") && after.startsWith(" ") -> before + after.substring(1)
+        after.isEmpty() -> before.trimEnd(' ', '\t')
+        else -> before + after
+    }
+    val cursor = if (after.isEmpty()) next.length else start.coerceAtMost(next.length)
+    return next to cursor
+}
 private fun referenceRanges(text: String, marker: String): List<IntRange> {
     if (marker.isEmpty()) return emptyList()
     val ranges = mutableListOf<IntRange>()
@@ -89,5 +102,6 @@ private fun referenceRanges(text: String, marker: String): List<IntRange> {
     }
     return ranges
 }
-internal fun referencesInText(text: String, references: List<PromptReference>) = references.filter { referenceRanges(text, it.marker).isNotEmpty() }
+internal fun referencesInText(text: String, references: List<PromptReference>) =
+    references.filter { it.kind == "browser_tab" || referenceRanges(text, it.marker).isNotEmpty() }
 internal fun removeReferenceMarkers(text: String, reference: PromptReference): String = referenceRanges(text, reference.marker).asReversed().fold(text) { value, range -> value.removeRange(range) }

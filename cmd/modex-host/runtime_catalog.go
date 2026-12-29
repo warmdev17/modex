@@ -246,7 +246,7 @@ func readyCapabilitiesWithFeatures(kind string, checkpoints, workspaceGit bool) 
 		out = append(out, "worktrees")
 	}
 	if kind == "codex" {
-		out = append(out, "workers")
+		out = append(out, "workers", "computer_use")
 	}
 	return out
 }

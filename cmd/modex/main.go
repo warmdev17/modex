@@ -48,6 +48,14 @@ func runArgs(ctx context.Context, args []string, deps wrapperDeps) error {
 		return runTUI(ctx, args[1:], deps)
 	case "__desktop-bridge":
 		return runDesktopBridge(ctx, args[1:], deps)
+	case "__computer-mcp":
+		return runComputerMCP(ctx, args[1:], deps)
+	case "computer":
+		return runComputerCommand(ctx, args[1:], deps)
+	case "__browser-bridge":
+		return runBrowserBridge(ctx, args[1:], deps)
+	case "browser":
+		return runBrowserCommand(ctx, args[1:], deps)
 	case "cli":
 		return deps.launchCLI(args[1:])
 	case "agents", "sessions", "threads", "worktrees", "wt", "workers", "wk", "term", "pty", "events":

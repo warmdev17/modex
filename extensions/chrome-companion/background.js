@@ -1,0 +1,814 @@
+'use strict';
+
+importScripts('overlay.js');
+
+const NATIVE_HOST_NAME = 'dev.modex.browser';
+const DEBUGGER_PROTOCOL_VERSION = '1.3';
+const DEFAULT_SETTINGS = {
+  allowTabListing: true,
+  autoAttachOnTarget: true,
+};
+
+let nativePort = null;
+let connected = false;
+let lastError = '';
+let reconnectTimer = null;
+let reconnectDelayMs = 1000;
+let snapshotTimer = null;
+let settings = { ...DEFAULT_SETTINGS };
+let detectedBrand = 'chrome';
+
+async function detectBrowserBrand() {
+  try {
+    if (navigator.brave && typeof navigator.brave.isBrave === 'function') {
+      if (await navigator.brave.isBrave()) return 'brave';
+    }
+  } catch {
+    // Ignore Brave probe errors.
+  }
+  try {
+    const brands = navigator.userAgentData && Array.isArray(navigator.userAgentData.brands)
+      ? navigator.userAgentData.brands.map((b) => String((b && b.brand) || '').toLowerCase())
+      : [];
+    if (brands.some((b) => b.includes('brave'))) return 'brave';
+    if (brands.some((b) => b.includes('microsoft edge') || b.includes('edge'))) return 'edge';
+    if (brands.some((b) => b.includes('vivaldi'))) return 'vivaldi';
+    if (brands.some((b) => b.includes('opera'))) return 'opera';
+    if (brands.some((b) => b.includes('google chrome'))) return 'chrome';
+    if (brands.some((b) => b.includes('chromium'))) return 'chromium';
+  } catch {
+    // Ignore UA-CH errors.
+  }
+  const ua = typeof navigator !== 'undefined' ? String(navigator.userAgent || '') : '';
+  if (/Edg\//i.test(ua)) return 'edge';
+  if (/OPR\//i.test(ua)) return 'opera';
+  if (/Vivaldi/i.test(ua)) return 'vivaldi';
+  if (/Brave/i.test(ua)) return 'brave';
+  if (/Chrome\//i.test(ua)) return 'chrome';
+  return 'chrome';
+}
+
+const sharedTabIds = new Set();
+const attachedTabIds = new Set();
+const overlayTokens = new Map();
+const overlayScriptIds = new Map();
+const userStoppedUntil = new Map();
+const openerByTabId = new Map();
+const USER_STOP_COOLDOWN_MS = 15000;
+const OVERLAY_HEARTBEAT_MS = 4000;
+let overlayHeartbeatTimer = null;
+
+function formatTabError(err, tabId) {
+  const msg = String(err && err.message ? err.message : err);
+  if (/No tab with id/i.test(msg)) {
+    return `tab_closed: tab ${tabId} was closed; call browser_tabs to list currently open tabs`;
+  }
+  return msg;
+}
+
+function generateOverlayToken() {
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return crypto.randomUUID();
+    }
+  } catch {
+    // Fallback below.
+  }
+  return `${Math.random().toString(36).slice(2)}-${Date.now().toString(36)}`;
+}
+
+function withTimeout(promise, ms) {
+  return Promise.race([
+    promise,
+    new Promise((resolve) => setTimeout(resolve, ms)),
+  ]);
+}
+
+function syncOverlayHeartbeat() {
+  if (attachedTabIds.size > 0 && !overlayHeartbeatTimer) {
+    overlayHeartbeatTimer = setInterval(() => {
+      if (attachedTabIds.size === 0) {
+        clearInterval(overlayHeartbeatTimer);
+        overlayHeartbeatTimer = null;
+        return;
+      }
+      const pingExpr = buildOverlayPingScript();
+      for (const tabId of attachedTabIds) {
+        chrome.debugger
+          .sendCommand({ tabId }, 'Runtime.evaluate', { expression: pingExpr, silent: true })
+          .catch(() => {});
+      }
+    }, OVERLAY_HEARTBEAT_MS);
+  } else if (attachedTabIds.size === 0 && overlayHeartbeatTimer) {
+    clearInterval(overlayHeartbeatTimer);
+    overlayHeartbeatTimer = null;
+  }
+}
+
+async function mountControlOverlay(tabId) {
+  let token = overlayTokens.get(tabId);
+  if (!token) {
+    token = generateOverlayToken();
+    overlayTokens.set(tabId, token);
+  }
+  const source = buildOverlayMountScript(token);
+  try {
+    await chrome.debugger.sendCommand({ tabId }, 'Page.enable', {});
+  } catch {
+    // Best-effort.
+  }
+  try {
+    await chrome.debugger.sendCommand({ tabId }, 'Runtime.addBinding', { name: '__modexCompanionStop' });
+  } catch {
+    // Best-effort (may already be registered).
+  }
+  if (!overlayScriptIds.has(tabId)) {
+    try {
+      const added = await chrome.debugger.sendCommand(
+        { tabId },
+        'Page.addScriptToEvaluateOnNewDocument',
+        { source },
+      );
+      if (added && added.identifier) {
+        overlayScriptIds.set(tabId, added.identifier);
+      }
+    } catch {
+      // Best-effort.
+    }
+  }
+  try {
+    await chrome.debugger.sendCommand({ tabId }, 'Runtime.evaluate', { expression: source, silent: true });
+  } catch {
+    // Best-effort; navigation script will mount once ready.
+  }
+  syncOverlayHeartbeat();
+}
+
+async function unmountControlOverlay(tabId) {
+  const scriptId = overlayScriptIds.get(tabId);
+  overlayScriptIds.delete(tabId);
+  overlayTokens.delete(tabId);
+  const tasks = [];
+  if (scriptId) {
+    tasks.push(
+      chrome.debugger
+        .sendCommand({ tabId }, 'Page.removeScriptToEvaluateOnNewDocument', { identifier: scriptId })
+        .catch(() => {}),
+    );
+  }
+  tasks.push(
+    chrome.debugger
+      .sendCommand({ tabId }, 'Runtime.evaluate', { expression: buildOverlayUnmountScript(), silent: true })
+      .catch(() => {}),
+  );
+  await withTimeout(Promise.all(tasks), 250);
+}
+
+function dispatchOverlayEvent(tabId, evt) {
+  if (!attachedTabIds.has(tabId) || !evt) return;
+  chrome.debugger
+    .sendCommand({ tabId }, 'Runtime.evaluate', { expression: buildOverlayEventScript(evt), silent: true })
+    .catch(() => {});
+}
+
+function overlayEventForCDP(cdpMethod, p) {
+  const params = p && typeof p === 'object' ? p : {};
+  switch (cdpMethod) {
+    case 'Input.dispatchMouseEvent': {
+      const kind = String(params.type || '');
+      if (kind === 'mouseMoved') return { type: 'move', x: Number(params.x), y: Number(params.y) };
+      if (kind === 'mousePressed') {
+        return {
+          type: 'click',
+          x: Number(params.x),
+          y: Number(params.y),
+          button: String(params.button || 'left'),
+        };
+      }
+      if (kind === 'mouseWheel') {
+        return {
+          type: 'scroll',
+          x: Number(params.x),
+          y: Number(params.y),
+          dx: Number(params.deltaX || 0),
+          dy: Number(params.deltaY || 0),
+        };
+      }
+      return null;
+    }
+    case 'Input.insertText':
+      return { type: 'type', chars: String(params.text || '').length };
+    case 'Input.dispatchKeyEvent':
+      if (params.type === 'keyDown') return { type: 'key', key: String(params.key || '') };
+      return null;
+    case 'Page.navigate':
+      return { type: 'navigate' };
+    case 'Runtime.evaluate': {
+      const expr = String(params.expression || '');
+      if (expr.includes('__modexOverlay')) return null;
+      if (expr.includes('activeModal') || expr.includes('editableSelector')) {
+        return { type: 'observe' };
+      }
+      return null;
+    }
+    default:
+      return null;
+  }
+}
+
+async function loadSettings() {
+  try {
+    const stored = await chrome.storage.local.get(DEFAULT_SETTINGS);
+    settings = {
+      allowTabListing: stored.allowTabListing !== false,
+      autoAttachOnTarget: stored.autoAttachOnTarget !== false,
+    };
+  } catch {
+    settings = { ...DEFAULT_SETTINGS };
+  }
+  detectedBrand = await detectBrowserBrand();
+}
+
+async function saveSettings(patch) {
+  settings = { ...settings, ...patch };
+  await chrome.storage.local.set(settings);
+  scheduleTabsSnapshot();
+}
+
+function isControllableUrl(url) {
+  if (!url) return false;
+  try {
+    const u = new URL(url);
+    return u.protocol === 'http:' || u.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+function updateBadge() {
+  const count = attachedTabIds.size;
+  chrome.action.setBadgeText({ text: count > 0 ? String(count) : '' });
+  if (count > 0) {
+    chrome.action.setBadgeBackgroundColor({ color: '#89b4fa' });
+    chrome.action.setBadgeTextColor?.({ color: '#11111b' });
+  }
+}
+
+function sendNative(msg) {
+  if (!nativePort) return false;
+  try {
+    nativePort.postMessage(msg);
+    return true;
+  } catch (err) {
+    lastError = String(err && err.message ? err.message : err);
+    return false;
+  }
+}
+
+async function buildTabsList() {
+  const allTabs = await chrome.tabs.query({});
+  const out = [];
+  for (const tab of allTabs) {
+    if (typeof tab.id !== 'number') continue;
+    const isShared = sharedTabIds.has(tab.id);
+    const isAttached = attachedTabIds.has(tab.id);
+    const tabUrl = String(tab.url || tab.pendingUrl || '');
+    if (!isShared && !isAttached) {
+      if (!settings.allowTabListing) continue;
+      if (!isControllableUrl(tabUrl)) continue;
+    }
+    out.push({
+      tab_id: tab.id,
+      opener_tab_id: typeof tab.openerTabId === 'number' ? tab.openerTabId : 0,
+      title: String(tab.title || '').slice(0, 160),
+      url: tabUrl,
+      shared: isShared,
+      attached: isAttached,
+      active: Boolean(tab.active),
+    });
+  }
+  return out;
+}
+
+async function pushTabsSnapshot() {
+  if (!connected) return;
+  const tabs = await buildTabsList();
+  sendNative({ type: 'tabs_snapshot', brand: detectedBrand, tabs });
+}
+
+function scheduleTabsSnapshot() {
+  if (!nativePort && !reconnectTimer) {
+    connectNativeHost();
+  }
+  if (snapshotTimer) clearTimeout(snapshotTimer);
+  snapshotTimer = setTimeout(() => {
+    snapshotTimer = null;
+    pushTabsSnapshot().catch(() => {});
+  }, 120);
+}
+
+async function ensureAttached(tabId, allowAutoAttach) {
+  if (attachedTabIds.has(tabId)) return;
+  if (!sharedTabIds.has(tabId)) {
+    const stoppedUntil = userStoppedUntil.get(tabId) || 0;
+    if (allowAutoAttach && Date.now() < stoppedUntil) {
+      throw new Error('user_stopped: user clicked Stop on this tab; re-share in extension or wait before retrying');
+    }
+    if (!allowAutoAttach || !settings.autoAttachOnTarget) {
+      throw new Error('tab_not_shared: click the Modex extension icon to share this tab first');
+    }
+    let tab;
+    try {
+      tab = await chrome.tabs.get(tabId);
+    } catch (err) {
+      throw new Error(formatTabError(err, tabId));
+    }
+    if (!isControllableUrl(tab.url || '')) {
+      throw new Error('restricted_url: only http and https tabs can be attached');
+    }
+    sharedTabIds.add(tabId);
+  }
+  try {
+    await chrome.debugger.attach({ tabId }, DEBUGGER_PROTOCOL_VERSION);
+  } catch (err) {
+    throw new Error(formatTabError(err, tabId));
+  }
+  attachedTabIds.add(tabId);
+  // Best-effort console/log domain enable so browser_console captures runtime errors immediately.
+  try {
+    await chrome.debugger.sendCommand({ tabId }, 'Runtime.enable', {});
+    await chrome.debugger.sendCommand({ tabId }, 'Log.enable', {});
+  } catch {
+    // Some pages temporarily block domain enable until navigation completes.
+  }
+  await mountControlOverlay(tabId);
+  updateBadge();
+  scheduleTabsSnapshot();
+}
+
+async function detachTab(tabId, reason = '') {
+  sharedTabIds.delete(tabId);
+  if (!attachedTabIds.has(tabId)) {
+    overlayTokens.delete(tabId);
+    overlayScriptIds.delete(tabId);
+    syncOverlayHeartbeat();
+    scheduleTabsSnapshot();
+    return;
+  }
+  await unmountControlOverlay(tabId);
+  attachedTabIds.delete(tabId);
+  syncOverlayHeartbeat();
+  try {
+    await chrome.debugger.detach({ tabId });
+  } catch {
+    // Already detached by Chrome or tab closed.
+  }
+  if (reason) {
+    sendNative({ type: 'detached', tab_id: tabId, reason: String(reason) });
+  }
+  updateBadge();
+  scheduleTabsSnapshot();
+}
+
+async function detachAllTabs() {
+  const ids = Array.from(new Set([...sharedTabIds, ...attachedTabIds]));
+  const wasAttached = Array.from(attachedTabIds);
+  sharedTabIds.clear();
+  await Promise.all(
+    wasAttached.map((tabId) => unmountControlOverlay(tabId).catch(() => {})),
+  );
+  attachedTabIds.clear();
+  overlayTokens.clear();
+  overlayScriptIds.clear();
+  syncOverlayHeartbeat();
+  await Promise.all(
+    ids.map(async (tabId) => {
+      try {
+        await chrome.debugger.detach({ tabId });
+      } catch {
+        // Ignore already-detached tabs.
+      }
+    }),
+  );
+  updateBadge();
+  scheduleTabsSnapshot();
+  return { detached: ids.length };
+}
+
+async function handleHostRequest(msg) {
+  const id = msg.id;
+  const method = msg.method;
+  const params = msg.params || {};
+  const replyOk = (result) => sendNative({ id, result: result ?? {} });
+  const replyErr = (err) => {
+    const tabId = Number(params.tab_id);
+    const text = Number.isInteger(tabId) && tabId > 0 ? formatTabError(err, tabId) : String(err && err.message ? err.message : err);
+    sendNative({ id, error: text });
+  };
+
+  try {
+    switch (method) {
+      case 'list_tabs': {
+        const tabs = await buildTabsList();
+        replyOk({ tabs });
+        return;
+      }
+      case 'attach_tab': {
+        const tabId = Number(params.tab_id);
+        if (!Number.isInteger(tabId) || tabId <= 0) throw new Error('invalid tab_id');
+        if (params.auto === false) {
+          userStoppedUntil.delete(tabId);
+        }
+        await ensureAttached(tabId, params.auto !== false);
+        const tab = await chrome.tabs.get(tabId);
+        replyOk({
+          tab_id: tabId,
+          title: String(tab.title || '').slice(0, 160),
+          url: String(tab.url || ''),
+          shared: true,
+          attached: true,
+          active: Boolean(tab.active),
+        });
+        return;
+      }
+      case 'detach_tab': {
+        const tabId = Number(params.tab_id);
+        if (!Number.isInteger(tabId) || tabId <= 0) throw new Error('invalid tab_id');
+        await detachTab(tabId);
+        replyOk({ detached: true });
+        return;
+      }
+      case 'detach_all': {
+        const out = await detachAllTabs();
+        replyOk(out);
+        return;
+      }
+      case 'open_tab': {
+        const url = String(params.url || '').trim() || 'about:blank';
+        if (url !== 'about:blank' && !isControllableUrl(url)) {
+          throw new Error('invalid_url: only http and https URLs are allowed');
+        }
+        const tab = await chrome.tabs.create({ url, active: params.active !== false });
+        if (typeof tab.id === 'number') {
+          sharedTabIds.add(tab.id);
+          if (isControllableUrl(url)) {
+            try {
+              await ensureAttached(tab.id, true);
+            } catch {
+              // Tab may still be initializing; caller can attach on observe.
+            }
+          }
+          replyOk({
+            tab_id: tab.id,
+            title: String(tab.title || '').slice(0, 160),
+            url: String(tab.url || url),
+            shared: sharedTabIds.has(tab.id),
+            attached: attachedTabIds.has(tab.id),
+            active: Boolean(tab.active),
+          });
+          scheduleTabsSnapshot();
+          return;
+        }
+        throw new Error('failed to create browser tab');
+      }
+      case 'close_tab': {
+        const tabId = Number(params.tab_id);
+        if (!Number.isInteger(tabId) || tabId <= 0) throw new Error('invalid tab_id');
+        await detachTab(tabId);
+        await chrome.tabs.remove(tabId);
+        replyOk({ closed: true });
+        return;
+      }
+      case 'cdp': {
+        const tabId = Number(params.tab_id);
+        const cdpMethod = String(params.method || '').trim();
+        const cdpParams = params.params && typeof params.params === 'object' ? params.params : {};
+        const hideOverlay = Boolean(params.hide_overlay);
+        if (!Number.isInteger(tabId) || tabId <= 0) throw new Error('invalid tab_id');
+        if (!cdpMethod) throw new Error('cdp method is required');
+        await ensureAttached(tabId, true);
+        if (
+          cdpMethod === 'Input.dispatchMouseEvent' &&
+          ['mousePressed', 'mouseReleased', 'mouseWheel'].includes(String(cdpParams.type || ''))
+        ) {
+          await withTimeout(
+            chrome.debugger
+              .sendCommand({ tabId }, 'Runtime.evaluate', {
+                expression: buildOverlayPrepareInputScript(cdpParams.x, cdpParams.y),
+                silent: true,
+              })
+              .catch(() => {}),
+            80,
+          );
+        }
+        const overlayEvt = overlayEventForCDP(cdpMethod, cdpParams);
+        if (overlayEvt) {
+          dispatchOverlayEvent(tabId, overlayEvt);
+        }
+        if (cdpMethod === 'Page.captureScreenshot' && hideOverlay) {
+          await withTimeout(
+            chrome.debugger
+              .sendCommand({ tabId }, 'Runtime.evaluate', {
+                expression: buildOverlayCaptureHideScript(true),
+                awaitPromise: true,
+                silent: true,
+              })
+              .catch(() => {}),
+            120,
+          );
+          try {
+            const result = await chrome.debugger.sendCommand({ tabId }, cdpMethod, cdpParams);
+            replyOk(result || {});
+          } finally {
+            chrome.debugger
+              .sendCommand({ tabId }, 'Runtime.evaluate', {
+                expression: buildOverlayCaptureHideScript(false),
+                silent: true,
+              })
+              .catch(() => {});
+          }
+          return;
+        }
+        const result = await chrome.debugger.sendCommand({ tabId }, cdpMethod, cdpParams);
+        replyOk(result || {});
+        return;
+      }
+      default:
+        replyErr(`unsupported bridge method: ${method}`);
+    }
+  } catch (err) {
+    replyErr(err);
+  }
+}
+
+function connectNativeHost() {
+  if (nativePort) return;
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+  try {
+    const port = chrome.runtime.connectNative(NATIVE_HOST_NAME);
+    nativePort = port;
+    connected = true;
+    lastError = '';
+    reconnectDelayMs = 1000;
+
+    port.onMessage.addListener((msg) => {
+      if (!msg || typeof msg !== 'object') return;
+      if (msg.type === 'pong') return;
+      if (typeof msg.id === 'number' && typeof msg.method === 'string') {
+        handleHostRequest(msg);
+      }
+    });
+
+    port.onDisconnect.addListener(() => {
+      const err = chrome.runtime.lastError;
+      lastError = err ? String(err.message || err) : 'disconnected';
+      nativePort = null;
+      connected = false;
+      scheduleReconnect();
+    });
+
+    sendNative({ type: 'hello', version: chrome.runtime.getManifest().version, brand: detectedBrand, agent: 'chrome-companion' });
+    pushTabsSnapshot().catch(() => {});
+  } catch (err) {
+    lastError = String(err && err.message ? err.message : err);
+    nativePort = null;
+    connected = false;
+    scheduleReconnect();
+  }
+}
+
+function scheduleReconnect() {
+  if (reconnectTimer) return;
+  const delay = reconnectDelayMs;
+  reconnectDelayMs = Math.min(15000, Math.floor(reconnectDelayMs * 1.6));
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    connectNativeHost();
+  }, delay);
+}
+
+chrome.debugger.onEvent.addListener((source, method, params) => {
+  const tabId = source && typeof source.tabId === 'number' ? source.tabId : 0;
+  if (!tabId) return;
+  if (method === 'Runtime.bindingCalled' && params && params.name === '__modexCompanionStop') {
+    const expected = overlayTokens.get(tabId);
+    if (expected && params.payload === expected) {
+      userStoppedUntil.set(tabId, Date.now() + USER_STOP_COOLDOWN_MS);
+      detachTab(tabId, 'user_stop').catch(() => {});
+    }
+    return;
+  }
+  if (method === 'Runtime.consoleAPICalled') {
+    const args = Array.isArray(params && params.args) ? params.args : [];
+    const text = args
+      .map((a) => (a && a.value !== undefined ? String(a.value) : (a && a.description) || ''))
+      .filter(Boolean)
+      .join(' ')
+      .slice(0, 512);
+    if (text) {
+      sendNative({
+        type: 'console_event',
+        tab_id: tabId,
+        level: String((params && params.type) || 'log'),
+        text,
+        timestamp_ms: Date.now(),
+      });
+    }
+  } else if (method === 'Log.entryAdded' && params && params.entry) {
+    sendNative({
+      type: 'console_event',
+      tab_id: tabId,
+      level: String(params.entry.level || 'error'),
+      text: String(params.entry.text || '').slice(0, 512),
+      url: String(params.entry.url || ''),
+      timestamp_ms: Date.now(),
+    });
+  }
+});
+
+chrome.debugger.onDetach.addListener((source, reason) => {
+  const tabId = source && typeof source.tabId === 'number' ? source.tabId : 0;
+  if (!tabId) return;
+  attachedTabIds.delete(tabId);
+  sharedTabIds.delete(tabId);
+  overlayTokens.delete(tabId);
+  overlayScriptIds.delete(tabId);
+  syncOverlayHeartbeat();
+  updateBadge();
+  sendNative({ type: 'detached', tab_id: tabId, reason: String(reason || '') });
+  scheduleTabsSnapshot();
+});
+
+chrome.tabs.onCreated.addListener((tab) => {
+  if (
+    tab &&
+    typeof tab.id === 'number' &&
+    typeof tab.openerTabId === 'number' &&
+    (attachedTabIds.has(tab.openerTabId) || sharedTabIds.has(tab.openerTabId))
+  ) {
+    openerByTabId.set(tab.id, tab.openerTabId);
+    sharedTabIds.add(tab.id);
+    const tabUrl = String(tab.pendingUrl || tab.url || '');
+    sendNative({
+      type: 'tab_opened',
+      tab_id: tab.id,
+      opener_tab_id: tab.openerTabId,
+      title: String(tab.title || '').slice(0, 160),
+      url: tabUrl,
+      active: Boolean(tab.active),
+      timestamp_ms: Date.now(),
+    });
+    pushTabsSnapshot().catch(() => {});
+    if (settings.autoAttachOnTarget && isControllableUrl(tabUrl)) {
+      ensureAttached(tab.id, true).catch(() => {});
+    }
+    return;
+  }
+  scheduleTabsSnapshot();
+});
+chrome.tabs.onRemoved.addListener((tabId) => {
+  const wasShared = sharedTabIds.has(tabId);
+  const wasAttached = attachedTabIds.has(tabId);
+  sharedTabIds.delete(tabId);
+  attachedTabIds.delete(tabId);
+  overlayTokens.delete(tabId);
+  overlayScriptIds.delete(tabId);
+  userStoppedUntil.delete(tabId);
+  openerByTabId.delete(tabId);
+  syncOverlayHeartbeat();
+  updateBadge();
+  sendNative({
+    type: 'tab_closed',
+    tab_id: tabId,
+    was_shared: wasShared,
+    was_attached: wasAttached,
+    timestamp_ms: Date.now(),
+  });
+  pushTabsSnapshot().catch(() => {});
+});
+chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+  if (changeInfo.status === 'complete' && attachedTabIds.has(tabId)) {
+    mountControlOverlay(tabId).catch(() => {});
+  }
+  if (openerByTabId.has(tabId)) {
+    const curUrl = String(changeInfo.url || (tab && (tab.url || tab.pendingUrl)) || '');
+    if (changeInfo.url && isControllableUrl(curUrl)) {
+      sendNative({
+        type: 'tab_opened',
+        tab_id: tabId,
+        opener_tab_id: openerByTabId.get(tabId),
+        title: String((tab && tab.title) || '').slice(0, 160),
+        url: curUrl,
+        active: Boolean(tab && tab.active),
+        timestamp_ms: Date.now(),
+      });
+      if (!attachedTabIds.has(tabId) && settings.autoAttachOnTarget) {
+        ensureAttached(tabId, true).catch(() => {});
+      }
+      pushTabsSnapshot().catch(() => {});
+      return;
+    }
+  }
+  if (changeInfo.url || changeInfo.title || changeInfo.status === 'complete') {
+    scheduleTabsSnapshot();
+  }
+});
+chrome.tabs.onActivated.addListener(() => scheduleTabsSnapshot());
+
+chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+  (async () => {
+    if (!msg || typeof msg !== 'object') {
+      sendResponse({ ok: false });
+      return;
+    }
+    switch (msg.type) {
+      case 'get_popup_state': {
+        if (!nativePort) {
+          reconnectDelayMs = 1000;
+          connectNativeHost();
+        }
+        const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
+        const sharedTabs = [];
+        for (const tabId of new Set([...sharedTabIds, ...attachedTabIds])) {
+          try {
+            const tab = await chrome.tabs.get(tabId);
+            sharedTabs.push({
+              tab_id: tabId,
+              title: String(tab.title || tab.url || `Tab ${tabId}`).slice(0, 80),
+              url: String(tab.url || ''),
+              attached: attachedTabIds.has(tabId),
+            });
+          } catch {
+            sharedTabIds.delete(tabId);
+            attachedTabIds.delete(tabId);
+          }
+        }
+        sendResponse({
+          ok: true,
+          connected,
+          lastError,
+          settings,
+          activeTab: activeTab
+            ? {
+                tab_id: activeTab.id,
+                title: String(activeTab.title || '').slice(0, 80),
+                url: String(activeTab.url || ''),
+                controllable: isControllableUrl(activeTab.url || ''),
+                shared: sharedTabIds.has(activeTab.id),
+                attached: attachedTabIds.has(activeTab.id),
+              }
+            : null,
+          sharedTabs,
+        });
+        return;
+      }
+      case 'toggle_share_active': {
+        const tabId = Number(msg.tab_id);
+        if (!Number.isInteger(tabId) || tabId <= 0) {
+          sendResponse({ ok: false, error: 'invalid tab_id' });
+          return;
+        }
+        if (sharedTabIds.has(tabId) || attachedTabIds.has(tabId)) {
+          await detachTab(tabId);
+        } else {
+          userStoppedUntil.delete(tabId);
+          sharedTabIds.add(tabId);
+          await ensureAttached(tabId, true);
+        }
+        sendResponse({ ok: true });
+        return;
+      }
+      case 'detach_tab': {
+        await detachTab(Number(msg.tab_id));
+        sendResponse({ ok: true });
+        return;
+      }
+      case 'detach_all': {
+        await detachAllTabs();
+        sendResponse({ ok: true });
+        return;
+      }
+      case 'update_settings': {
+        await saveSettings(msg.patch || {});
+        sendResponse({ ok: true, settings });
+        return;
+      }
+      case 'reconnect': {
+        reconnectDelayMs = 1000;
+        connectNativeHost();
+        sendResponse({ ok: true });
+        return;
+      }
+      default:
+        sendResponse({ ok: false });
+    }
+  })().catch((err) => sendResponse({ ok: false, error: String(err && err.message ? err.message : err) }));
+  return true;
+});
+
+loadSettings().finally(() => {
+  connectNativeHost();
+});

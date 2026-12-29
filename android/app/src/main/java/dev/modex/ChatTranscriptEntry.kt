@@ -43,8 +43,12 @@ internal fun ChatTranscriptEntry(
     suppressWorkTimer: Boolean = false,
 ) {
     val palette = LocalModexPalette.current
+    val parsedUserBrowser = remember(entry.role, entry.text) {
+        if (entry.role == "You") parseBrowserTargetBlock(entry.text) else ParsedBrowserTargetPrompt(entry.text, emptyList())
+    }
+    val actionText = if (entry.role == "You") parsedUserBrowser.cleanText else entry.text
     MessageActions(
-        text = entry.text,
+        text = actionText,
         onEdit = onEdit,
         onForkFromHere = onForkFromHere,
         isBookmarked = isBookmarked,
@@ -79,9 +83,44 @@ internal fun ChatTranscriptEntry(
                                     }
                                 }
                             }
-                            if (entry.text.isNotBlank()) {
+                            val mergedBrowserTabs = remember(entry.browserTabs, parsedUserBrowser.tabs) {
+                                (entry.browserTabs + parsedUserBrowser.tabs).distinctBy {
+                                    it.tabId.ifBlank { it.marker.ifBlank { it.title } }
+                                }
+                            }
+                            if (mergedBrowserTabs.isNotEmpty()) {
+                                val tabScroll = rememberScrollState()
+                                Row(
+                                    Modifier.fillMaxWidth().yieldSidebarSwipe(tabScroll).horizontalScroll(tabScroll),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    mergedBrowserTabs.forEach { tab ->
+                                        val tabLabel = browserTabDisplayName(tab.title, tab.url, tab.tabId)
+                                        Row(
+                                            modifier = Modifier
+                                                .widthIn(max = 240.dp)
+                                                .clip(androidx.compose.foundation.shape.CircleShape)
+                                                .background(palette.base.copy(alpha = if (palette.isDark) 0.50f else 0.72f))
+                                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            BrowserBrandLogo(tab.brand.ifBlank { "chrome" }, size = 14.dp)
+                                            Text(
+                                                tabLabel,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = palette.text,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            if (parsedUserBrowser.cleanText.isNotBlank()) {
                                 MarkdownMessage(
-                                    text = entry.text,
+                                    text = parsedUserBrowser.cleanText,
                                     selectable = false,
                                     workspace = workspace,
                                     onOpenFile = onOpenFile,

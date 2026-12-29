@@ -327,3 +327,110 @@ export function ModelIcon({
     </svg>
   );
 }
+
+export function BrowserBrandIcon({
+  brand = 'internal',
+  size = 14,
+}: {
+  brand?: string;
+  size?: number;
+}) {
+  const uid = useId().replace(/:/g, '');
+  const norm = (brand || 'internal').trim().toLowerCase();
+
+  if (norm === 'chrome' || norm === 'google-chrome') {
+    return (
+      <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" data-browser-brand="chrome" style={{ flexShrink: 0 }}>
+        <path fill="#EA4335" d="M12 2a10 10 0 0 1 8.66 5H12a5 5 0 0 0-4.33 2.5L4.04 5.95A9.98 9.98 0 0 1 12 2z" />
+        <path fill="#FBBC05" d="M20.66 7A10 10 0 0 1 12 22l4.33-7.5A5 5 0 0 0 17 12c0-1.92-1.08-3.58-2.66-4.42L20.66 7z" />
+        <path fill="#34A853" d="M12 22a10 10 0 0 1-7.96-16.05l3.63 6.3A5 5 0 0 0 12 17a4.96 4.96 0 0 0 4.33-2.5L12 22z" />
+        <circle cx="12" cy="12" r="4.6" fill="#FFFFFF" />
+        <circle cx="12" cy="12" r="3.6" fill="#4285F4" />
+      </svg>
+    );
+  }
+
+  if (norm === 'brave') {
+    const gradId = `brave-g-${uid}`;
+    return (
+      <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" data-browser-brand="brave" style={{ flexShrink: 0 }}>
+        <defs>
+          <linearGradient id={gradId} x1="4" y1="2" x2="20" y2="22" gradientUnits="userSpaceOnUse">
+            <stop offset="0" stopColor="#FB542B" />
+            <stop offset="1" stopColor="#FF2000" />
+          </linearGradient>
+        </defs>
+        <path
+          fill={`url(#${gradId})`}
+          d="M12 1.8l3.1 1.6h3.2l1.4 3.2-1.1 2.9.6 2.7-1.6 5.1-3.2 3.1-2.4 1.8-2.4-1.8-3.2-3.1-1.6-5.1.6-2.7-1.1-2.9 1.4-3.2h3.2L12 1.8z"
+        />
+        <path
+          fill="#FFFFFF"
+          d="M12 5.4l3.6 1.5 1.1 2.3-2.1 1.1-1.4-.5-.4 2.4 1.9 2.2-1.3 2.5L12 18.1l-1.4-1.2-1.3-2.5 1.9-2.2-.4-2.4-1.4.5-2.1-1.1 1.1-2.3L12 5.4z"
+        />
+        <path fill="#FB542B" d="M12 12.6l1.7.8-.7 1.3h-2l-.7-1.3 1.7-.8z" />
+      </svg>
+    );
+  }
+
+  if (norm === 'chromium') {
+    return (
+      <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" data-browser-brand="chromium" style={{ flexShrink: 0 }}>
+        <path fill="#1967D2" d="M12 2a10 10 0 0 1 8.66 5H12a5 5 0 0 0-4.33 2.5L4.04 5.95A9.98 9.98 0 0 1 12 2z" />
+        <path fill="#AECBFA" d="M20.66 7A10 10 0 0 1 12 22l4.33-7.5A5 5 0 0 0 17 12c0-1.92-1.08-3.58-2.66-4.42L20.66 7z" />
+        <path fill="#669DF6" d="M12 22a10 10 0 0 1-7.96-16.05l3.63 6.3A5 5 0 0 0 12 17a4.96 4.96 0 0 0 4.33-2.5L12 22z" />
+        <circle cx="12" cy="12" r="4.6" fill="#FFFFFF" />
+        <circle cx="12" cy="12" r="3.6" fill="#4285F4" />
+      </svg>
+    );
+  }
+
+  if (norm === 'edge' || norm === 'msedge') {
+    const gradId = `edge-g-${uid}`;
+    return (
+      <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" data-browser-brand="edge" style={{ flexShrink: 0 }}>
+        <defs>
+          <linearGradient id={gradId} x1="3" y1="3" x2="21" y2="21" gradientUnits="userSpaceOnUse">
+            <stop offset="0" stopColor="#0C59A4" />
+            <stop offset="0.55" stopColor="#0078D4" />
+            <stop offset="1" stopColor="#35C1F1" />
+          </linearGradient>
+        </defs>
+        <path
+          fill={`url(#${gradId})`}
+          d="M12 2C6.48 2 2 6.48 2 12c0 4.2 2.6 7.8 6.28 9.28A7.3 7.3 0 0 1 7.2 17.5c0-3.3 2.3-5.9 5.5-5.9 1.9 0 3.3.9 3.8 2.1h5.35c.1-.56.15-1.12.15-1.7 0-5.52-4.48-10-10-10z"
+        />
+        <path
+          fill="#2ECC71"
+          fillOpacity="0.92"
+          d="M12 22c3.56 0 6.68-1.86 8.45-4.66-1.9.72-4.4.96-6.95.22-2.7-.78-4.5-2.6-4.7-4.8-.18-2 .9-3.9 2.9-4.7-4.2.3-6.9 3.6-6.9 7.2 0 3.2 2.1 5.9 5.2 6.74.65.17 1.32.26 2 .26z"
+        />
+      </svg>
+    );
+  }
+
+  if (norm === 'vivaldi') {
+    return (
+      <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" data-browser-brand="vivaldi" style={{ flexShrink: 0 }}>
+        <circle cx="12" cy="12" r="10" fill="#EF3939" />
+        <path fill="#FFFFFF" d="M7.2 8.2a1.2 1.2 0 0 1 2.2-.65l3.05 5.3a1.45 1.45 0 0 0 2.55-.05l1.6-3a1.15 1.15 0 0 1 2.02 1.1l-4.5 7.9a2.1 2.1 0 0 1-3.64 0L7.2 8.2z" />
+      </svg>
+    );
+  }
+
+  if (norm === 'opera') {
+    return (
+      <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" data-browser-brand="opera" style={{ flexShrink: 0 }}>
+        <circle cx="12" cy="12" r="10" fill="#FF1B2D" />
+        <ellipse cx="12" cy="12" rx="4.2" ry="6.2" fill="var(--mx-mantle, #1E1E2E)" />
+      </svg>
+    );
+  }
+
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" data-browser-brand="internal" style={{ flexShrink: 0, color: 'var(--mx-accent)' }}>
+      <circle cx="12" cy="12" r="9.2" stroke="currentColor" strokeWidth="1.8" />
+      <path d="M2.8 12h18.4M12 2.8a13.5 13.5 0 0 1 0 18.4M12 2.8a13.5 13.5 0 0 0 0 18.4" stroke="currentColor" strokeWidth="1.5" />
+    </svg>
+  );
+}

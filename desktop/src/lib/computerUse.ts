@@ -1,0 +1,452 @@
+export type ComputerSessionState = 'idle' | 'running' | 'takeover' | 'frozen' | 'stopped';
+export type BrowserSource = 'extension' | 'internal';
+export type BrowserBrand = 'chrome' | 'brave' | 'chromium' | 'edge' | 'vivaldi' | 'opera' | 'internal';
+export type ComputerViewSource = 'sandbox' | 'browser';
+
+export interface InstalledBrowser {
+  id: string;
+  name: string;
+  binary: string;
+  manifest_installed: boolean;
+  connected: boolean;
+  tab_count: number;
+}
+
+export interface BrowserConnectResult {
+  ok: boolean;
+  browser_id: string;
+  browser_name: string;
+  manifest_installed: boolean;
+  launched: boolean;
+  opened_url?: string;
+  extension_path?: string;
+  store_url?: string;
+  browser?: BrowserStatus;
+}
+
+export interface BrowserTab {
+  id: string;
+  source: BrowserSource;
+  brand?: string;
+  slug: string;
+  marker: string;
+  title: string;
+  url: string;
+  shared: boolean;
+  attached: boolean;
+  active: boolean;
+}
+
+export interface TaggedBrowserTab {
+  tabId: string;
+  source: string;
+  brand: string;
+  title: string;
+  url: string;
+  marker: string;
+}
+
+export function compactBrowserHost(url?: string): string {
+  const raw = (url || '').trim();
+  if (!raw) return '';
+  try {
+    const u = new URL(raw);
+    return u.hostname.replace(/^www\./i, '');
+  } catch {
+    return '';
+  }
+}
+
+export function browserTabDisplayName(title?: string, url?: string, fallback?: string): string {
+  const cleanTitle = (title || '').trim();
+  if (cleanTitle) return cleanTitle;
+  const host = compactBrowserHost(url);
+  if (host) return host;
+  return (fallback || '').trim() || 'Browser tab';
+}
+
+function unquoteTargetTitle(rawQuoted: string): string {
+  const s = rawQuoted.trim();
+  if (!s.startsWith('"') || !s.endsWith('"')) return s;
+  try {
+    return String(JSON.parse(s));
+  } catch {
+    return s.slice(1, -1).replace(/\\"/g, '"').replace(/\\\\/g, '\\');
+  }
+}
+
+const BROWSER_TARGET_BLOCK_RE = /\r?\n*\[Modex Browser Target\]\r?\n([\s\S]*)$/;
+const BROWSER_TARGET_LINE_RE =
+  /^- (@tab:[^\s]+)\s*->\s*tab_id=([^\s]+)\s+source=([^\s]+)(?:\s+brand=([^\s]+))?\s+title=("(?:\\.|[^"\\])*")\s+url=(\S*)/gm;
+
+function escapeRegexLiteral(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+export function parseBrowserTargetBlock(rawText: string): { cleanText: string; tabs: TaggedBrowserTab[] } {
+  if (!rawText || !rawText.includes('[Modex Browser Target]')) {
+    return { cleanText: rawText, tabs: [] };
+  }
+  const match = BROWSER_TARGET_BLOCK_RE.exec(rawText);
+  if (!match) {
+    return { cleanText: rawText, tabs: [] };
+  }
+  const blockBody = match[1] || '';
+  const tabs: TaggedBrowserTab[] = [];
+  BROWSER_TARGET_LINE_RE.lastIndex = 0;
+  let lineMatch: RegExpExecArray | null;
+  while ((lineMatch = BROWSER_TARGET_LINE_RE.exec(blockBody)) !== null) {
+    const marker = lineMatch[1];
+    const tabId = lineMatch[2];
+    const source = lineMatch[3];
+    const explicitBrand = (lineMatch[4] || '').trim().toLowerCase();
+    const brand = explicitBrand || (source === 'extension' ? 'chrome' : 'internal');
+    const title = unquoteTargetTitle(lineMatch[5]);
+    const url = lineMatch[6];
+    tabs.push({ tabId, source, brand, title, url, marker });
+  }
+  if (tabs.length === 0) {
+    return { cleanText: rawText, tabs: [] };
+  }
+  let cleanText = rawText.slice(0, match.index);
+  for (const tab of tabs) {
+    if (!tab.marker) continue;
+    const markerRe = new RegExp(`(^|\\s)${escapeRegexLiteral(tab.marker)}(?=\\s|$)`, 'g');
+    cleanText = cleanText.replace(markerRe, '$1');
+  }
+  cleanText = cleanText.replace(/^[ \t]+/gm, (ws, offset, str) => {
+    // Only strip accidental leading spaces on lines where a marker used to sit at start.
+    return offset === 0 || str[offset - 1] === '\n' ? '' : ws;
+  });
+  cleanText = cleanText.replace(/ {2,}/g, ' ').trim();
+  return { cleanText, tabs };
+}
+
+export interface BrowserStatus {
+  internal_running: boolean;
+  extension_connected: boolean;
+  extension_clients: number;
+  active_tab_id?: string;
+  view_source: ComputerViewSource;
+  tabs: BrowserTab[];
+  persistent_profile: boolean;
+  profile_exists: boolean;
+  extension_path?: string;
+  extension_install_cmd?: string;
+  installed_browsers?: InstalledBrowser[];
+  chrome_web_store_url?: string;
+}
+
+export function browserBrandLabel(brand?: string, source?: BrowserSource): string {
+  const norm = (brand || '').trim().toLowerCase();
+  switch (norm) {
+    case 'chrome':
+    case 'google-chrome':
+      return 'Chrome';
+    case 'brave':
+      return 'Brave';
+    case 'chromium':
+      return 'Chromium';
+    case 'edge':
+    case 'msedge':
+      return 'Edge';
+    case 'vivaldi':
+      return 'Vivaldi';
+    case 'opera':
+      return 'Opera';
+    case 'internal':
+      return 'Internal';
+    default:
+      return source === 'extension' ? 'Chrome' : 'Internal';
+  }
+}
+
+export interface ComputerUseConfig {
+  enabled: boolean;
+  width: number;
+  height: number;
+  idle_timeout_sec: number;
+  max_steps_per_turn: number;
+  rate_limit_per_sec: number;
+  use_window_manager: boolean;
+  stream_max_fps: number;
+  stream_idle_fps: number;
+  stream_jpeg_quality: number;
+  max_frame_bytes: number;
+  persistent_browser_profile?: boolean;
+  browser_extension_enabled?: boolean;
+}
+
+export interface ComputerUseConfigPatch {
+  enabled?: boolean;
+  width?: number;
+  height?: number;
+  idle_timeout_sec?: number;
+  max_steps_per_turn?: number;
+  rate_limit_per_sec?: number;
+  use_window_manager?: boolean;
+  stream_max_fps?: number;
+  stream_idle_fps?: number;
+  stream_jpeg_quality?: number;
+  max_frame_bytes?: number;
+  persistent_browser_profile?: boolean;
+  browser_extension_enabled?: boolean;
+}
+
+export interface ComputerUseToolCheck {
+  name: string;
+  available: boolean;
+  path?: string;
+  required: boolean;
+  install_hint?: string;
+}
+
+export interface ComputerUseDiagnostics {
+  os: string;
+  ready: boolean;
+  reason?: string;
+  tools: ComputerUseToolCheck[];
+}
+
+export interface ComputerUseAppInfo {
+  id: string;
+  preset: string;
+  executable: string;
+  label: string;
+  pid: number;
+  url?: string;
+  started_at: number;
+}
+
+export interface ComputerUseSession {
+  id: string;
+  mode: string;
+  state: ComputerSessionState;
+  display?: string;
+  width: number;
+  height: number;
+  lease_owner: string;
+  window_manager?: string;
+  started_at: number;
+  last_activity_at: number;
+  action_count: number;
+  step_count: number;
+  viewer_count: number;
+  stream_paused: boolean;
+  takeover_reason?: string;
+  apps?: ComputerUseAppInfo[];
+}
+
+export interface ComputerUseFrame {
+  seq: number;
+  session_id: string;
+  mime_type: string;
+  width: number;
+  height: number;
+  data_base64: string;
+  byte_size: number;
+  timestamp_ms: number;
+}
+
+export interface ComputerUseAction {
+  seq: number;
+  session_id: string;
+  actor: string;
+  kind: string;
+  x: number;
+  y: number;
+  summary: string;
+  thumbnail_base64?: string;
+  timestamp_ms: number;
+}
+
+export interface ComputerUseMCPCommand {
+  command: string;
+  args: string[];
+}
+
+export interface ComputerUseMCPAgentStatus {
+  agent: string;
+  label: string;
+  installed: boolean;
+  registered: boolean;
+  disabled?: boolean;
+  needs_update?: boolean;
+  config_path?: string;
+  error?: string;
+}
+
+export interface ComputerUseMCPRegisterResult {
+  ok: boolean;
+  agent: string;
+  enabled: boolean;
+  changed: string[];
+  note: string;
+  agents: ComputerUseMCPAgentStatus[];
+}
+
+export interface ComputerUseStatus {
+  config: ComputerUseConfig;
+  config_warning?: string;
+  diagnostics: ComputerUseDiagnostics;
+  session: ComputerUseSession | null;
+  browser?: BrowserStatus;
+  mcp_command?: ComputerUseMCPCommand | null;
+  mcp_agents?: ComputerUseMCPAgentStatus[];
+  recent_actions: ComputerUseAction[];
+}
+
+export interface ComputerUseTakeoverAlert {
+  session_id: string;
+  reason: string;
+  timestamp_ms: number;
+}
+
+export interface ComputerUseInputRequest {
+  kind: 'click' | 'double_click' | 'right_click' | 'move' | 'drag' | 'type' | 'key' | 'scroll';
+  x?: number;
+  y?: number;
+  x2?: number;
+  y2?: number;
+  button?: 'left' | 'middle' | 'right';
+  count?: number;
+  text?: string;
+  keys?: string;
+  delta_x?: number;
+  delta_y?: number;
+}
+
+export function mapClientPointToNorm(
+  offsetX: number,
+  offsetY: number,
+  rectWidth: number,
+  rectHeight: number,
+): { x: number; y: number } | null {
+  if (!Number.isFinite(offsetX) || !Number.isFinite(offsetY) || rectWidth <= 0 || rectHeight <= 0) {
+    return null;
+  }
+  const rx = Math.max(0, Math.min(1, offsetX / rectWidth));
+  const ry = Math.max(0, Math.min(1, offsetY / rectHeight));
+  return {
+    x: Math.round(rx * 1000),
+    y: Math.round(ry * 1000),
+  };
+}
+
+export function formatComputerMcpCommand(cmd?: ComputerUseMCPCommand | null): string {
+  if (!cmd || !cmd.command) return '';
+  return [cmd.command, ...(cmd.args ?? [])].join(' ');
+}
+
+export function parseBrowserStatus(raw: unknown): BrowserStatus | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const obj = raw as Record<string, unknown>;
+  const rawTabs = Array.isArray(obj.tabs) ? obj.tabs : [];
+  const tabs: BrowserTab[] = rawTabs
+    .filter((t): t is Record<string, unknown> => Boolean(t && typeof t === 'object'))
+    .map((t): BrowserTab => {
+      const id = typeof t.id === 'string' ? t.id : '';
+      const slug = typeof t.slug === 'string' ? t.slug : '';
+      const source: BrowserSource = t.source === 'extension' ? 'extension' : 'internal';
+      const brand =
+        typeof t.brand === 'string' && t.brand.trim()
+          ? t.brand.trim().toLowerCase()
+          : source === 'extension'
+            ? 'chrome'
+            : 'internal';
+      return {
+        id,
+        source,
+        brand,
+        slug,
+        marker: typeof t.marker === 'string' && t.marker ? t.marker : `@tab:${slug}`,
+        title: typeof t.title === 'string' ? t.title : '',
+        url: typeof t.url === 'string' ? t.url : '',
+        shared: Boolean(t.shared),
+        attached: Boolean(t.attached),
+        active: Boolean(t.active),
+      };
+    })
+    .filter((t) => Boolean(t.id && t.slug));
+  const rawBrowsers = Array.isArray(obj.installed_browsers) ? obj.installed_browsers : [];
+  const installed_browsers: InstalledBrowser[] = rawBrowsers
+    .filter((b): b is Record<string, unknown> => Boolean(b && typeof b === 'object'))
+    .map((b) => ({
+      id: typeof b.id === 'string' ? b.id : '',
+      name: typeof b.name === 'string' ? b.name : '',
+      binary: typeof b.binary === 'string' ? b.binary : '',
+      manifest_installed: Boolean(b.manifest_installed),
+      connected: Boolean(b.connected),
+      tab_count: typeof b.tab_count === 'number' ? b.tab_count : 0,
+    }))
+    .filter((b) => Boolean(b.id && b.name));
+  return {
+    internal_running: Boolean(obj.internal_running),
+    extension_connected: Boolean(obj.extension_connected),
+    extension_clients: typeof obj.extension_clients === 'number' ? obj.extension_clients : 0,
+    active_tab_id: typeof obj.active_tab_id === 'string' ? obj.active_tab_id : undefined,
+    view_source: obj.view_source === 'browser' ? 'browser' : 'sandbox',
+    tabs,
+    persistent_profile: obj.persistent_profile !== false,
+    profile_exists: Boolean(obj.profile_exists),
+    extension_path: typeof obj.extension_path === 'string' ? obj.extension_path : undefined,
+    extension_install_cmd:
+      typeof obj.extension_install_cmd === 'string' ? obj.extension_install_cmd : undefined,
+    installed_browsers,
+    chrome_web_store_url:
+      typeof obj.chrome_web_store_url === 'string' && obj.chrome_web_store_url.trim()
+        ? obj.chrome_web_store_url.trim()
+        : undefined,
+  };
+}
+
+export function parseComputerMCPAgents(raw: unknown): ComputerUseMCPAgentStatus[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+    .map((item) => ({
+      agent: typeof item.agent === 'string' ? item.agent : '',
+      label: typeof item.label === 'string' ? item.label : '',
+      installed: Boolean(item.installed),
+      registered: Boolean(item.registered),
+      disabled: Boolean(item.disabled),
+      needs_update: Boolean(item.needs_update),
+      config_path: typeof item.config_path === 'string' ? item.config_path : undefined,
+      error: typeof item.error === 'string' ? item.error : undefined,
+    }))
+    .filter((item) => Boolean(item.agent && item.label));
+}
+
+export function parseComputerStatus(raw: unknown): ComputerUseStatus | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const cfg = obj.config as ComputerUseConfig | undefined;
+  const diag = obj.diagnostics as ComputerUseDiagnostics | undefined;
+  if (!cfg || !diag) return null;
+  const rawActions = Array.isArray(obj.recent_actions) ? obj.recent_actions : [];
+  return {
+    config: cfg,
+    config_warning: typeof obj.config_warning === 'string' ? obj.config_warning : undefined,
+    diagnostics: {
+      os: typeof diag.os === 'string' ? diag.os : '',
+      ready: Boolean(diag.ready),
+      reason: typeof diag.reason === 'string' ? diag.reason : undefined,
+      tools: Array.isArray(diag.tools) ? diag.tools : [],
+    },
+    session: obj.session && typeof obj.session === 'object' ? (obj.session as ComputerUseSession) : null,
+    browser: parseBrowserStatus(obj.browser),
+    mcp_command:
+      obj.mcp_command && typeof obj.mcp_command === 'object' ? (obj.mcp_command as ComputerUseMCPCommand) : null,
+    mcp_agents: parseComputerMCPAgents(obj.mcp_agents),
+    recent_actions: rawActions.slice(-40) as ComputerUseAction[],
+  };
+}
+
+export const COMPUTER_QUICK_KEYS: ReadonlyArray<{ label: string; keys: string }> = [
+  { label: 'Esc', keys: 'Escape' },
+  { label: 'Tab', keys: 'Tab' },
+  { label: 'Enter', keys: 'Return' },
+  { label: 'Bksp', keys: 'BackSpace' },
+  { label: 'Ctrl+C', keys: 'ctrl+c' },
+  { label: 'Ctrl+L', keys: 'ctrl+l' },
+];

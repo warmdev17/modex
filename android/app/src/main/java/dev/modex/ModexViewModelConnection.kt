@@ -615,6 +615,7 @@ internal fun ModexViewModel.sleepForBackgroundIdleImpl() {
     hostOps.resetHostUpdateState()
     hostOps.resetHostDoctorState()
     hostOps.resetHostExtensionsState()
+    computerState.resetOnDisconnect()
     invalidateSessionRequestsImpl()
     failPendingNotificationCallbacksImpl("Background idle sleep")
     leaveSessionImpl()
@@ -743,6 +744,7 @@ internal fun ModexViewModel.configureImpl(value: Connection): Boolean {
         hostOps.resetHostUpdateState()
         hostOps.resetHostDoctorState()
         hostOps.resetHostExtensionsState()
+    computerState.resetOnDisconnect()
     }
     config = value; savedConnection = value; error = ""; schedulePersistImpl(urgent = true)
     getApplication<ModexApplication>().apply {
@@ -877,6 +879,7 @@ internal fun ModexViewModel.connectInternalImpl(value: Connection, fromAutoRecon
                                 hostOps.resetHostUpdateState()
                                 hostOps.resetHostDoctorState()
                                 hostOps.resetHostExtensionsState()
+    computerState.resetOnDisconnect()
                             }
                             if (isHostDrainingError(error)) error = ""
                             val resumeThread = reconnectPlan.resumeThread
@@ -900,6 +903,7 @@ internal fun ModexViewModel.connectInternalImpl(value: Connection, fromAutoRecon
                             // Prioritize project and session lists ahead of slower readiness probes.
                             refreshThreads()
                             if (capabilities.orchestratorRuns) orchestratorState.refreshRuns()
+                            if (capabilities.computerUse) computerState.refreshStatus()
                             request("status", JSONObject())
                             val preferredSeed = runCatching { getApplication<ModexApplication>().appPrefs.defaultAgent }.getOrDefault("")
                                 .takeIf { id -> id.isNotBlank() && chatAgents.any { it.id == id && it.ready } }
@@ -1021,6 +1025,7 @@ internal fun ModexViewModel.connectInternalImpl(value: Connection, fromAutoRecon
                     hostOps.resetHostUpdateState()
                     hostOps.resetHostDoctorState()
                     hostOps.resetHostExtensionsState()
+    computerState.resetOnDisconnect()
                 }
                 if (droppedThread.isNotBlank()) reconnectThread = droppedThread
                 hadUnexpectedDrop = pausedForOffline || nextUnexpectedDropState(
@@ -1103,6 +1108,7 @@ internal fun ModexViewModel.disconnectImpl() {
     hostOps.resetHostUpdateState()
     hostOps.resetHostDoctorState()
     hostOps.resetHostExtensionsState()
+    computerState.resetOnDisconnect()
     invalidateSessionRequestsImpl(); failPendingNotificationCallbacksImpl("Disconnected"); leaveSessionImpl(); current?.close(); schedulePersistImpl(urgent = true)
     getApplication<ModexApplication>().stopConnectionServiceIfIdle()
 }

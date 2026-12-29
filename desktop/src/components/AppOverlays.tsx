@@ -2,7 +2,7 @@ import { Suspense, lazy, useMemo } from 'react';
 import { ConfirmDialog } from './ConfirmDialog';
 import { InAppNotificationBanner } from './InAppNotificationBanner';
 import { Skeleton } from './Skeleton';
-import type { SettingsTab } from './SettingsModal';
+import { SettingsModal, type SettingsTab } from './SettingsModal';
 import { ToastBanner } from './ToastBanner';
 import type { GlobalSearchHit } from '../lib/globalSearch';
 import { expandSnippet } from '../lib/snippets';
@@ -13,9 +13,6 @@ const OnboardingModal = lazy(() =>
   import('./OnboardingModal').then((m) => ({ default: m.OnboardingModal })),
 );
 
-const SettingsModal = lazy(() =>
-  import('./SettingsModal').then((m) => ({ default: m.SettingsModal })),
-);
 const CommandPalette = lazy(() =>
   import('./CommandPalette').then((m) => ({ default: m.CommandPalette })),
 );
@@ -60,6 +57,8 @@ interface AppOverlaysProps {
   onDesktopUpdateChecked: (info: DesktopUpdateCheck | null) => void;
   previewSupported: boolean;
   onTogglePreview: () => void;
+  onOpenComputerView?: () => void;
+  onComputerConfigUpdated?: () => void;
   onToggleTerminal: () => void;
   cycleModeListLength: number;
   onCycleMode: () => void;
@@ -100,6 +99,8 @@ export function AppOverlays({
   onDesktopUpdateChecked,
   previewSupported,
   onTogglePreview,
+  onOpenComputerView,
+  onComputerConfigUpdated,
   onToggleTerminal,
   cycleModeListLength,
   onCycleMode,
@@ -257,30 +258,7 @@ export function AppOverlays({
       )}
 
       {settingsOpen && (
-        <Suspense
-          fallback={
-            <div className="mx-modal-backdrop" aria-busy="true">
-              <div
-                className="mx-modal-card mx-glass-surface"
-                aria-busy="true"
-                style={{
-                  width: 'min(780px, calc(100vw - 32px))',
-                  height: 'min(540px, calc(100vh - 48px))',
-                  padding: 24,
-                  display: 'grid',
-                  gap: 14,
-                  alignContent: 'start',
-                }}
-              >
-                <Skeleton height={22} width="32%" radius={8} />
-                <Skeleton height={14} width="64%" radius={6} />
-                <Skeleton height={180} width="100%" radius={14} />
-                <Skeleton height={140} width="100%" radius={14} />
-              </div>
-            </div>
-          }
-        >
-          <SettingsModal
+        <SettingsModal
             t={store.t}
             open={settingsOpen}
             initialTab={settingsTab}
@@ -345,11 +323,14 @@ export function AppOverlays({
             }}
             desktopUpdate={desktopUpdate}
             onDesktopUpdateChecked={onDesktopUpdateChecked}
+            connected={store.hubStatus.connected}
+            computerSupported={store.computerSupported}
+            onOpenComputerView={onOpenComputerView}
+            onComputerConfigUpdated={onComputerConfigUpdated}
             onReplayOnboarding={onReplayOnboarding ?? (setReplayOnboarding ? () => setReplayOnboarding(true) : undefined)}
             onClose={() => setSettingsOpen(false)}
             onToast={store.pushToast}
           />
-        </Suspense>
       )}
 
       {showOnboarding && (

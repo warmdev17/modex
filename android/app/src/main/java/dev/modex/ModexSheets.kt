@@ -1113,10 +1113,10 @@ internal fun WorkspaceFilePicker(
     val palette = LocalModexPalette.current
     val pickerDesc = tr("Workspace file picker", "Trình chọn tệp workspace")
     val filteredRefs = if (onSelectReference != null) {
-        references.filter { ref ->
-            query.isBlank() || ref.name.contains(query, true) || ref.title.contains(query, true)
-        }.take(6)
+        references.filter { matchesPromptReferenceQuery(it, query) }
     } else emptyList()
+    val tabRefs = filteredRefs.filter { it.kind == "browser_tab" }.take(8)
+    val otherRefs = filteredRefs.filter { it.kind != "browser_tab" }.take(8)
     val pickerShape = RoundedCornerShape(20.dp)
     val uiStyle = LocalModexUiStyle.current
     val enhanced = LocalModexEnhancedEffects.current
@@ -1164,6 +1164,55 @@ internal fun WorkspaceFilePicker(
                 )
             }
             LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 200.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                if (tabRefs.isNotEmpty() && onSelectReference != null) {
+                    item(key = "tabs-header") {
+                        Text(
+                            tr("BROWSER TABS", "TAB TRÌNH DUYỆT"),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.subtext,
+                            modifier = Modifier.padding(top = 4.dp, bottom = 4.dp, start = 4.dp),
+                        )
+                    }
+                    items(tabRefs, key = { "${it.kind}:${it.path}" }) { ref ->
+                        Surface(
+                            onClick = { onSelectReference(ref) },
+                            color = rowBg,
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                Modifier.padding(horizontal = 6.dp, vertical = 8.dp).heightIn(min = 48.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                BrowserBrandLogo(ref.pluginId.ifBlank { "internal" }, size = 18.dp)
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        browserTabDisplayName(ref.title, ref.description, ref.name),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = palette.text,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    val sub = compactBrowserTabSubtitle(ref.scope, ref.description)
+                                    if (sub.isNotBlank()) Text(sub, style = MaterialTheme.typography.labelSmall, color = palette.subtext, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                    }
+                }
+                if (tabRefs.isNotEmpty() && files.isNotEmpty()) {
+                    item(key = "files-header") {
+                        Text(
+                            tr("WORKSPACE FILES", "TỆP WORKSPACE"),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.subtext,
+                            modifier = Modifier.padding(top = 8.dp, bottom = 4.dp, start = 4.dp),
+                        )
+                    }
+                }
                 items(files, key = { it.path }) { file ->
                     val attachFileDesc = tr("Attach workspace file ${file.relative}", "Đính kèm tệp workspace ${file.relative}")
                     Surface(
@@ -1194,7 +1243,7 @@ internal fun WorkspaceFilePicker(
                         }
                     }
                 }
-                if (filteredRefs.isNotEmpty() && onSelectReference != null) {
+                if (otherRefs.isNotEmpty() && onSelectReference != null) {
                     item(key = "refs-header") {
                         Text(
                             tr("SKILLS & PLUGINS", "KỸ NĂNG & PLUGIN"),
@@ -1204,7 +1253,7 @@ internal fun WorkspaceFilePicker(
                             modifier = Modifier.padding(top = 8.dp, bottom = 4.dp, start = 4.dp),
                         )
                     }
-                    items(filteredRefs, key = { "${it.kind}:${it.path}" }) { ref ->
+                    items(otherRefs, key = { "${it.kind}:${it.path}" }) { ref ->
                         Surface(
                             onClick = { onSelectReference(ref) },
                             color = rowBg,
@@ -1216,7 +1265,12 @@ internal fun WorkspaceFilePicker(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                ChatGlyph(if (ref.kind == "plugin") ChatIcon.Plugin else ChatIcon.Skill, color = palette.subtext)
+                                val glyph = when (ref.kind) {
+                                    "browser_tab" -> ChatIcon.Computer
+                                    "plugin" -> ChatIcon.Plugin
+                                    else -> ChatIcon.Skill
+                                }
+                                ChatGlyph(glyph, color = palette.subtext)
                                 Column(Modifier.weight(1f)) {
                                     Text(ref.marker, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall, color = palette.accent, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     if (ref.description.isNotBlank()) Text(ref.description, style = MaterialTheme.typography.bodySmall, color = palette.subtext, maxLines = 1, overflow = TextOverflow.Ellipsis)

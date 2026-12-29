@@ -4,6 +4,7 @@ import {
   Cpu,
   FileText,
   Keyboard,
+  Monitor,
   Palette,
   Plug,
   Server,
@@ -44,6 +45,7 @@ import { ShortcutsTab } from './settings/ShortcutsTab';
 import { SnippetsTab } from './settings/SnippetsTab';
 import { NotificationsTab } from './settings/NotificationsTab';
 import { ExtensionsTab } from './settings/ExtensionsTab';
+import { ComputerUseTab } from './settings/ComputerUseTab';
 import { HostDiagnosticsTab } from './settings/HostDiagnosticsTab';
 import { useHostDiagnostics } from './settings/useHostDiagnostics';
 
@@ -55,6 +57,7 @@ export type SettingsTab =
   | 'notifications'
   | 'accounts'
   | 'extensions'
+  | 'computer'
   | 'hosts'
   | 'host';
 
@@ -115,6 +118,10 @@ interface SettingsModalProps {
   onInsertSnippet?: (body: string, snippetName: string) => void;
   desktopUpdate?: DesktopUpdateCheck | null;
   onDesktopUpdateChecked?: (info: DesktopUpdateCheck) => void;
+  connected?: boolean;
+  computerSupported?: boolean;
+  onOpenComputerView?: () => void;
+  onComputerConfigUpdated?: () => void;
   onReplayOnboarding?: () => void;
   onClose: () => void;
   onToast: (msg: string, isError?: boolean) => void;
@@ -172,6 +179,10 @@ export function SettingsModal({
   onInsertSnippet,
   desktopUpdate = null,
   onDesktopUpdateChecked,
+  connected = false,
+  computerSupported = false,
+  onOpenComputerView,
+  onComputerConfigUpdated,
   onReplayOnboarding,
   onClose,
   onToast,
@@ -349,6 +360,7 @@ export function SettingsModal({
         { key: 'host', label: 'Host', icon: Cpu },
         { key: 'accounts', label: t.accountsTab, icon: Users },
         { key: 'extensions', label: t.extensionsTab, icon: Plug },
+        { key: 'computer', label: t.computerUseTab, icon: Monitor },
       ],
     },
   ];
@@ -507,6 +519,17 @@ export function SettingsModal({
               client={client}
               workspace={workspace}
               active={open && tab === 'extensions'}
+              onToast={onToast}
+            />
+          ) : tab === 'computer' ? (
+            <ComputerUseTab
+              key={`computer:${activeHostId}`}
+              t={t}
+              connected={connected}
+              client={client}
+              computerSupported={computerSupported}
+              onOpenComputerView={onOpenComputerView}
+              onConfigUpdated={onComputerConfigUpdated}
               onToast={onToast}
             />
           ) : tab === 'hosts' ? (

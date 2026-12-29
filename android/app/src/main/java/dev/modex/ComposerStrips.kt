@@ -67,18 +67,34 @@ internal fun ComposerReferenceChipsStrip(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         chosenReferences.forEach { reference ->
-            val removeRefDesc = tr("Remove ${reference.kind} ${reference.name}", "Gỡ ${reference.kind} ${reference.name}")
+            val isBrowserTab = reference.kind == "browser_tab"
+            val chipLabel = if (isBrowserTab) {
+                browserTabDisplayName(reference.title, reference.description, reference.name)
+            } else {
+                reference.marker
+            }
+            val removeRefDesc = if (isBrowserTab) {
+                tr("Remove tab $chipLabel", "Gỡ tab $chipLabel")
+            } else {
+                tr("Remove ${reference.kind} ${reference.name}", "Gỡ ${reference.kind} ${reference.name}")
+            }
             InputChip(
                 selected = true,
                 colors = InputChipDefaults.inputChipColors(
-                    selectedContainerColor = palette.surface,
-                    selectedLabelColor = palette.accent,
-                    selectedLeadingIconColor = palette.accent,
+                    selectedContainerColor = if (isBrowserTab) modexGlassInnerControlColor(palette.surface, palette) else palette.surface,
+                    selectedLabelColor = if (isBrowserTab) palette.text else palette.accent,
+                    selectedLeadingIconColor = if (isBrowserTab) palette.text else palette.accent,
                     selectedTrailingIconColor = palette.subtext,
                 ),
                 onClick = { onRemoveReference(reference) },
-                label = { Text(reference.marker, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                leadingIcon = { ChatGlyph(if (reference.kind == "plugin") ChatIcon.Plugin else ChatIcon.Skill) },
+                label = { Text(chipLabel, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                leadingIcon = {
+                    if (isBrowserTab) {
+                        BrowserBrandLogo(reference.pluginId.ifBlank { "internal" }, size = 16.dp)
+                    } else {
+                        ChatGlyph(if (reference.kind == "plugin") ChatIcon.Plugin else ChatIcon.Skill)
+                    }
+                },
                 trailingIcon = { ChatGlyph(ChatIcon.Close) },
                 modifier = Modifier.heightIn(min = 40.dp).widthIn(max = 260.dp).semantics { contentDescription = removeRefDesc },
             )
@@ -343,8 +359,12 @@ internal fun ComposerFollowUpQueueStrip(
                             color = palette.subtext,
                         )
                         val attachmentCount = item.attachments.size
+                        val tabLabels = item.references
+                            .filter { it.kind == "browser_tab" }
+                            .joinToString(", ") { browserTabDisplayName(it.title, it.description, it.name) }
                         val rowText = when {
                             item.text.isNotBlank() -> item.text.replace('\n', ' ')
+                            tabLabels.isNotBlank() -> tabLabels
                             attachmentCount == 1 -> item.attachments.first().name
                             else -> tr("$attachmentCount attachments", "$attachmentCount tệp đính kèm")
                         }

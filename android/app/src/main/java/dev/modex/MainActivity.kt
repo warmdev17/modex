@@ -313,6 +313,7 @@ internal fun HostWorkspace(
     }
     val settingsState = rememberSaveableStateHolder()
     var connectionSettings by rememberSaveable { mutableStateOf(initiallyEditing) }
+    var pendingOpenComputerNonce by remember { mutableIntStateOf(0) }
     var openAfterConnect by rememberSaveable { mutableStateOf(false) }
     var lastHandledJumpNonce by rememberSaveable { mutableIntStateOf(notificationJumpNonce) }
     LaunchedEffect(notificationJumpNonce) {
@@ -614,7 +615,9 @@ internal fun HostWorkspace(
                 onCreate = { model, mode, effort -> vm.create(model, mode, effort) },
                 onCreateInProject = { model, mode, effort, workspace, project -> vm.create(model, mode, effort, workspace, project) },
                 onCreateWithAgent = { agent, model, mode, effort, workspace, project -> vm.create(model, mode, effort, workspace, project, agent) },
-                onQuickStartSend = vm::createAndSend,
+                onQuickStartSend = { text, agent, model, effort, mode, workspace, refs ->
+                    vm.createAndSend(text, agent, model, effort, mode, workspace, refs)
+                },
                 onNewChatScope = vm::scopeNewChat,
                 onPhoneFiles = { phoneThread = vm.selected; phoneGeneration = vm.attachments.generation; phoneTarget = vm.savedConnection.toString(); documentPicker.launch(arrayOf("*/*")) },
                 onPhotos = {
@@ -782,6 +785,34 @@ internal fun HostWorkspace(
                 onClearAnnotationError = vm::clearPreviewAnnotationError,
                 onSendAnnotation = vm::sendPreviewAnnotation,
             ),
+            computerBindings = ComputerUseBindings(
+                supported = vm.backendCapabilities.computerUse,
+                connected = vm.connected,
+                state = vm.computerUiState,
+                onRefreshStatus = vm::refreshComputerStatus,
+                onUpdateConfig = vm::updateComputerConfig,
+                onStartSandbox = vm::startComputerSandbox,
+                onStopSandbox = vm::stopComputerSandbox,
+                onLaunchApp = vm::launchComputerApp,
+                onFetchFrame = vm::fetchComputerFrame,
+                onSetWatching = vm::setComputerWatching,
+                onSendInput = vm::sendComputerInput,
+                onSetTakeover = vm::setComputerTakeover,
+                onPanicStop = vm::panicStopComputer,
+                onClipboardGet = vm::getComputerClipboard,
+                onClipboardSet = vm::setComputerClipboard,
+                onStartInternalBrowser = vm::startInternalBrowser,
+                onStopInternalBrowser = vm::stopInternalBrowser,
+                onOpenBrowserTab = vm::openBrowserTab,
+                onSelectBrowserTab = vm::selectBrowserTab,
+                onNavigateBrowserTab = vm::navigateBrowserTab,
+                onCloseBrowserTab = vm::closeBrowserTab,
+                onClearBrowserProfile = vm::clearBrowserProfile,
+                onSetViewSource = vm::setComputerViewSource,
+                onDismissTakeoverAlert = vm::dismissComputerTakeoverAlert,
+                onOpenHostSettings = { connectionSettings = true },
+                openPaneNonce = pendingOpenComputerNonce,
+            ),
             agentOrchestratorBindings = AgentOrchestratorBindings(
                 agentAccounts = vm.agentAccounts,
                 agentAccountsLoading = vm.agentAccountsLoading,
@@ -910,6 +941,18 @@ internal fun HostWorkspace(
             onRefreshHostExtensions = vm::refreshHostExtensions,
             onToggleHostMcp = vm::toggleHostMcp,
             onToggleHostSkill = vm::toggleHostSkill,
+            computerSupported = vm.backendCapabilities.computerUse,
+            computerState = vm.computerUiState,
+            onRefreshComputer = vm::refreshComputerStatus,
+            onUpdateComputerConfig = vm::updateComputerConfig,
+            onOpenComputerView = {
+                connectionSettings = false
+                pendingOpenComputerNonce++
+            },
+            onPanicStopComputer = vm::panicStopComputer,
+            onClearBrowserProfile = vm::clearBrowserProfile,
+            onConnectBrowser = vm::connectBrowser,
+            onRegisterComputerMcp = vm::registerComputerMcp,
         )
     }
     pendingShare?.takeIf { !it.isExpired() && (it.text.isNotBlank() || it.uris.isNotEmpty()) }?.let { payload ->

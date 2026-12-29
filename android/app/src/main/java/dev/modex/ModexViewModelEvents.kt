@@ -55,6 +55,10 @@ internal fun ModexViewModel.applyEventFrame(incoming: IncomingFrame.Event) {
     val event = incoming.name
     if (event == "skills/changed") { refreshReferencesImpl(); return }
     val params = incoming.params ?: return
+    if (event.startsWith("computer/")) {
+        computerState.applyEvent(event, params)
+        return
+    }
     val prevBusy = busy
     val prevStopping = stopping
     val prevPhase = executionPhase

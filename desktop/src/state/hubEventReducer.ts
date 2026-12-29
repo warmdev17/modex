@@ -1,4 +1,5 @@
 import type React from 'react';
+import { parseBrowserTargetBlock } from '../lib/computerUse';
 import { canonicalDedupKey, type InAppNotificationItem, type NotificationDeduplicator } from '../lib/notifications';
 import {
   classifyCommandTool,
@@ -579,15 +580,16 @@ export function dispatchHubEvent(ev: HubEventMsg, wsClient: ModexWSClient, deps:
         }
         const msgAtts = [...parseAttachments(item.attachments), ...partAtts];
         const userText = sanitizeUiText(textParts.join('\n')).trim();
+        const userClean = parseBrowserTargetBlock(userText).cleanText;
         if (userText || msgAtts.length > 0) {
           setMessages((prev) => {
             const last = prev[prev.length - 1];
-            if (last && last.role === 'user' && last.text.trim() === userText && (userText !== '' || last.attachments.length === msgAtts.length)) {
+            if (last && last.role === 'user' && parseBrowserTargetBlock(last.text).cleanText.trim() === userClean && (userClean !== '' || last.attachments.length === msgAtts.length)) {
               return prev;
             }
             if (prev.length >= 2) {
               const prevUser = prev[prev.length - 2];
-              if (prevUser && prevUser.role === 'user' && prevUser.text.trim() === userText && (userText !== '' || prevUser.attachments.length === msgAtts.length)) {
+              if (prevUser && prevUser.role === 'user' && parseBrowserTargetBlock(prevUser.text).cleanText.trim() === userClean && (userClean !== '' || prevUser.attachments.length === msgAtts.length)) {
                 return prev;
               }
             }

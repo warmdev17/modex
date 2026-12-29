@@ -615,6 +615,7 @@ type codexMCPEntry struct {
 	name      string
 	enabled   bool
 	command   string
+	args      []string
 	url       string
 	hasEnv    bool
 	ambiguous bool
@@ -912,6 +913,65 @@ func unquoteTOMLString(raw string) (string, bool) {
 	return "", false
 }
 
+func parseTOMLStringArray(raw string) ([]string, bool) {
+	s := strings.TrimSpace(raw)
+	if len(s) < 2 || s[0] != '[' || s[len(s)-1] != ']' {
+		return nil, false
+	}
+	inner := strings.TrimSpace(s[1 : len(s)-1])
+	if inner == "" {
+		return []string{}, true
+	}
+	var out []string
+	i := 0
+	for i < len(inner) {
+		for i < len(inner) && (inner[i] == ' ' || inner[i] == '\t') {
+			i++
+		}
+		if i >= len(inner) {
+			break
+		}
+		q := inner[i]
+		if q != '"' && q != '\'' {
+			return nil, false
+		}
+		start := i
+		i++
+		closed := false
+		for i < len(inner) {
+			c := inner[i]
+			if q == '"' && c == '\\' && i+1 < len(inner) {
+				i += 2
+				continue
+			}
+			if c == q {
+				i++
+				closed = true
+				break
+			}
+			i++
+		}
+		if !closed {
+			return nil, false
+		}
+		val, ok := unquoteTOMLString(inner[start:i])
+		if !ok {
+			return nil, false
+		}
+		out = append(out, val)
+		for i < len(inner) && (inner[i] == ' ' || inner[i] == '\t') {
+			i++
+		}
+		if i < len(inner) {
+			if inner[i] != ',' {
+				return nil, false
+			}
+			i++
+		}
+	}
+	return out, true
+}
+
 func splitLinesPreserveEOL(data []byte) (lines []string, eol string, hasTrailingNL, hasBOM bool) {
 	raw := string(data)
 	if strings.HasPrefix(raw, "\xef\xbb\xbf") {
@@ -989,6 +1049,10 @@ func parseCodexMCP(lines []string) map[string]*codexMCPEntry {
 				case key == "command":
 					if u, ok := unquoteTOMLString(val); ok {
 						active.command = u
+					}
+				case key == "args":
+					if arr, ok := parseTOMLStringArray(val); ok {
+						active.args = arr
 					}
 				case key == "url":
 					if u, ok := unquoteTOMLString(val); ok {

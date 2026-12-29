@@ -501,9 +501,9 @@ internal fun modexGlassInnerControlColor(
     }
     return when {
         !enhancedEffects && palette.isDark -> lerp(palette.surface, Color.White, 0.14f).copy(alpha = 0.34f)
-        !enhancedEffects -> lerp(palette.surface, palette.text, 0.05f).copy(alpha = 0.56f)
+        !enhancedEffects -> lerp(palette.mantle, palette.surface, 0.38f).copy(alpha = 0.54f)
         palette.isDark -> lerp(palette.surface, Color.White, 0.20f).copy(alpha = 0.22f)
-        else -> lerp(palette.surface, palette.text, 0.06f).copy(alpha = 0.46f)
+        else -> lerp(palette.mantle, palette.surface, 0.30f).copy(alpha = 0.44f)
     }
 }
 
@@ -1160,15 +1160,16 @@ internal fun Modifier.modexGlassSheen(
     val peakAlpha = if (palette.isDark) {
         if (strong) 0.055f else 0.038f
     } else {
-        if (strong) 0.55f else 0.42f
+        if (strong) 0.22f else 0.14f
     }
+    val endStop = if (palette.isDark) 0.38f else 0.32f
     return this.drawBehind {
         val h = size.height.coerceAtLeast(1f)
         drawOutline(
             outline = shape.createOutline(size, layoutDirection, this),
             brush = Brush.verticalGradient(
                 0f to Color.White.copy(alpha = peakAlpha),
-                0.38f to Color.Transparent,
+                endStop to Color.Transparent,
                 endY = h,
             ),
         )

@@ -58,6 +58,7 @@ private val IntMapStateSaver = mapSaver<Map<String, Int>>(
     },
 )
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun InlineDecisionCard(decision: JSONObject, responding: Boolean, enabled: Boolean, respond: (JSONObject) -> Unit) {
     val fileMode = decision.optString("method") == "item/fileChange/requestApproval"
@@ -158,6 +159,10 @@ internal fun InlineDecisionCard(decision: JSONObject, responding: Boolean, enabl
                             "Review the proposed changes below before allowing once.",
                             "Xem trước các thay đổi bên dưới trước khi cho phép một lần.",
                         )
+                        offered("acceptForSession") -> tr(
+                            "Allow once, or allow for the rest of this session.",
+                            "Cho phép một lần, hoặc cho phép suốt phiên này.",
+                        )
                         else -> tr(
                             "Allow this action once. Future commands still require their own approval.",
                             "Cho phép thao tác này một lần. Các lệnh sau vẫn cần bạn duyệt riêng.",
@@ -242,9 +247,14 @@ internal fun InlineDecisionCard(decision: JSONObject, responding: Boolean, enabl
                         }
                     }
                 }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), verticalAlignment = Alignment.CenterVertically) {
+                FlowRow(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     if (offered("decline")) TextButton(onClick = { respond(JSONObject().put("decision", "decline")) }, enabled = enabled && !responding, modifier = Modifier.heightIn(min = 48.dp)) { Text(tr("Decline", "Từ chối")) }
                     if (offered("cancel")) TextButton(onClick = { respond(JSONObject().put("decision", "cancel")) }, enabled = enabled && !responding, modifier = Modifier.heightIn(min = 48.dp)) { Text(tr("Cancel", "Hủy")) }
+                    if ((!fileMode || allowFileWithDiff) && offered("acceptForSession")) FilledTonalButton(onClick = { respond(JSONObject().put("decision", "acceptForSession")) }, enabled = enabled && !responding, modifier = Modifier.heightIn(min = 48.dp)) { Text(tr("Allow session", "Cho phép phiên")) }
                     if ((!fileMode || allowFileWithDiff) && offered("accept")) Button(onClick = { respond(JSONObject().put("decision", "accept")) }, enabled = enabled && !responding, modifier = Modifier.heightIn(min = 48.dp)) { Text(tr("Allow once", "Cho phép một lần")) }
                 }
             }

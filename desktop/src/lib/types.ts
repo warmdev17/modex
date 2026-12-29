@@ -154,6 +154,14 @@ export interface ChatMessage {
   role: 'user' | 'assistant' | 'system' | 'error';
   text: string;
   attachments: AttachmentItem[];
+  browserTabs?: Array<{
+    tabId: string;
+    source: string;
+    brand: string;
+    title: string;
+    url: string;
+    marker: string;
+  }>;
   tools: ToolEvent[];
   streaming?: boolean;
   durationMs?: number;

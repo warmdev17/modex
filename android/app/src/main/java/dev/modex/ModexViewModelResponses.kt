@@ -81,6 +81,10 @@ internal fun ModexViewModel.applyResponseFrame(
         previewState.applyResponse(operation.first, previewState.takeRequest(id), frame)
         return
     }
+    if (operation.first in COMPUTER_RPC_METHODS) {
+        computerState.applyResponse(id, operation.first, frame)
+        return
+    }
     if (operation.first in setOf("accounts/list", "accounts/create", "accounts/switch", "accounts/delete", "accounts/login/start", "accounts/login/cancel", "orchestrator/config/get", "orchestrator/config/set", "orchestrator/run/start", "orchestrator/run/list", "orchestrator/run/get", "orchestrator/run/approve", "orchestrator/run/cancel", "orchestrator/run/retry", "orchestrator/run/followup", "orchestrator/run/cleanup", "orchestrator/run/delete")) {
         orchestratorState.applyResponse(operation.first, orchestratorState.takeRequest(id), frame)
         return
@@ -554,6 +558,7 @@ private fun ModexViewModel.applyResponseSuccess(
                     modeAuto.text,
                     if (!sessionCapabilities.turnModelOverride) "" else modeAuto.model,
                     if (!sessionCapabilities.turnModelOverride) "" else modeAuto.effort,
+                    references = modeAuto.references,
                 )
                 if (immediateCleared) promptDrafts.update(selected, PromptDraft())
             }
@@ -792,7 +797,7 @@ private fun ModexViewModel.applyResponseSuccess(
                 historyLoading = false
                 if (autoSend != null) {
                     pendingAutoSend = null
-                    promptDrafts.update(selected, PromptDraft(autoSend.text))
+                    promptDrafts.update(selected, PromptDraft(autoSend.text, autoSend.references))
                     promptDrafts.update("", PromptDraft())
                     if (autoSend.mode == "plan" && !sessionCapabilities.sessionOptions && sessionCapabilities.planMode) {
                         val modeModel = sessionModel.ifBlank { autoSend.model }
@@ -815,6 +820,7 @@ private fun ModexViewModel.applyResponseSuccess(
                             autoSend.text,
                             if (!sessionCapabilities.turnModelOverride) "" else autoSend.model,
                             if (!sessionCapabilities.turnModelOverride) "" else autoSend.effort,
+                            references = autoSend.references,
                         )
                         if (immediateCleared) promptDrafts.update(selected, PromptDraft())
                     }

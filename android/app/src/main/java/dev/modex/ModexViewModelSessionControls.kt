@@ -248,12 +248,16 @@ internal fun ModexViewModel.sendImpl(
     val agent = sessionAgent
     val capabilities = sessionCapabilities
     val usesSessionOptions = capabilities.sessionOptions
-    val selectedReferences = if (capabilities.references) referencesInText(text, references) else emptyList()
+    val selectedReferences = if (capabilities.references) {
+        referencesInText(text, references)
+    } else {
+        references.filter { it.kind == "browser_tab" }
+    }
     if (selectedReferences.size > 8) return false
     val files = explicitAttachments ?: attachments.drafts[selected].orEmpty()
     val choice = resolveModelChoice(ModelChoice(model.ifBlank { sessionModel }, effort.ifBlank { if (model.isBlank() || model == sessionModel) sessionEffort else "" }), null, runtimeDefaultModelImpl(agent), models)
     val target = activeTurnId
-    if (!connected || steerSending || (busy && (activeTurnId.isBlank() || stopping || !capabilities.steer)) || modeChanging || permissionsWorking || planResponding || attachments.working || historyLoading || switching() || selected.isEmpty() || ownedThread != selected || (text.isBlank() && files.isEmpty()) || !validModelId(model) || !validEffort(effort)) return false
+    if (!connected || steerSending || (busy && (activeTurnId.isBlank() || stopping || !capabilities.steer)) || modeChanging || permissionsWorking || planResponding || attachments.working || historyLoading || switching() || selected.isEmpty() || ownedThread != selected || (text.isBlank() && files.isEmpty() && selectedReferences.none { it.kind == "browser_tab" }) || !validModelId(model) || !validEffort(effort)) return false
     if (files.isNotEmpty() && !capabilities.attachments) return false
     if (busy && files.isNotEmpty() && !capabilities.steerAttachments) return false
     if (usesSessionOptions &&
@@ -264,7 +268,7 @@ internal fun ModexViewModel.sendImpl(
         return false
     }
     val params = if (!capabilities.turnModelOverride && busy) {
-        turnSteerParams(selected, target, text, selectedWorkspace, if (capabilities.steerAttachments) files else emptyList())
+        turnSteerParams(selected, target, text, selectedWorkspace, if (capabilities.steerAttachments) files else emptyList(), selectedReferences)
     } else withWorkspace(capabilities.supportedTurnStartParams(selected, text, choice.model, choice.effort, files, selectedReferences), selectedWorkspace)
     if (target.isNotEmpty()) {
         val steerParams = if (!capabilities.turnModelOverride) params else params.put("turn_id", target)
@@ -288,7 +292,17 @@ internal fun ModexViewModel.sendImpl(
     attachments.clearError()
     promptDrafts.clearError()
     if (jumpedHistory != null) returnToLatestHistoryImpl()
-    sessions.sent(ChatEntry(role = "You", text = text, attachments = files))
+    val optimisticTabs = selectedReferences.filter { it.kind == "browser_tab" }.map {
+        TaggedBrowserTab(
+            tabId = it.path.removePrefix("tab://"),
+            source = if (it.path.contains("ext:")) "extension" else "internal",
+            brand = it.pluginId.ifBlank { if (it.path.contains("ext:")) "chrome" else "internal" },
+            title = it.title,
+            url = it.description,
+            marker = it.marker,
+        )
+    }
+    sessions.sent(ChatEntry(role = "You", text = text, attachments = files, browserTabs = optimisticTabs))
     if (explicitAttachments == null) {
         sentAttachmentPaths[id] = selected to files.map { it.path }.toSet()
     }

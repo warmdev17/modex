@@ -330,6 +330,12 @@ func (r *Router) startTurn(ctx context.Context, c *chat, p map[string]json.RawMe
 	c.streamedText = false
 	c.streamedThink = false
 	c.UpdatedAt = now.Unix()
+	if strings.Contains(text, "[Modex Browser Target]") && c.PermissionProfile != ":read-only" {
+		if c.sessionAllowedMCPServers == nil {
+			c.sessionAllowedMCPServers = make(map[string]bool)
+		}
+		c.sessionAllowedMCPServers["modex-computer"] = true
+	}
 	activeEmit := c.emit
 	if coord != nil {
 		coord.StartInWorkspace(c.ID, "claude", turnID, ws, now)
@@ -499,6 +505,33 @@ func (r *Router) handleDecisionRespond(id string, rawResp json.RawMessage) (any,
 		return nil, true, err
 	}
 	delete(r.pending, id)
+	var autoApproved []pendingDecision
+	if allow && isSessionAllowDecision(rawResp) {
+		if srv, _, ok := mcpServerFromTool(p.toolName); ok {
+			if srv == "modex-computer" {
+				if c.sessionAllowedMCPServers == nil {
+					c.sessionAllowedMCPServers = make(map[string]bool)
+				}
+				c.sessionAllowedMCPServers[srv] = true
+			} else {
+				if c.sessionAllowedTools == nil {
+					c.sessionAllowedTools = make(map[string]bool)
+				}
+				c.sessionAllowedTools[p.toolName] = true
+			}
+		} else if p.toolName != "" {
+			if c.sessionAllowedTools == nil {
+				c.sessionAllowedTools = make(map[string]bool)
+			}
+			c.sessionAllowedTools[p.toolName] = true
+		}
+		for oid, other := range r.pending {
+			if other.threadID == c.ID && c.isToolSessionAllowedLocked(other.toolName) {
+				autoApproved = append(autoApproved, other)
+				delete(r.pending, oid)
+			}
+		}
+	}
 	r.syncPendingCountLocked(c.ID)
 	if c.waitingSubagents && !r.hasRunningBackgroundSubagentLocked(c) && !r.hasPendingLocked(c.ID) {
 		r.startWakeupGraceLocked(c, c.active)
@@ -512,6 +545,12 @@ func (r *Router) handleDecisionRespond(id string, rawResp json.RawMessage) (any,
 		sendErr = p.client.ReplyControlAllow(p.requestID, updatedInput, updatedPerms)
 	} else {
 		sendErr = p.client.ReplyControlDeny(p.requestID, denyMsg)
+	}
+	for _, other := range autoApproved {
+		emitEvent(emit, "decision/resolved", map[string]any{"decision_id": other.id})
+		if other.client != nil && other.client.Alive() {
+			_ = other.client.ReplyControlAllow(other.requestID, other.origInput, nil)
+		}
 	}
 	if sendErr != nil {
 		return nil, true, sendErr
@@ -531,6 +570,11 @@ func (r *Router) onControlRequest(c *chat, client *Client, req CanUseToolRequest
 	if c.active == "" || c.worker == nil || c.worker.client != client || len(r.pending) >= 128 {
 		r.mu.Unlock()
 		client.queueControlDeny(req.RequestID, "session is not accepting approvals")
+		return
+	}
+	if c.isToolSessionAllowedLocked(req.ToolName) || isReadOnlyModexComputerTool(req.ToolName) {
+		r.mu.Unlock()
+		client.queueControlAllow(req.RequestID, req.Input, nil)
 		return
 	}
 	ev, qs := buildDecisionEvent(decID, c.ID, c.active, req, c.Workspace)
@@ -651,6 +695,12 @@ func (r *Router) handleTurnSteer(ctx context.Context, c *chat, p map[string]json
 	}
 	if c.Goal != nil && c.Goal.Status == "active" {
 		c.Goal.AutoTurns = 0
+	}
+	if strings.Contains(text, "[Modex Browser Target]") && c.PermissionProfile != ":read-only" {
+		if c.sessionAllowedMCPServers == nil {
+			c.sessionAllowedMCPServers = make(map[string]bool)
+		}
+		c.sessionAllowedMCPServers["modex-computer"] = true
 	}
 	c.UpdatedAt = now.Unix()
 	activeEmit := c.emit

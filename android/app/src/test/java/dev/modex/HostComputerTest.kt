@@ -1,0 +1,530 @@
+package dev.modex
+
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class HostComputerTest {
+
+    @Test
+    fun capabilitiesParseComputerUseAndGateRPCs() {
+        val ready = JSONObject()
+            .put("backend", "codex")
+            .put("capabilities", JSONArray().put("computer_use").put("preview_tunnel"))
+        val caps = BackendCapabilities.fromReady(ready)
+        assertTrue(caps.computerUse)
+        COMPUTER_RPC_METHODS.forEach { method ->
+            assertTrue("expected $method allowed", caps.supports(method))
+        }
+
+        val legacy = BackendCapabilities.fromReady(
+            JSONObject().put("backend", "codex").put("capabilities", JSONArray().put("preview_tunnel")),
+        )
+        assertFalse(legacy.computerUse)
+        assertFalse(legacy.supports("computer/status"))
+        assertFalse(legacy.supports("computer/input"))
+    }
+
+    @Test
+    fun viewportTapMapsFitCoordinatesAndRejectsLetterbox() {
+        // 16:9 frame fitted inside 1000x1000 portrait/square box -> image occupies y in [218.75, 781.25].
+        val center = mapViewportTapToNorm(500f, 500f, 1000f, 1000f, 1280, 720)
+        assertEquals(500 to 500, center)
+        assertNull(mapViewportTapToNorm(500f, 50f, 1000f, 1000f, 1280, 720))
+        assertNull(mapViewportTapToNorm(500f, 950f, 1000f, 1000f, 1280, 720))
+        assertNull(mapViewportTapToNorm(10f, 10f, 0f, 1000f, 1280, 720))
+    }
+
+    @Test
+    fun controllerParsesStatusEventsAndResetsOnDisconnect() {
+        var reqSeq = 1L
+        val sent = mutableListOf<String>()
+        val ctrl = ComputerUseController(
+            isConnected = { true },
+            isSupported = { true },
+            onRequest = { method, _, _ ->
+                sent.add(method)
+                reqSeq++
+            },
+        )
+        ctrl.refreshStatus()
+        assertEquals(listOf("computer/status"), sent)
+
+        val statusRes = JSONObject()
+            .put("id", 1)
+            .put(
+                "result",
+                JSONObject()
+                    .put("config", JSONObject().put("enabled", true).put("use_window_manager", true))
+                    .put(
+                        "diagnostics",
+                        JSONObject()
+                            .put("os", "linux")
+                            .put("ready", true)
+                            .put("tools", JSONArray().put(JSONObject().put("name", "Xvfb").put("available", true).put("required", true))),
+                    )
+                    .put("session", JSONObject().put("id", "cu-1").put("state", "running").put("display", ":99"))
+                    .put("recent_actions", JSONArray()),
+            )
+        ctrl.applyResponse(1L, "computer/status", statusRes)
+        assertTrue(ctrl.uiState.config.enabled)
+        assertTrue(ctrl.uiState.diagnostics.ready)
+        assertEquals("cu-1", ctrl.uiState.session?.id)
+
+        // Actions bounded at MAX_COMPUTER_ACTIONS.
+        repeat(MAX_COMPUTER_ACTIONS + 5) { idx ->
+            ctrl.applyEvent(
+                "computer/action",
+                JSONObject().put("seq", idx.toLong()).put("session_id", "cu-1").put("actor", "agent").put("kind", "click").put("summary", "tap $idx"),
+            )
+        }
+        assertEquals(MAX_COMPUTER_ACTIONS, ctrl.uiState.recentActions.size)
+
+        // Takeover alert lifecycle.
+        ctrl.applyEvent("computer/takeover_required", JSONObject().put("session_id", "cu-1").put("reason", "2FA"))
+        assertNotNull(ctrl.uiState.takeoverAlert)
+        assertEquals("2FA", ctrl.uiState.takeoverAlert?.reason)
+
+        ctrl.resetOnDisconnect()
+        assertNull(ctrl.uiState.session)
+        assertNull(ctrl.uiState.takeoverAlert)
+        assertTrue(ctrl.uiState.recentActions.isEmpty())
+    }
+
+    @Test
+    fun browserStatusAndTabMentionsMapAndInsertCleanly() {
+        val rawBrowser = JSONObject()
+            .put("internal_running", true)
+            .put("extension_connected", true)
+            .put("extension_clients", 1)
+            .put("active_tab_id", "ext:42")
+            .put("view_source", "browser")
+            .put("persistent_profile", true)
+            .put("profile_exists", true)
+            .put(
+                "tabs",
+                JSONArray().put(
+                    JSONObject()
+                        .put("id", "ext:42")
+                        .put("source", "extension")
+                        .put("slug", "ext-42-github-com")
+                        .put("marker", "@tab:ext-42-github-com")
+                        .put("title", "GitHub PR")
+                        .put("url", "https://github.com/warmdev/modex")
+                        .put("shared", true)
+                        .put("attached", true)
+                        .put("active", true),
+                ),
+            )
+        val br = parseBrowserStatus(rawBrowser)
+        assertTrue(br.internalRunning)
+        assertTrue(br.extensionConnected)
+        assertTrue(br.isLiveBrowser)
+        assertEquals("browser", br.viewSource)
+        assertEquals(1, br.tabs.size)
+
+        val refs = browserTabsToPromptReferences(br.tabs)
+        assertEquals(1, refs.size)
+        assertEquals("browser_tab", refs[0].kind)
+        assertEquals("@tab:ext-42-github-com", refs[0].marker)
+        assertEquals("Chrome", refs[0].scope)
+
+        val q = referenceQuery("Check @tab", 10)
+        assertNotNull(q)
+        val (inserted, _) = insertReference("Check @tab", q!!, refs[0])
+        assertEquals("Check @tab:ext-42-github-com ", inserted)
+    }
+
+    @Test
+    fun matchesPromptReferenceQueryHandlesTabPrefixesAndTitles() {
+        val tabRef = PromptReference(
+            kind = "browser_tab",
+            name = "ext-7-watch",
+            path = "tab://ext:7",
+            title = "YouTube Music",
+            description = "https://music.youtube.com/watch?v=123",
+            scope = "Chrome",
+            enabled = true,
+            marker = "@tab:ext-7-watch",
+        )
+        val skillRef = PromptReference(
+            kind = "skill",
+            name = "deploy",
+            path = "skill://deploy",
+            title = "Deploy App",
+            description = "Runs release pipeline",
+            scope = "project",
+            enabled = true,
+            marker = "@deploy",
+        )
+
+        assertTrue(matchesPromptReferenceQuery(tabRef, ""))
+        assertTrue(matchesPromptReferenceQuery(tabRef, "tab"))
+        assertTrue(matchesPromptReferenceQuery(tabRef, "tab:"))
+        assertTrue(matchesPromptReferenceQuery(tabRef, "tab:youtube"))
+        assertTrue(matchesPromptReferenceQuery(tabRef, "youtube"))
+        assertTrue(!matchesPromptReferenceQuery(tabRef, "tab:github"))
+
+        assertTrue(matchesPromptReferenceQuery(skillRef, "deploy"))
+        assertTrue(!matchesPromptReferenceQuery(skillRef, "tab:youtube"))
+    }
+
+    @Test
+    fun parseBrowserStatusPreservesBrandsAndInstalledBrowsers() {
+        val raw = JSONObject()
+            .put("internal_running", false)
+            .put("extension_connected", true)
+            .put("extension_clients", 1)
+            .put("view_source", "browser")
+            .put(
+                "tabs",
+                JSONArray().put(
+                    JSONObject()
+                        .put("id", "ext:9")
+                        .put("source", "extension")
+                        .put("brand", "brave")
+                        .put("slug", "ext-9-github-com")
+                        .put("marker", "@tab:ext-9-github-com")
+                        .put("title", "PR")
+                        .put("url", "https://github.com")
+                        .put("shared", true)
+                        .put("attached", true)
+                        .put("active", true),
+                ),
+            )
+            .put(
+                "installed_browsers",
+                JSONArray()
+                    .put(JSONObject().put("id", "chrome").put("name", "Google Chrome").put("manifest_installed", true).put("connected", false).put("tab_count", 0))
+                    .put(JSONObject().put("id", "brave").put("name", "Brave").put("manifest_installed", true).put("connected", true).put("tab_count", 1)),
+            )
+
+        val br = parseBrowserStatus(raw)
+        assertEquals("brave", br.tabs[0].brand)
+        assertEquals(2, br.installedBrowsers.size)
+        assertEquals("Brave", br.installedBrowsers[1].name)
+        assertEquals("Brave", browserBrandLabel("brave", "extension"))
+        assertEquals("Internal", browserBrandLabel("", "internal"))
+
+        val refs = browserTabsToPromptReferences(br.tabs)
+        assertEquals("brave", refs[0].pluginId)
+        assertEquals("Brave", refs[0].scope)
+    }
+
+    @Test
+    fun mcpAgentsParseAndRegisterUpdatesControllerState() {
+        val agentsArr = JSONArray()
+            .put(
+                JSONObject()
+                    .put("agent", "antigravity")
+                    .put("label", "Antigravity")
+                    .put("installed", true)
+                    .put("registered", false)
+                    .put("config_path", "~/.gemini/antigravity/mcp_config.json"),
+            )
+            .put(
+                JSONObject()
+                    .put("agent", "codex")
+                    .put("label", "Codex")
+                    .put("installed", true)
+                    .put("registered", true)
+                    .put("needs_update", true)
+                    .put("config_path", "~/.codex/config.toml"),
+            )
+        val parsed = parseComputerStatus(
+            JSONObject()
+                .put("config", JSONObject().put("enabled", true))
+                .put("diagnostics", JSONObject().put("os", "linux").put("ready", true))
+                .put("mcp_agents", agentsArr),
+        )
+        assertNotNull(parsed)
+        assertEquals(2, parsed!!.mcpAgents.size)
+        assertTrue(parsed.mcpAgents[1].needsUpdate)
+
+        val sent = mutableListOf<Pair<String, JSONObject>>()
+        val ctrl = ComputerUseController(
+            isConnected = { true },
+            isSupported = { true },
+            onRequest = { method, params, _ ->
+                sent.add(method to params)
+                sent.size.toLong()
+            },
+        )
+        ctrl.registerMcp("all", true)
+        assertEquals("computer/mcp/register", sent[0].first)
+        assertEquals("all", sent[0].second.getString("agent"))
+        assertTrue(sent[0].second.getBoolean("enabled"))
+
+        ctrl.applyResponse(
+            1L,
+            "computer/mcp/register",
+            JSONObject().put(
+                "result",
+                JSONObject()
+                    .put("ok", true)
+                    .put("agent", "all")
+                    .put("enabled", true)
+                    .put(
+                        "agents",
+                        JSONArray().put(
+                            JSONObject()
+                                .put("agent", "codex")
+                                .put("label", "Codex")
+                                .put("installed", true)
+                                .put("registered", true)
+                                .put("needs_update", false),
+                        ),
+                    ),
+            ),
+        )
+        assertEquals(1, ctrl.uiState.mcpAgents.size)
+        assertFalse(ctrl.uiState.mcpAgents[0].needsUpdate)
+        assertTrue(ctrl.uiState.mcpRegisterNotice.contains("modex-computer"))
+    }
+
+    @Test
+    fun browserTargetBlockParsesAndHidesCleanlyAndTabChipsWorkWithoutMarkerText() {
+        val legacy = """
+            @tab:ext-116862-facebook-com xem bài viết này
+
+            [Modex Browser Target]
+            The user tagged these live browser tab(s). Use Modex browser MCP tools targeting the exact tab_id below:
+            - @tab:ext-116862-facebook-com -> tab_id=ext:1168621563 source=extension title="1. (1) \"Facebook\"" url=https://www.facebook.com/story.php?story_fbid=2978599795829994
+        """.trimIndent()
+        val parsedLegacy = parseBrowserTargetBlock(legacy)
+        assertEquals("xem bài viết này", parsedLegacy.cleanText)
+        assertEquals(1, parsedLegacy.tabs.size)
+        assertEquals("chrome", parsedLegacy.tabs[0].brand)
+        assertEquals("""1. (1) "Facebook"""", parsedLegacy.tabs[0].title)
+
+        val withBrand = """
+            Check page
+
+            [Modex Browser Target]
+            Hint:
+            - @tab:ext-9-google-com -> tab_id=ext:9 source=extension brand=brave title="Google" url=https://www.google.com/
+        """.trimIndent()
+        val parsedBrand = parseBrowserTargetBlock(withBrand)
+        assertEquals("Check page", parsedBrand.cleanText)
+        assertEquals("brave", parsedBrand.tabs[0].brand)
+        assertEquals("google.com", browserTabDisplayName("", "https://www.google.com/search?q=hi", "ext-9-google-com"))
+        assertEquals("Brave · google.com", compactBrowserTabSubtitle("Brave", "https://www.google.com/"))
+
+        val q = referenceQuery("Check @tab", 10)!!
+        val (stripped, cursor) = stripReferenceQuery("Check @tab", q)
+        assertEquals("Check", stripped)
+        assertEquals(5, cursor)
+
+        val tabRef = PromptReference(
+            kind = "browser_tab",
+            name = "ext-9-google-com",
+            path = "tab://ext:9",
+            title = "Google",
+            description = "https://www.google.com/",
+            scope = "Brave",
+            enabled = true,
+            marker = "@tab:ext-9-google-com",
+            pluginId = "brave",
+        )
+        assertEquals(1, referencesInText("Check", listOf(tabRef)).size)
+
+        // Antigravity (supportsTurnModelOverride=false, references=false) still forwards browser_tab refs.
+        val agCaps = BackendCapabilities.LegacyCodex.copy(
+            backend = ANTIGRAVITY_AGENT,
+            references = false,
+            turnModelOverride = false,
+        )
+        val agParams = agCaps.supportedTurnStartParams("t1", "Check", "", "", emptyList(), listOf(tabRef))
+        assertEquals(1, agParams.getJSONArray("references").length())
+        assertEquals("browser_tab", agParams.getJSONArray("references").getJSONObject(0).getString("kind"))
+    }
+
+    @Test
+    fun promptDraftsPreserveBrowserTabWithEmptyTextAndClearWhenEmpty() {
+        var persisted: JSONObject? = null
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val reloadScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val tabRef = PromptReference(
+            kind = "browser_tab",
+            name = "ext-9-google-com",
+            path = "tab://ext:9",
+            title = "Google",
+            description = "https://www.google.com/",
+            scope = "Brave",
+            enabled = true,
+            marker = "@tab:ext-9-google-com",
+            pluginId = "brave",
+        )
+        try {
+            val drafts = PromptDrafts(
+                loadFn = { persisted },
+                saveFn = { persisted = JSONObject(it.toString()) },
+                clearFn = { persisted = null },
+                scope = scope,
+            )
+            drafts.update("t1", PromptDraft("", listOf(tabRef)))
+            assertNotNull("draft with browser_tab and empty text must be kept", drafts["t1"])
+            assertEquals("", drafts["t1"]?.text)
+            assertEquals(listOf(tabRef), drafts["t1"]?.references)
+
+            drafts.flush()
+            val reloaded = PromptDrafts(
+                loadFn = { persisted },
+                saveFn = { persisted = JSONObject(it.toString()) },
+                clearFn = { persisted = null },
+                scope = reloadScope,
+            )
+            assertEquals(PromptDraft("", listOf(tabRef)), reloaded["t1"])
+
+            val withText = PromptDraft("xem trang nay", referencesInText("xem trang nay", listOf(tabRef)))
+            drafts.update("t1", withText)
+            assertEquals("xem trang nay", drafts["t1"]?.text)
+            assertEquals(listOf(tabRef), drafts["t1"]?.references)
+
+            drafts.update("t1", PromptDraft())
+            assertNull("empty text and empty references must clear the draft", drafts["t1"])
+        } finally {
+            scope.cancel()
+            reloadScope.cancel()
+        }
+    }
+
+    @Test
+    fun followUpQueuePreservesBrowserTabReferencesAndBlankUrlTargetParses() {
+        val tabRef = PromptReference(
+            kind = "browser_tab",
+            name = "ext-9-new-tab",
+            path = "tab://ext:9",
+            title = "New Tab",
+            description = "",
+            scope = "Chrome",
+            enabled = true,
+            marker = "@tab:ext-9-new-tab",
+            pluginId = "chrome",
+        )
+        assertNull(enqueueFollowUp(ThreadFollowUpQueue(), "", attachments = emptyList(), references = emptyList()))
+        val queued = enqueueFollowUp(ThreadFollowUpQueue(), "", references = listOf(tabRef))
+        assertNotNull("tab-only follow-up should enqueue", queued)
+        val encoded = encodeFollowUpQueuesJson(mapOf("t1" to queued!!))
+        val decoded = decodeFollowUpQueuesJson(encoded)
+        assertEquals(listOf(tabRef), decoded["t1"]?.items?.single()?.references)
+
+        val blankUrl = """
+            Check this
+
+            [Modex Browser Target]
+            Hint:
+            - @tab:ext-9-new-tab -> tab_id=ext:9 source=extension brand=chrome title="New Tab" url=
+        """.trimIndent()
+        val parsed = parseBrowserTargetBlock(blankUrl)
+        assertEquals("Check this", parsed.cleanText)
+        assertEquals(1, parsed.tabs.size)
+        assertEquals("New Tab", parsed.tabs[0].title)
+        assertEquals("", parsed.tabs[0].url)
+    }
+
+    @Test
+    fun computerViewChromeCollapseHelper() {
+        assertTrue(shouldCollapseComputerViewChrome(true))
+        assertFalse(shouldCollapseComputerViewChrome(false))
+    }
+
+    @Test
+    fun closedTabEventClearsStaleFrameResetsTakeoverAndFetchesReplacement() {
+        val sent = mutableListOf<String>()
+        var reqSeq = 1L
+        val ctrl = ComputerUseController(
+            isConnected = { true },
+            isSupported = { true },
+            onRequest = { method, _, _ ->
+                sent.add(method)
+                reqSeq++
+            },
+        )
+        ctrl.refreshStatus()
+        ctrl.applyResponse(
+            1L,
+            "computer/status",
+            JSONObject().put(
+                "result",
+                JSONObject()
+                    .put("config", JSONObject().put("enabled", true))
+                    .put("diagnostics", JSONObject().put("os", "linux").put("ready", true))
+                    .put(
+                        "browser",
+                        JSONObject()
+                            .put("extension_connected", true)
+                            .put("active_tab_id", "ext:20")
+                            .put("view_source", "browser")
+                            .put(
+                                "tabs",
+                                JSONArray()
+                                    .put(JSONObject().put("id", "ext:10").put("source", "extension").put("slug", "ext-10-a").put("title", "A"))
+                                    .put(JSONObject().put("id", "ext:20").put("source", "extension").put("slug", "ext-20-b").put("title", "B")),
+                            ),
+                    ),
+            ),
+        )
+        ctrl.setWatching(true, false)
+        ctrl.setTakeover(true, "")
+        ctrl.applyResponse(
+            sent.size.toLong(),
+            "computer/takeover/set",
+            JSONObject().put("result", JSONObject().put("session", JSONObject().put("id", "ext:20").put("mode", "browser").put("state", "takeover"))),
+        )
+        ctrl.applyEvent(
+            "computer/frame",
+            JSONObject().put("seq", 1L).put("session_id", "ext:20").put("data_base64", "AAAA"),
+        )
+        assertNotNull(ctrl.uiState.frame)
+        assertTrue(ctrl.uiState.browserTakeover)
+        sent.clear()
+
+        // Closing ext:20 rotates to ext:10, clears stale ext:20 frame, and requests a fresh frame.
+        ctrl.applyEvent(
+            "computer/tabs/updated",
+            JSONObject()
+                .put("extension_connected", true)
+                .put("active_tab_id", "ext:10")
+                .put("view_source", "browser")
+                .put(
+                    "tabs",
+                    JSONArray().put(
+                        JSONObject().put("id", "ext:10").put("source", "extension").put("slug", "ext-10-a").put("title", "A"),
+                    ),
+                ),
+        )
+        assertNull(ctrl.uiState.frame)
+        assertEquals("ext:10", ctrl.uiState.browser.activeTabId)
+        assertTrue(ctrl.uiState.browserTakeover)
+        assertEquals(listOf("computer/frame"), sent)
+
+        // Closing the final tab clears frame and resets browserTakeover.
+        ctrl.applyEvent(
+            "computer/frame",
+            JSONObject().put("seq", 2L).put("session_id", "ext:10").put("data_base64", "BBBB"),
+        )
+        assertNotNull(ctrl.uiState.frame)
+        sent.clear()
+        ctrl.applyEvent(
+            "computer/tabs/updated",
+            JSONObject()
+                .put("extension_connected", true)
+                .put("active_tab_id", "")
+                .put("view_source", "browser")
+                .put("tabs", JSONArray()),
+        )
+        assertNull(ctrl.uiState.frame)
+        assertFalse(ctrl.uiState.browserTakeover)
+        assertTrue(sent.isEmpty())
+    }
+}

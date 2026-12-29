@@ -1,0 +1,686 @@
+package computeruse
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"image"
+	_ "image/jpeg"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/coder/websocket"
+)
+
+// CDPCaller abstracts CDP commands over either a direct loopback WebSocket (internal browser)
+// or the Chrome Companion Native Messaging bridge (user's real Chrome).
+type CDPCaller interface {
+	CallCDP(ctx context.Context, tabID, method string, params any) (json.RawMessage, error)
+}
+
+type overlayAwareCDPCaller interface {
+	CallCDPWithOptions(ctx context.Context, tabID, method string, params any, hideOverlay bool) (json.RawMessage, error)
+}
+
+type cdpWireMessage struct {
+	ID        int64           `json:"id,omitempty"`
+	Method    string          `json:"method,omitempty"`
+	Params    json.RawMessage `json:"params,omitempty"`
+	SessionID string          `json:"sessionId,omitempty"`
+	Result    json.RawMessage `json:"result,omitempty"`
+	Error     *cdpWireError   `json:"error,omitempty"`
+}
+
+type cdpWireError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+}
+
+type cdpReply struct {
+	result json.RawMessage
+	err    error
+}
+
+// cdpConn is a minimal thread-safe JSON-RPC client for Chrome DevTools Protocol WebSockets.
+type cdpConn struct {
+	conn    *websocket.Conn
+	onEvent func(sessionID, method string, params json.RawMessage)
+
+	nextID    atomic.Int64
+	mu        sync.Mutex
+	pending   map[int64]chan cdpReply
+	closed    bool
+	closeOnce sync.Once
+	done      chan struct{}
+}
+
+func dialCDP(ctx context.Context, wsURL string, onEvent func(sessionID, method string, params json.RawMessage)) (*cdpConn, error) {
+	conn, _, err := websocket.Dial(ctx, wsURL, nil)
+	if err != nil {
+		return nil, fmt.Errorf("dial CDP websocket: %w", err)
+	}
+	conn.SetReadLimit(16 * 1024 * 1024)
+	c := &cdpConn{
+		conn:    conn,
+		onEvent: onEvent,
+		pending: make(map[int64]chan cdpReply),
+		done:    make(chan struct{}),
+	}
+	go c.readLoop()
+	return c, nil
+}
+
+func (c *cdpConn) readLoop() {
+	defer func() {
+		c.failPending(errors.New("CDP connection closed"))
+		close(c.done)
+	}()
+	for {
+		_, data, err := c.conn.Read(context.Background())
+		if err != nil {
+			return
+		}
+		var msg cdpWireMessage
+		if json.Unmarshal(data, &msg) != nil {
+			continue
+		}
+		if msg.ID > 0 {
+			c.mu.Lock()
+			ch := c.pending[msg.ID]
+			delete(c.pending, msg.ID)
+			c.mu.Unlock()
+			if ch != nil {
+				if msg.Error != nil {
+					ch <- cdpReply{err: fmt.Errorf("CDP error %d: %s", msg.Error.Code, msg.Error.Message)}
+				} else {
+					ch <- cdpReply{result: msg.Result}
+				}
+			}
+			continue
+		}
+		if msg.Method != "" && c.onEvent != nil {
+			c.onEvent(msg.SessionID, msg.Method, msg.Params)
+		}
+	}
+}
+
+func (c *cdpConn) failPending(err error) {
+	c.mu.Lock()
+	c.closed = true
+	pending := c.pending
+	c.pending = make(map[int64]chan cdpReply)
+	c.mu.Unlock()
+	for _, ch := range pending {
+		ch <- cdpReply{err: err}
+	}
+}
+
+func (c *cdpConn) Call(ctx context.Context, sessionID, method string, params any) (json.RawMessage, error) {
+	id := c.nextID.Add(1)
+	var rawParams json.RawMessage
+	if params != nil {
+		b, err := json.Marshal(params)
+		if err != nil {
+			return nil, err
+		}
+		rawParams = b
+	}
+	payload, err := json.Marshal(cdpWireMessage{
+		ID:        id,
+		SessionID: sessionID,
+		Method:    method,
+		Params:    rawParams,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	ch := make(chan cdpReply, 1)
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return nil, errors.New("CDP connection closed")
+	}
+	c.pending[id] = ch
+	c.mu.Unlock()
+
+	if err := c.conn.Write(ctx, websocket.MessageText, payload); err != nil {
+		c.mu.Lock()
+		delete(c.pending, id)
+		c.mu.Unlock()
+		return nil, err
+	}
+
+	select {
+	case rep := <-ch:
+		return rep.result, rep.err
+	case <-ctx.Done():
+		c.mu.Lock()
+		delete(c.pending, id)
+		c.mu.Unlock()
+		return nil, ctx.Err()
+	}
+}
+
+func (c *cdpConn) Close() error {
+	var err error
+	c.closeOnce.Do(func() {
+		c.failPending(errors.New("CDP connection closed"))
+		err = c.conn.Close(websocket.StatusNormalClosure, "shutdown")
+		select {
+		case <-c.done:
+		case <-time.After(500 * time.Millisecond):
+		}
+	})
+	return err
+}
+
+func cdpCaptureTabJPEG(ctx context.Context, caller CDPCaller, tabID string, quality, maxBytes int) ([]byte, int, int, error) {
+	return cdpCaptureTabJPEGWithOptions(ctx, caller, tabID, quality, maxBytes, false)
+}
+
+func cdpCaptureTabJPEGWithOptions(ctx context.Context, caller CDPCaller, tabID string, quality, maxBytes int, hideOverlay bool) ([]byte, int, int, error) {
+	if quality <= 0 {
+		quality = DefaultStreamJPEGQuality
+	}
+	params := map[string]any{
+		"format":  "jpeg",
+		"quality": quality,
+	}
+	var (
+		raw json.RawMessage
+		err error
+	)
+	if hideOverlay {
+		if oc, ok := caller.(overlayAwareCDPCaller); ok {
+			raw, err = oc.CallCDPWithOptions(ctx, tabID, "Page.captureScreenshot", params, true)
+		} else {
+			raw, err = caller.CallCDP(ctx, tabID, "Page.captureScreenshot", params)
+		}
+	} else {
+		raw, err = caller.CallCDP(ctx, tabID, "Page.captureScreenshot", params)
+	}
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	var res struct {
+		Data string `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &res); err != nil || res.Data == "" {
+		return nil, 0, 0, errors.New("empty screenshot returned by CDP")
+	}
+	data, err := base64.StdEncoding.DecodeString(res.Data)
+	if err != nil {
+		return nil, 0, 0, fmt.Errorf("decode CDP screenshot: %w", err)
+	}
+	cfg, _, cfgErr := image.DecodeConfig(bytes.NewReader(data))
+	w, h := DefaultWidth, DefaultHeight
+	if cfgErr == nil && cfg.Width > 0 && cfg.Height > 0 {
+		w, h = cfg.Width, cfg.Height
+	}
+	if maxBytes > 0 && len(data) > maxBytes {
+		img, _, derr := image.Decode(bytes.NewReader(data))
+		if derr == nil {
+			if redata, rw, rh, eerr := EncodeBoundedJPEG(img, 1280, quality, maxBytes); eerr == nil {
+				return redata, rw, rh, nil
+			}
+		}
+	}
+	return data, w, h, nil
+}
+
+const browserSnapshotJS = `(() => {
+  const vw = Math.max(1, window.innerWidth || document.documentElement.clientWidth || 1280);
+  const vh = Math.max(1, window.innerHeight || document.documentElement.clientHeight || 720);
+  const isVisibleRect = (el) => {
+    if (!el || el.closest('[aria-hidden="true"]')) return null;
+    const style = window.getComputedStyle(el);
+    if (!style || style.display === 'none' || style.visibility === 'hidden' || parseFloat(style.opacity || '1') === 0) return null;
+    const r = el.getBoundingClientRect();
+    if (r.width < 2 || r.height < 2) return null;
+    if (r.bottom < 0 || r.right < 0 || r.top > vh || r.left > vw) return null;
+    return { r, style };
+  };
+  const effectiveZ = (el) => {
+    let cur = el;
+    let maxZ = 0;
+    while (cur && cur.nodeType === 1) {
+      const st = window.getComputedStyle(cur);
+      const z = parseInt(st.zIndex, 10);
+      if (Number.isFinite(z) && z > maxZ) maxZ = z;
+      cur = cur.parentElement;
+    }
+    return maxZ;
+  };
+  const dialogNodes = Array.from(document.querySelectorAll('[role="dialog"],[aria-modal="true"],dialog[open]'));
+  let activeModal = null;
+  let bestZ = -1;
+  let bestOrder = -1;
+  dialogNodes.forEach((d, idx) => {
+    const info = isVisibleRect(d);
+    if (!info || info.r.width < 120 || info.r.height < 80) return;
+    const z = effectiveZ(d);
+    if (z > bestZ || (z === bestZ && idx > bestOrder)) {
+      bestZ = z;
+      bestOrder = idx;
+      activeModal = d;
+    }
+  });
+  const editableSelector = 'input,textarea,select,[role="textbox"],[role="searchbox"],[role="combobox"],[contenteditable="true"],[contenteditable="plaintext-only"]';
+  const selector = 'a[href],button,input,textarea,select,[role="button"],[role="link"],[role="textbox"],[role="searchbox"],[role="tab"],[role="checkbox"],[role="radio"],[role="combobox"],[role="menuitem"],[contenteditable="true"],[contenteditable="plaintext-only"]';
+  const nodes = Array.from(document.querySelectorAll(selector));
+  const candidates = [];
+  const seen = new Set();
+  for (let i = 0; i < nodes.length; i++) {
+    const el = nodes[i];
+    const info = isVisibleRect(el);
+    if (!info) continue;
+    const r = info.r;
+    const role = (el.getAttribute('role') || el.tagName.toLowerCase()).slice(0, 24);
+    const aria = el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('title') || '';
+    const txt = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+    const name = (aria || txt || el.getAttribute('name') || '').slice(0, 80);
+    const rx = Math.round(r.left);
+    const ry = Math.round(r.top);
+    const rw = Math.round(r.width);
+    const rh = Math.round(r.height);
+    const dedupKey = rx + ':' + ry + ':' + rw + ':' + rh + ':' + name.toLowerCase();
+    if (seen.has(dedupKey)) continue;
+    seen.add(dedupKey);
+    const inModal = Boolean(activeModal && activeModal.contains(el));
+    const isEditable = el.matches(editableSelector) || el.isContentEditable;
+    const tier = inModal ? (isEditable ? 0 : 1) : (isEditable ? 2 : 3);
+    const isPassword = el.tagName === 'INPUT' && el.type === 'password';
+    const val = isPassword ? '' : (typeof el.value === 'string' ? el.value.slice(0, 60) : '');
+    const targetAttr = (el.getAttribute && el.getAttribute('target')) || '';
+    const newTab = Boolean(targetAttr.toLowerCase() === '_blank' || (el.closest && el.closest('a[target="_blank"]')));
+    candidates.push({
+      tier,
+      order: i,
+      role,
+      name,
+      value: val,
+      new_tab: newTab,
+      x: rx,
+      y: ry,
+      width: rw,
+      height: rh,
+      center_x: Math.max(0, Math.min(1000, Math.round(((r.left + r.width / 2) / vw) * 1000))),
+      center_y: Math.max(0, Math.min(1000, Math.round(((r.top + r.height / 2) / vh) * 1000))),
+    });
+  }
+  candidates.sort((a, b) => (a.tier - b.tier) || (a.order - b.order));
+  const elements = candidates.slice(0, 100).map((c, idx) => ({
+    ref: '@e' + (idx + 1),
+    role: c.role,
+    name: c.name,
+    value: c.value,
+    new_tab: Boolean(c.new_tab),
+    x: c.x,
+    y: c.y,
+    width: c.width,
+    height: c.height,
+    center_x: c.center_x,
+    center_y: c.center_y,
+  }));
+  let bodyText = '';
+  const pageText = (document.body ? document.body.innerText : '').replace(/\s+/g, ' ').trim();
+  if (activeModal) {
+    const modalText = (activeModal.innerText || activeModal.textContent || '').replace(/\s+/g, ' ').trim();
+    const head = '[Active dialog] ' + modalText.slice(0, 1100);
+    const remain = Math.max(0, 1400 - head.length - 1);
+    bodyText = remain > 40 ? (head + '\n' + pageText.slice(0, Math.min(300, remain))).slice(0, 1400) : head.slice(0, 1400);
+  } else {
+    bodyText = pageText.slice(0, 1400);
+  }
+  return {
+    title: String(document.title || '').slice(0, 160),
+    url: String(location.href || ''),
+    width: Math.round(vw),
+    height: Math.round(vh),
+    text: bodyText,
+    elements,
+  };
+})()`
+
+func cdpSnapshotTab(ctx context.Context, caller CDPCaller, tabID string) (BrowserObservation, map[string]BrowserElementRef, error) {
+	raw, err := caller.CallCDP(ctx, tabID, "Runtime.evaluate", map[string]any{
+		"expression":    browserSnapshotJS,
+		"returnByValue": true,
+		"awaitPromise":  false,
+	})
+	if err != nil {
+		return BrowserObservation{}, nil, err
+	}
+	var env struct {
+		Result struct {
+			Value struct {
+				Title    string              `json:"title"`
+				URL      string              `json:"url"`
+				Width    int                 `json:"width"`
+				Height   int                 `json:"height"`
+				Text     string              `json:"text"`
+				Elements []BrowserElementRef `json:"elements"`
+			} `json:"value"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return BrowserObservation{}, nil, fmt.Errorf("decode snapshot: %w", err)
+	}
+	v := env.Result.Value
+	if v.Width <= 0 {
+		v.Width = DefaultWidth
+	}
+	if v.Height <= 0 {
+		v.Height = DefaultHeight
+	}
+	refs := make(map[string]BrowserElementRef, len(v.Elements))
+	var b strings.Builder
+	fmt.Fprintf(&b, "Title: %s\nURL: %s\nViewport: %dx%d\n", v.Title, v.URL, v.Width, v.Height)
+	if len(v.Elements) > 0 {
+		b.WriteString("Interactive elements:\n")
+		for _, el := range v.Elements {
+			refs[el.Ref] = el
+			line := fmt.Sprintf("  %s [%s] %q", el.Ref, el.Role, el.Name)
+			if el.Value != "" {
+				line += fmt.Sprintf(" value=%q", el.Value)
+			}
+			extra := ""
+			if el.NewTab {
+				extra = " [opens new tab]"
+			}
+			fmt.Fprintf(&b, "%s (%d,%d)%s\n", line, el.CenterX, el.CenterY, extra)
+		}
+	}
+	if v.Text != "" {
+		b.WriteString("\nVisible text excerpt:\n")
+		b.WriteString(v.Text)
+	}
+	obs := BrowserObservation{
+		TabID:    tabID,
+		Title:    v.Title,
+		URL:      v.URL,
+		Width:    v.Width,
+		Height:   v.Height,
+		Snapshot: truncateUTF8(b.String(), MaxAccessibilityBytes),
+		Elements: v.Elements,
+	}
+	return obs, refs, nil
+}
+
+func cdpViewportSize(ctx context.Context, caller CDPCaller, tabID string) (int, int) {
+	raw, err := caller.CallCDP(ctx, tabID, "Runtime.evaluate", map[string]any{
+		"expression":    `({w: Math.max(1, window.innerWidth||1280), h: Math.max(1, window.innerHeight||720)})`,
+		"returnByValue": true,
+	})
+	if err != nil {
+		return DefaultWidth, DefaultHeight
+	}
+	var env struct {
+		Result struct {
+			Value struct {
+				W int `json:"w"`
+				H int `json:"h"`
+			} `json:"value"`
+		} `json:"result"`
+	}
+	if json.Unmarshal(raw, &env) != nil || env.Result.Value.W <= 0 || env.Result.Value.H <= 0 {
+		return DefaultWidth, DefaultHeight
+	}
+	return env.Result.Value.W, env.Result.Value.H
+}
+
+func cdpMouseClick(ctx context.Context, caller CDPCaller, tabID string, px, py int, button string, count int) error {
+	btn, _, err := ValidateButton(button)
+	if err != nil {
+		return err
+	}
+	if count < 1 {
+		count = 1
+	}
+	if count > 2 {
+		count = 2
+	}
+	_, _ = caller.CallCDP(ctx, tabID, "Input.dispatchMouseEvent", map[string]any{
+		"type": "mouseMoved", "x": px, "y": py,
+	})
+	for i := 1; i <= count; i++ {
+		if _, err := caller.CallCDP(ctx, tabID, "Input.dispatchMouseEvent", map[string]any{
+			"type": "mousePressed", "x": px, "y": py, "button": btn, "clickCount": i,
+		}); err != nil {
+			return err
+		}
+		if _, err := caller.CallCDP(ctx, tabID, "Input.dispatchMouseEvent", map[string]any{
+			"type": "mouseReleased", "x": px, "y": py, "button": btn, "clickCount": i,
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func cdpMouseMove(ctx context.Context, caller CDPCaller, tabID string, px, py int) error {
+	_, err := caller.CallCDP(ctx, tabID, "Input.dispatchMouseEvent", map[string]any{
+		"type": "mouseMoved", "x": px, "y": py,
+	})
+	return err
+}
+
+func cdpMouseDrag(ctx context.Context, caller CDPCaller, tabID string, x1, y1, x2, y2 int) error {
+	if _, err := caller.CallCDP(ctx, tabID, "Input.dispatchMouseEvent", map[string]any{
+		"type": "mousePressed", "x": x1, "y": y1, "button": "left", "clickCount": 1,
+	}); err != nil {
+		return err
+	}
+	_, _ = caller.CallCDP(ctx, tabID, "Input.dispatchMouseEvent", map[string]any{
+		"type": "mouseMoved", "x": x2, "y": y2, "button": "left",
+	})
+	_, err := caller.CallCDP(ctx, tabID, "Input.dispatchMouseEvent", map[string]any{
+		"type": "mouseReleased", "x": x2, "y": y2, "button": "left", "clickCount": 1,
+	})
+	return err
+}
+
+var cdpWheelTimeout = 1500 * time.Millisecond
+
+func browserScrollFallbackJS(px, py, dx, dy int) string {
+	return fmt.Sprintf(`(() => {
+  const vw = Math.max(1, window.innerWidth || document.documentElement.clientWidth || 1280);
+  const vh = Math.max(1, window.innerHeight || document.documentElement.clientHeight || 720);
+  const x = Math.max(0, Math.min(vw - 1, %d));
+  const y = Math.max(0, Math.min(vh - 1, %d));
+  const dx = %d;
+  const dy = %d;
+  const canScroll = (el) => {
+    if (!el || el === document.body || el === document.documentElement) return false;
+    const st = window.getComputedStyle(el);
+    if (!st) return false;
+    const oy = st.overflowY;
+    const ox = st.overflowX;
+    const sy = dy !== 0 && (oy === 'auto' || oy === 'scroll' || oy === 'overlay') && el.scrollHeight > el.clientHeight + 1;
+    const sx = dx !== 0 && (ox === 'auto' || ox === 'scroll' || ox === 'overlay') && el.scrollWidth > el.clientWidth + 1;
+    return sy || sx;
+  };
+  let cur = document.elementFromPoint(x, y);
+  let moved = false;
+  while (cur && cur.nodeType === 1) {
+    if (canScroll(cur)) {
+      const prevTop = cur.scrollTop;
+      const prevLeft = cur.scrollLeft;
+      cur.scrollBy({ left: dx, top: dy, behavior: 'instant' });
+      if (cur.scrollTop !== prevTop || cur.scrollLeft !== prevLeft) {
+        moved = true;
+        break;
+      }
+    }
+    cur = cur.parentElement;
+  }
+  if (!moved) {
+    const se = document.scrollingElement || document.documentElement;
+    const prevTop = se ? se.scrollTop : window.scrollY;
+    const prevLeft = se ? se.scrollLeft : window.scrollX;
+    window.scrollBy({ left: dx, top: dy, behavior: 'instant' });
+    if (se && se.scrollTop === prevTop && se.scrollLeft === prevLeft) {
+      if (dy !== 0) se.scrollTop = prevTop + dy;
+      if (dx !== 0) se.scrollLeft = prevLeft + dx;
+    }
+  }
+  return true;
+})()`, px, py, dx, dy)
+}
+
+func cdpJSScroll(ctx context.Context, caller CDPCaller, tabID string, px, py, dx, dy int) error {
+	_, err := caller.CallCDP(ctx, tabID, "Runtime.evaluate", map[string]any{
+		"expression":    browserScrollFallbackJS(px, py, dx, dy),
+		"returnByValue": true,
+		"awaitPromise":  false,
+	})
+	return err
+}
+
+func cdpMouseWheel(ctx context.Context, caller CDPCaller, tabID string, px, py, dx, dy int) error {
+	// Convert step deltas into smooth pixel wheel deltas matching standard mouse notches.
+	deltaX := dx * 100
+	deltaY := dy * 100
+	wheelCtx, cancel := context.WithTimeout(ctx, cdpWheelTimeout)
+	_, err := caller.CallCDP(wheelCtx, tabID, "Input.dispatchMouseEvent", map[string]any{
+		"type":   "mouseWheel",
+		"x":      px,
+		"y":      py,
+		"deltaX": deltaX,
+		"deltaY": deltaY,
+	})
+	cancel()
+	if err == nil {
+		return nil
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	// Heavy/unfocused extension tabs occasionally stall mouseWheel; fall back to instant JS scroll.
+	return cdpJSScroll(ctx, caller, tabID, px, py, deltaX, deltaY)
+}
+
+func cdpInsertText(ctx context.Context, caller CDPCaller, tabID, text string) error {
+	if len(text) > MaxTypeTextBytes {
+		return fmt.Errorf("text exceeds %d bytes limit", MaxTypeTextBytes)
+	}
+	if text == "" {
+		return nil
+	}
+	_, err := caller.CallCDP(ctx, tabID, "Input.insertText", map[string]any{"text": text})
+	return err
+}
+
+func cdpNavigateTab(ctx context.Context, caller CDPCaller, tabID, rawURL string) error {
+	clean := strings.TrimSpace(rawURL)
+	if clean == "" {
+		return ErrInvalidURL
+	}
+	if err := ValidateAppURL(clean); err != nil {
+		return err
+	}
+	_, err := caller.CallCDP(ctx, tabID, "Page.navigate", map[string]any{"url": clean})
+	return err
+}
+
+func cdpKeyCombo(ctx context.Context, caller CDPCaller, tabID, combo string) error {
+	canon, err := ValidateKeyCombo(combo)
+	if err != nil {
+		return err
+	}
+	parts := strings.Split(canon, "+")
+	modifiers := 0
+	keyToken := parts[len(parts)-1]
+	for _, mod := range parts[:len(parts)-1] {
+		switch strings.ToLower(mod) {
+		case "alt":
+			modifiers |= 1
+		case "ctrl", "control":
+			modifiers |= 2
+		case "super", "meta":
+			modifiers |= 4
+		case "shift":
+			modifiers |= 8
+		}
+	}
+	keyName, code, vk, txt := mapX11KeyToCDP(keyToken)
+	down := map[string]any{
+		"type":                  "keyDown",
+		"modifiers":             modifiers,
+		"key":                   keyName,
+		"code":                  code,
+		"windowsVirtualKeyCode": vk,
+		"nativeVirtualKeyCode":  vk,
+	}
+	if txt != "" && modifiers == 0 {
+		down["text"] = txt
+		down["unmodifiedText"] = txt
+	}
+	if _, err := caller.CallCDP(ctx, tabID, "Input.dispatchKeyEvent", down); err != nil {
+		return err
+	}
+	up := map[string]any{
+		"type":                  "keyUp",
+		"modifiers":             modifiers,
+		"key":                   keyName,
+		"code":                  code,
+		"windowsVirtualKeyCode": vk,
+		"nativeVirtualKeyCode":  vk,
+	}
+	_, err = caller.CallCDP(ctx, tabID, "Input.dispatchKeyEvent", up)
+	return err
+}
+
+func mapX11KeyToCDP(k string) (key, code string, vk int, text string) {
+	switch strings.ToLower(k) {
+	case "return", "enter":
+		return "Enter", "Enter", 13, "\r"
+	case "escape", "esc":
+		return "Escape", "Escape", 27, ""
+	case "tab":
+		return "Tab", "Tab", 9, ""
+	case "backspace":
+		return "Backspace", "Backspace", 8, ""
+	case "delete":
+		return "Delete", "Delete", 46, ""
+	case "space":
+		return " ", "Space", 32, " "
+	case "left":
+		return "ArrowLeft", "ArrowLeft", 37, ""
+	case "up":
+		return "ArrowUp", "ArrowUp", 38, ""
+	case "right":
+		return "ArrowRight", "ArrowRight", 39, ""
+	case "down":
+		return "ArrowDown", "ArrowDown", 40, ""
+	case "home":
+		return "Home", "Home", 36, ""
+	case "end":
+		return "End", "End", 35, ""
+	case "page_up", "prior":
+		return "PageUp", "PageUp", 33, ""
+	case "page_down", "next":
+		return "PageDown", "PageDown", 34, ""
+	default:
+		if len(k) == 1 {
+			ch := k[0]
+			if ch >= 'a' && ch <= 'z' {
+				upper := string(ch - 32)
+				return k, "Key" + upper, int(ch - 32), k
+			}
+			if ch >= 'A' && ch <= 'Z' {
+				return k, "Key" + k, int(ch), k
+			}
+			if ch >= '0' && ch <= '9' {
+				return k, "Digit" + k, int(ch), k
+			}
+		}
+		return k, k, 0, ""
+	}
+}

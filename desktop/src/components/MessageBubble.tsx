@@ -1,10 +1,12 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { FileCode2, Film, Star } from 'lucide-react';
+import { BrowserBrandIcon } from './icons/BrandIcons';
 import { ChatGlyph } from './icons/ChatGlyph';
 import { ActivitySteps } from './ActivitySteps';
 import { MarkdownChunk, useModexMarkdownComponents } from './MarkdownView';
 import { Skeleton } from './Skeleton';
 import type { Dict } from '../i18n/strings';
+import { browserTabDisplayName, parseBrowserTargetBlock } from '../lib/computerUse';
 import type { ParsedFileLink } from '../lib/fileLinks';
 import { detectLanguageFromPath, isVideoExtension } from '../lib/syntax';
 import { renderHighlightedText } from '../lib/highlightMatches';
@@ -145,8 +147,9 @@ export const MessageBubble = memo(function MessageBubble({
   }, []);
 
   const handleCopyMarkdown = () => {
-    if (!msg.text) return;
-    const write = navigator.clipboard?.writeText(msg.text);
+    const textToCopy = msg.role === 'user' ? parseBrowserTargetBlock(msg.text).cleanText : msg.text;
+    if (!textToCopy) return;
+    const write = navigator.clipboard?.writeText(textToCopy);
     if (!write) {
       onToast?.(t.copyFailed, true);
       return;
@@ -216,11 +219,35 @@ export const MessageBubble = memo(function MessageBubble({
   if (msg.role === 'user') {
     const imgAtts = msg.attachments.filter((a) => a.kind === 'image');
     const fileAtts = msg.attachments.filter((a) => a.kind !== 'image');
+    const parsedBrowser = parseBrowserTargetBlock(msg.text);
+    const mergedTabs = [...(msg.browserTabs ?? []), ...parsedBrowser.tabs].filter(
+      (tab, idx, arr) =>
+        arr.findIndex((other) => (other.tabId || other.marker || other.title) === (tab.tabId || tab.marker || tab.title)) === idx,
+    );
+    const cleanUserText = parsedBrowser.cleanText;
     return (
       <div data-message-id={msg.id} className="mx-msg-user-wrap">
         <div className={`mx-msg-user${searchCls}`}>
+          {mergedTabs.length > 0 && (
+            <div className="mx-att-row" style={{ marginBottom: imgAtts.length > 0 || fileAtts.length > 0 || cleanUserText ? 8 : 0 }}>
+              {mergedTabs.map((tab) => {
+                const label = browserTabDisplayName(tab.title, tab.url, tab.tabId);
+                return (
+                  <span
+                    key={tab.tabId || tab.marker || label}
+                    className="mx-att-chip"
+                    title={tab.url || label}
+                    style={{ maxWidth: 260, display: 'inline-flex', alignItems: 'center', gap: 6 }}
+                  >
+                    <BrowserBrandIcon brand={tab.brand} size={13} />
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{label}</span>
+                  </span>
+                );
+              })}
+            </div>
+          )}
           {imgAtts.length > 0 && (
-            <div className="mx-msg-img-grid" style={{ marginBottom: fileAtts.length > 0 || msg.text ? 8 : 0 }}>
+            <div className="mx-msg-img-grid" style={{ marginBottom: fileAtts.length > 0 || cleanUserText ? 8 : 0 }}>
               {imgAtts.map((att, idx) => (
                 <ImageAttachmentTile
                   key={`${att.path}-${idx}`}
@@ -233,7 +260,7 @@ export const MessageBubble = memo(function MessageBubble({
             </div>
           )}
           {fileAtts.length > 0 && (
-            <div className="mx-att-row" style={{ marginBottom: msg.text ? 8 : 0 }}>
+            <div className="mx-att-row" style={{ marginBottom: cleanUserText ? 8 : 0 }}>
               {fileAtts.map((att, idx) => {
                 const targetName = att.name || att.path || 'Attachment';
                 const isVid = isVideoExtension(targetName);
@@ -268,13 +295,13 @@ export const MessageBubble = memo(function MessageBubble({
               })}
             </div>
           )}
-          {msg.text && (
+          {cleanUserText && (
             <div style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
-              {activeQuery ? renderHighlightedText(msg.text, activeQuery, searchActive) : msg.text}
+              {activeQuery ? renderHighlightedText(cleanUserText, activeQuery, searchActive) : cleanUserText}
             </div>
           )}
         </div>
-        {msg.text && (
+        {(cleanUserText || mergedTabs.length > 0) && (
           <div className="mx-msg-actions mx-msg-user-actions">
             <div className="mx-msg-user-actions-pill">
               {onToggleBookmark && (
@@ -297,7 +324,7 @@ export const MessageBubble = memo(function MessageBubble({
                   style={{ width: 26, height: 26, color: 'var(--mx-subtext)' }}
                   title={t.editAndResend}
                   aria-label={t.editAndResend}
-                  onClick={() => onEditAndResend(msg.text)}
+                  onClick={() => onEditAndResend(cleanUserText)}
                 >
                   <ChatGlyph name="edit" size={13} />
                 </button>

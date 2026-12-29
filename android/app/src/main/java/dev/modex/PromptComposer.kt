@@ -247,6 +247,8 @@ internal fun PromptComposer(
     draftKey: String, referenceCatalog: ReferenceCatalog, referencesLoading: Boolean, referenceStatus: String,
     referencesAvailable: Boolean, referenceEnabled: Boolean, chosenReferences: List<PromptReference>,
     onRefreshReferences: () -> Unit,
+    onRemoveReference: ((PromptReference) -> Unit)? = null,
+    onClearBrowserTabs: (() -> Unit)? = null,
     workspaceFilesAvailable: Boolean, workspaceFiles: List<WorkspaceFile>, workspaceFilesLoading: Boolean,
     workspaceFilesStatus: String, onQueryWorkspaceFiles: (String) -> Unit, onAttachWorkspaceFile: (WorkspaceFile) -> Unit,
     suggestionsEnabled: Boolean, mode: String, modeChanging: Boolean, modeUncertain: Boolean, showMode: Boolean, modeEnabled: Boolean,
@@ -362,6 +364,7 @@ internal fun PromptComposer(
         }
         if (accepted) {
             updateEditor("", TextRange(0))
+            onClearBrowserTabs?.invoke()
         }
     }
     val triggerQueueFromPopover: () -> Unit = {
@@ -372,6 +375,7 @@ internal fun PromptComposer(
         }
         if (callbacks.onEnqueueFollowUp?.invoke(liveText) == true) {
             updateEditor("", TextRange(0))
+            onClearBrowserTabs?.invoke()
         }
     }
 
@@ -487,8 +491,9 @@ internal fun PromptComposer(
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val textToolbar = LocalTextToolbar.current
-    val hasContent = currentText.isNotBlank() || prompt.isNotBlank() || attachments.isNotEmpty()
-    val hasQueueableContent = currentText.trim().isNotEmpty() || attachments.isNotEmpty()
+    val hasBrowserTabRef = chosenReferences.any { it.kind == "browser_tab" }
+    val hasContent = currentText.isNotBlank() || prompt.isNotBlank() || attachments.isNotEmpty() || hasBrowserTabRef
+    val hasQueueableContent = currentText.trim().isNotEmpty() || attachments.isNotEmpty() || hasBrowserTabRef
     val queueMode = busy && !enabled && canQueueFollowUp && onEnqueueFollowUp != null && hasQueueableContent
     callbacks.queueMode = queueMode
     val sendEnabled = if (queueMode) queueEnabled else (enabled && hasContent)
@@ -698,7 +703,7 @@ internal fun PromptComposer(
         // Transient inline popovers sit outside the measured docked container so opening / or @
         // never jumps the transcript clearance upward.
         if (showCommandsPicker) {
-            Box(Modifier.weight(1f, fill = false).heightIn(max = 260.dp).padding(horizontal = 12.dp)) {
+            Box(Modifier.weight(1f, fill = false).heightIn(max = 260.dp).modexSymmetricCutoutHorizontalPadding().padding(horizontal = 12.dp)) {
                 NativeCommandPicker(
                     commands = nativeCommands,
                     mode = activeSlashMode,
@@ -718,7 +723,7 @@ internal fun PromptComposer(
         }
         if (showWorkspacePicker) {
             val activeAt = atQuery
-            Box(Modifier.weight(1f, fill = false).heightIn(max = 260.dp).padding(horizontal = 12.dp)) {
+            Box(Modifier.weight(1f, fill = false).heightIn(max = 260.dp).modexSymmetricCutoutHorizontalPadding().padding(horizontal = 12.dp)) {
                 WorkspaceFilePicker(
                     files = workspaceFiles,
                     loading = workspaceFilesLoading,
@@ -734,7 +739,11 @@ internal fun PromptComposer(
                         runCatching { focus.requestFocus() }
                     },
                     onSelectReference = if (referencesAvailable) ({ reference ->
-                        val (text, cursor) = insertReference(textState.text.toString(), activeAt, reference)
+                        val (text, cursor) = if (reference.kind == "browser_tab") {
+                            stripReferenceQuery(textState.text.toString(), activeAt)
+                        } else {
+                            insertReference(textState.text.toString(), activeAt, reference)
+                        }
                         manualReferences = false
                         updateEditor(text, TextRange(cursor.coerceAtMost(text.length)), reference)
                         runCatching { focus.requestFocus() }
@@ -743,14 +752,18 @@ internal fun PromptComposer(
             }
         }
         if (showReferencesPicker) {
-            Box(Modifier.weight(1f, fill = false).heightIn(max = 260.dp).padding(start = 12.dp, end = 12.dp, bottom = 8.dp)) {
+            Box(Modifier.weight(1f, fill = false).heightIn(max = 260.dp).modexSymmetricCutoutHorizontalPadding().padding(start = 12.dp, end = 12.dp, bottom = 8.dp)) {
                 ReferencePicker(
                     referenceCatalog, atQuery?.query.orEmpty(), referencesLoading, referenceStatus, chosenReferences, onRefreshReferences,
                     onDismiss = { closeAt() },
                     onSelect = { reference ->
                         val curSel = textState.selection
                         val range = atQuery ?: ReferenceQuery(curSel.min, curSel.max, "")
-                        val (text, cursor) = insertReference(textState.text.toString(), range, reference)
+                        val (text, cursor) = if (reference.kind == "browser_tab") {
+                            stripReferenceQuery(textState.text.toString(), range)
+                        } else {
+                            insertReference(textState.text.toString(), range, reference)
+                        }
                         manualReferences = false
                         updateEditor(text, TextRange(cursor), reference)
                         runCatching { focus.requestFocus() }
@@ -769,6 +782,7 @@ internal fun PromptComposer(
                 border = modexGlassBorder(palette, accent = palette.danger.copy(alpha = 0.45f)),
                 modifier = Modifier
                     .fillMaxWidth()
+                    .modexSymmetricCutoutHorizontalPadding()
                     .padding(horizontal = 12.dp)
                     .padding(bottom = 6.dp)
                     .blockSidebarSwipe(),
@@ -802,6 +816,7 @@ internal fun PromptComposer(
                 color = modexFloatingGlassOverlayColor(palette.mantle, palette),
                 border = modexGlassBorder(palette),
                 modifier = Modifier
+                    .modexSymmetricCutoutHorizontalPadding()
                     .padding(horizontal = 12.dp)
                     .padding(bottom = 6.dp)
                     .blockSidebarSwipe(),
@@ -839,6 +854,7 @@ internal fun PromptComposer(
                 )
                 .padding(bottom = if (compactLandscape) 4.dp else 10.dp),
         ) {
+            Column(Modifier.fillMaxWidth().modexSymmetricCutoutHorizontalPadding()) {
             dockedBannerSlot?.invoke()
             Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
                 // Active status strip: completely hidden (0 dp) when idle in Default mode.
@@ -967,8 +983,12 @@ internal fun PromptComposer(
                         chosenReferences = chosenReferences,
                         scrollState = refScroll,
                         onRemoveReference = { reference ->
-                            val next = removeReferenceMarkers(textState.text.toString(), reference)
-                            updateEditor(next, TextRange(next.length))
+                            if (reference.kind == "browser_tab" && onRemoveReference != null) {
+                                onRemoveReference(reference)
+                            } else {
+                                val next = removeReferenceMarkers(textState.text.toString(), reference)
+                                updateEditor(next, TextRange(next.length))
+                            }
                         },
                     )
                 }
@@ -1340,6 +1360,7 @@ internal fun PromptComposer(
                     }
                 }
             }
+        }
         }
         }
         }

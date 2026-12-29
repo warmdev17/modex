@@ -121,9 +121,9 @@ internal fun modexLiquidGlassSecondaryFill(
     enhancedEffects: Boolean = true,
 ): Color = when {
     !enhancedEffects && palette.isDark -> lerp(palette.surface, Color.White, 0.10f).copy(alpha = 0.48f)
-    !enhancedEffects -> lerp(palette.surface, palette.text, 0.04f).copy(alpha = 0.66f)
+    !enhancedEffects -> lerp(palette.mantle, palette.surface, 0.38f).copy(alpha = 0.64f)
     palette.isDark -> lerp(palette.surface, Color.White, 0.14f).copy(alpha = 0.38f)
-    else -> lerp(palette.surface, palette.text, 0.05f).copy(alpha = 0.56f)
+    else -> lerp(palette.mantle, palette.surface, 0.32f).copy(alpha = 0.54f)
 }
 
 @Composable
@@ -152,18 +152,21 @@ internal fun Modifier.modexLiquidGlassButtonLook(
     val glossPeakAlpha = when {
         isAccent -> 0.22f
         palette.isDark -> 0.08f
-        else -> 0.36f
+        else -> 0.14f
     }
+    val glossStop = if (!isAccent && !palette.isDark) 0.34f else 0.48f
     val rimTopLeftAlpha = when {
         isAccent -> 0.56f
         palette.isDark -> 0.30f
-        else -> 0.82f
+        else -> 0.68f
     }
     val rimBotRightAlpha = when {
         isAccent -> 0.18f
         palette.isDark -> 0.10f
-        else -> 0.28f
+        else -> 0.09f
     }
+    val rimBotRightColor = if (!isAccent && !palette.isDark) Color.Black else Color.White
+    val rimWidth = if (!isAccent && !palette.isDark) 0.85.dp else 1.1.dp
     return this.drawWithContent {
         val outline = shape.createOutline(size, layoutDirection, this)
         if (accentGrad != null) {
@@ -185,7 +188,7 @@ internal fun Modifier.modexLiquidGlassButtonLook(
                 outline = outline,
                 brush = Brush.verticalGradient(
                     0.0f to Color.White.copy(alpha = glossPeakAlpha),
-                    0.48f to Color.Transparent,
+                    glossStop to Color.Transparent,
                     startY = 0f,
                     endY = h,
                 ),
@@ -194,13 +197,13 @@ internal fun Modifier.modexLiquidGlassButtonLook(
                 outline = outline,
                 brush = Brush.linearGradient(
                     0.0f to Color.White.copy(alpha = rimTopLeftAlpha),
-                    0.45f to Color.Transparent,
-                    0.62f to Color.Transparent,
-                    1.0f to Color.White.copy(alpha = rimBotRightAlpha),
+                    0.44f to Color.Transparent,
+                    0.60f to Color.Transparent,
+                    1.0f to rimBotRightColor.copy(alpha = rimBotRightAlpha),
                     start = Offset.Zero,
                     end = Offset(size.width.coerceAtLeast(1f), h),
                 ),
-                style = Stroke(width = 1.1.dp.toPx()),
+                style = Stroke(width = rimWidth.toPx()),
             )
         }
     }
@@ -278,7 +281,7 @@ internal fun modexLiquidGlassLensTintColor(
             val lifted = if (palette.isDark) {
                 lerp(palette.mantle, palette.surface, if (isPlanMode) 0.24f else 0.36f)
             } else {
-                lerp(palette.base, Color.White, 0.22f)
+                lerp(Color.White, palette.base, 0.32f)
             }
             val tinted = if (isPlanMode) {
                 val planPigment = auroraBloomPigment(palette.planAccent, palette.isDark)
@@ -294,8 +297,8 @@ internal fun modexLiquidGlassLensTintColor(
             val alpha = when {
                 palette.isDark && expanded -> 0.60f
                 palette.isDark -> 0.50f
-                expanded -> 0.72f
-                else -> 0.64f
+                expanded -> 0.74f
+                else -> 0.66f
             }
             tinted.copy(alpha = alpha)
         }
@@ -303,14 +306,14 @@ internal fun modexLiquidGlassLensTintColor(
             if (palette.isDark) {
                 lerp(palette.mantle, palette.surface, 0.40f).copy(alpha = 0.52f)
             } else {
-                lerp(palette.base, Color.White, 0.22f).copy(alpha = 0.66f)
+                lerp(Color.White, palette.mantle, 0.24f).copy(alpha = 0.70f)
             }
         }
         LiquidGlassRole.HEADER_CIRCLE -> {
             if (palette.isDark) {
                 lerp(palette.base, palette.surface, 0.45f).copy(alpha = 0.44f)
             } else {
-                lerp(palette.surface, palette.text, 0.04f).copy(alpha = 0.46f)
+                lerp(Color.White, palette.mantle, 0.28f).copy(alpha = 0.68f)
             }
         }
     }
@@ -448,21 +451,35 @@ half4 main(float2 fragCoord) {
     float3 glassRgb = mix(vibrant, tintColor.rgb, clamp(tintColor.a, 0.0, 1.0));
 
     // Directional Fresnel specular rim + soft upper inner gloss.
-    float rimThin = 1.0 - smoothstep(0.0, 2.2, insideDist);
-    float rimGlow = 1.0 - smoothstep(0.0, safeBevel * 0.72, insideDist);
     float2 lightDir = normalize(float2(-0.62, -0.78));
     float topLeftAlign = max(dot(grad, lightDir), 0.0);
     float botRightAlign = max(dot(grad, -lightDir), 0.0);
-    float topBand = 1.0 - smoothstep(0.0, 0.42, clamp(local.y / max(size.y, 1.0), 0.0, 1.0));
-
-    float specStrength = mix(0.46, 0.28, isDark) * rimIntensity;
-    float spec = rimThin * (0.28 + 0.72 * pow(max(topLeftAlign, 0.0001), 1.45)) * specStrength;
-    float bounce = rimThin * pow(max(botRightAlign, 0.0001), 1.8) * (mix(0.24, 0.13, isDark) * rimIntensity);
-    float innerSheen = rimGlow * topLeftAlign * (mix(0.14, 0.06, isDark) * rimIntensity);
-    float topGloss = topBand * (mix(0.08, 0.032, isDark) * rimIntensity);
-
-    float3 lit = glassRgb + float3(spec + bounce + innerSheen + topGloss);
-    return half4(half3(clamp(lit, 0.0, 1.0)), 1.0);
+    if (isDark > 0.5) {
+        float rimThin = 1.0 - smoothstep(0.0, 2.2, insideDist);
+        float rimGlow = 1.0 - smoothstep(0.0, safeBevel * 0.72, insideDist);
+        float topBand = 1.0 - smoothstep(0.0, 0.42, clamp(local.y / max(size.y, 1.0), 0.0, 1.0));
+        float specStrength = 0.28 * rimIntensity;
+        float spec = rimThin * (0.28 + 0.72 * pow(max(topLeftAlign, 0.0001), 1.45)) * specStrength;
+        float bounce = rimThin * pow(max(botRightAlign, 0.0001), 1.8) * (0.13 * rimIntensity);
+        float innerSheen = rimGlow * topLeftAlign * (0.06 * rimIntensity);
+        float topGloss = topBand * (0.032 * rimIntensity);
+        float3 lit = glassRgb + float3(spec + bounce + innerSheen + topGloss);
+        return half4(half3(clamp(lit, 0.0, 1.0)), 1.0);
+    }
+    // Light mode: crisp subtle outer refraction edge + non-clipping specular highlight blend.
+    float outerEdge = 1.0 - smoothstep(0.0, 1.8, insideDist);
+    float edgeShadow = outerEdge * (0.048 + 0.052 * botRightAlign) * rimIntensity;
+    float3 edged = glassRgb * (1.0 - edgeShadow);
+    float innerRim = smoothstep(0.8, 2.0, insideDist) * (1.0 - smoothstep(2.0, 4.4, insideDist));
+    float innerBevel = 1.0 - smoothstep(0.0, safeBevel * 0.46, insideDist);
+    float topBandLight = 1.0 - smoothstep(0.0, 0.26, clamp(local.y / max(size.y, 1.0), 0.0, 1.0));
+    float rimSpec = innerRim * (0.24 + 0.76 * pow(max(topLeftAlign, 0.0001), 1.5)) * (0.34 * rimIntensity);
+    float rimBounce = innerRim * pow(max(botRightAlign, 0.0001), 1.8) * (0.14 * rimIntensity);
+    float bevelSheen = innerBevel * topLeftAlign * (0.06 * rimIntensity);
+    float topGlossLight = topBandLight * (0.045 * rimIntensity);
+    float highlight = clamp(rimSpec + rimBounce + bevelSheen + topGlossLight, 0.0, 0.48);
+    float3 litLight = mix(edged, float3(1.0), highlight);
+    return half4(half3(clamp(litLight, 0.0, 1.0)), 1.0);
 }
 """
 
@@ -822,7 +839,7 @@ private class LiquidGlassLensNode(
         if (!cachedShaderUsed) {
             // API 31-32 or shader fallback: native blur is already active; paint tint + directional sheen.
             drawRect(color = tintColor)
-            val sheenAlpha = if (isDark) 0.08f * rimIntensity else 0.34f * rimIntensity
+            val sheenAlpha = if (isDark) 0.08f * rimIntensity else 0.14f * rimIntensity
             drawRect(
                 brush = Brush.verticalGradient(
                     0f to Color.White.copy(alpha = sheenAlpha),

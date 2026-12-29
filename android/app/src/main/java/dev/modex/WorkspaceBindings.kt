@@ -13,6 +13,7 @@ import org.json.JSONObject
 internal enum class WorkspacePane {
     CHAT,
     PREVIEW,
+    COMPUTER,
     ORCHESTRATOR,
 }
 
@@ -129,7 +130,7 @@ internal data class WorkspaceComposerBindings(
     val onCreate: (String, String, String) -> Unit = { _, _, _ -> },
     val onCreateInProject: (String, String, String, String, String) -> Unit = { model, mode, effort, _, _ -> onCreate(model, mode, effort) },
     val onCreateWithAgent: (String, String, String, String, String, String) -> Unit = { _, model, mode, effort, workspace, project -> onCreateInProject(model, mode, effort, workspace, project) },
-    val onQuickStartSend: (String, String, String, String, String, String) -> Boolean = { _, _, _, _, _, _ -> false },
+    val onQuickStartSend: (String, String, String, String, String, String, List<PromptReference>) -> Boolean = { _, _, _, _, _, _, _ -> false },
     val onNewChatScope: (String, String) -> Unit = { _, _ -> },
     val onPhoneFiles: () -> Unit = {},
     val onPhotos: () -> Unit = onPhoneFiles,

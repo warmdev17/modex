@@ -1,4 +1,4 @@
-import { Bookmark, Columns2, Download, ListOrdered, PanelLeft, PanelRight, TextSearch, Workflow, X } from 'lucide-react';
+import { Bookmark, Columns2, Download, ListOrdered, Monitor, PanelLeft, PanelRight, TextSearch, Workflow, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { ModexMark, AgentIcon } from './icons/BrandIcons';
 import { ChatGlyph } from './icons/ChatGlyph';
@@ -22,6 +22,11 @@ interface TopBarProps {
   previewOpen?: boolean;
   previewPort?: number | null;
   onTogglePreview?: () => void;
+  computerSupported?: boolean;
+  computerOpen?: boolean;
+  computerState?: string | null;
+  computerNeedsTakeover?: boolean;
+  onToggleComputer?: () => void;
   terminalOpen: boolean;
   onToggleTerminal: () => void;
   splitPaneOpen?: boolean;
@@ -76,6 +81,11 @@ export function TopBar({
   previewOpen = false,
   previewPort = null,
   onTogglePreview,
+  computerSupported = false,
+  computerOpen = false,
+  computerState = null,
+  computerNeedsTakeover = false,
+  onToggleComputer,
   terminalOpen,
   onToggleTerminal,
   splitPaneOpen = false,
@@ -416,6 +426,33 @@ export function TopBar({
                 }}
               />
             ) : null}
+          </button>
+        )}
+
+        {computerSupported && onToggleComputer && (
+          <button
+            type="button"
+            className={`mx-btn mx-btn-icon ${computerOpen ? 'mx-btn-outlined' : ''}`}
+            style={{ position: 'relative' }}
+            onClick={onToggleComputer}
+            title={t.computerViewTitle}
+            aria-label={t.computerViewTitle}
+            aria-pressed={computerOpen}
+          >
+            <Monitor size={16} />
+            {(computerNeedsTakeover || (computerState && computerState !== 'stopped')) && (
+              <span
+                className={`mx-dot ${computerNeedsTakeover || computerState === 'takeover' ? 'warn' : computerState === 'frozen' ? 'err' : 'ok'}`}
+                aria-hidden="true"
+                style={{
+                  position: 'absolute',
+                  top: 4,
+                  right: 4,
+                  width: 6,
+                  height: 6,
+                }}
+              />
+            )}
           </button>
         )}
 

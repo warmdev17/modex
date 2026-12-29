@@ -42,7 +42,9 @@ internal class PromptDrafts(
         buildMap {
             if (data != null) for (thread in data.keys()) {
                 val draft = data.getJSONObject(thread)
-                put(thread, PromptDraft(draft.getString("text"), readReferenceDraft(draft.optString("references"))))
+                val text = draft.optString("text")
+                val refs = readReferenceDraft(draft.optString("references"))
+                if (text.isNotEmpty() || refs.isNotEmpty()) put(thread, PromptDraft(text, refs))
             }
         }
     } catch (_: Exception) {
@@ -54,7 +56,7 @@ internal class PromptDrafts(
     operator fun get(thread: String): PromptDraft? = drafts[thread]
 
     fun update(thread: String, draft: PromptDraft) {
-        val next = draft.takeIf { it.text.isNotEmpty() }
+        val next = draft.takeIf { it.text.isNotEmpty() || it.references.isNotEmpty() }
         if (drafts[thread] == next) return
         drafts = if (next == null) drafts - thread else drafts + (thread to next)
         val requested = ++revision

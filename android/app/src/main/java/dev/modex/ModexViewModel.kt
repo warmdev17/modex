@@ -282,6 +282,11 @@ class ModexViewModel(application: Application, internal val storageName: String 
         isOrchestratorActionBusy = { orchestratorState.orchestratorRunActionBusy },
         onRequest = { method, params, tag -> request(method, params, tag) },
     )
+    internal val computerState: ComputerUseController = ComputerUseController(
+        isConnected = { connected },
+        isSupported = { backendCapabilities.computerUse },
+        onRequest = { method, params, tag -> request(method, params, tag) },
+    )
     internal val previewState: PreviewStateHolder = PreviewStateHolder(
         PreviewHostBridge(
             scope = viewModelScope,
@@ -438,6 +443,7 @@ class ModexViewModel(application: Application, internal val storageName: String 
     internal val hostUpdateState: HostUpdateUiState get() = hostOps.hostUpdateState
     internal val hostDoctorState: HostDoctorUiState get() = hostOps.hostDoctorState
     internal val hostExtensionsState: HostExtensionsUiState get() = hostOps.hostExtensionsState
+    internal val computerUiState: ComputerUseUiState get() = computerState.uiState
     val orchestratorError: String get() = orchestratorState.orchestratorError
     internal val orchestratorRuns: List<OrchestratorRun> get() = orchestratorState.orchestratorRuns
     val activeOrchestratorRunId: String get() = orchestratorState.activeOrchestratorRunId
@@ -538,11 +544,12 @@ class ModexViewModel(application: Application, internal val storageName: String 
         threadId: String,
         rawText: String,
         attachments: List<Attachment> = emptyList(),
+        references: List<PromptReference> = emptyList(),
     ): Boolean {
         val cleanId = threadId.trim()
         if (cleanId.isEmpty()) return false
         val cur = followUpQueues[cleanId] ?: ThreadFollowUpQueue()
-        val next = enqueueFollowUp(cur, rawText, attachments = attachments) ?: return false
+        val next = enqueueFollowUp(cur, rawText, attachments = attachments, references = references) ?: return false
         persistFollowUpQueues(followUpQueues + (cleanId to next))
         return true
     }
@@ -657,8 +664,15 @@ class ModexViewModel(application: Application, internal val storageName: String 
     internal fun leaveSession() { leaveSessionImpl(); refreshLiveConnectionNotification() }
     fun create(model: String, mode: String, effort: String = "", workspace: String = "", projectId: String = "", agent: String = "") =
         createImpl(model, mode, effort, workspace, projectId, agent)
-    fun createAndSend(text: String, agent: String = "", model: String = "", effort: String = "", mode: String = "default", workspace: String = ""): Boolean =
-        createAndSendImpl(text, agent, model, effort, mode, workspace)
+    internal fun createAndSend(
+        text: String,
+        agent: String = "",
+        model: String = "",
+        effort: String = "",
+        mode: String = "default",
+        workspace: String = "",
+        references: List<PromptReference> = emptyList(),
+    ): Boolean = createAndSendImpl(text, agent, model, effort, mode, workspace, references)
     fun clearProjectCreateError() { projectCreateError = "" }
     fun consumeCreatedProjectEvent(nonce: Long) { if (createdProjectEvent?.nonce == nonce) createdProjectEvent = null }
     fun refreshProjects() = refreshProjectsImpl()
@@ -708,7 +722,7 @@ class ModexViewModel(application: Application, internal val storageName: String 
             text = item.text,
             model = model,
             effort = effort,
-            references = emptyList(),
+            references = item.references,
             explicitAttachments = item.attachments,
             returnTrueOnSent = true,
         )
@@ -862,6 +876,29 @@ class ModexViewModel(application: Application, internal val storageName: String 
     fun refreshHostExtensions() = hostOps.refreshHostExtensions(selectedWorkspace)
     fun toggleHostMcp(id: String, enabled: Boolean) = hostOps.toggleHostMcp(id, enabled, selectedWorkspace)
     fun toggleHostSkill(id: String, enabled: Boolean) = hostOps.toggleHostSkill(id, enabled, selectedWorkspace)
+    fun refreshComputerStatus() = computerState.refreshStatus()
+    fun updateComputerConfig(patch: JSONObject) = computerState.updateConfig(patch)
+    fun startComputerSandbox() = computerState.startSandbox()
+    fun stopComputerSandbox(reason: String = "") = computerState.stopSandbox(reason)
+    fun launchComputerApp(preset: String, url: String = "") = computerState.launchApp(preset, url)
+    fun fetchComputerFrame(force: Boolean = false) = computerState.fetchFrame(force)
+    fun setComputerWatching(watching: Boolean, paused: Boolean = !watching) = computerState.setWatching(watching, paused)
+    fun sendComputerInput(params: JSONObject) = computerState.sendInput(params)
+    fun setComputerTakeover(active: Boolean, reason: String = "") = computerState.setTakeover(active, reason)
+    fun panicStopComputer(terminate: Boolean = false) = computerState.panicStop(terminate)
+    fun getComputerClipboard() = computerState.clipboardGet()
+    fun setComputerClipboard(text: String) = computerState.clipboardSet(text)
+    fun startInternalBrowser(url: String = "") = computerState.startInternalBrowser(url)
+    fun stopInternalBrowser() = computerState.stopInternalBrowser()
+    fun openBrowserTab(source: String = "", url: String = "") = computerState.openBrowserTab(source, url)
+    fun selectBrowserTab(tabId: String) = computerState.selectBrowserTab(tabId)
+    fun navigateBrowserTab(url: String, tabId: String = "") = computerState.navigateBrowserTab(url, tabId)
+    fun closeBrowserTab(tabId: String) = computerState.closeBrowserTab(tabId)
+    fun clearBrowserProfile() = computerState.clearBrowserProfile()
+    fun connectBrowser(browserId: String) = computerState.connectBrowser(browserId)
+    fun registerComputerMcp(agent: String, enabled: Boolean) = computerState.registerMcp(agent, enabled)
+    fun setComputerViewSource(source: String, tabId: String = "") = computerState.setViewSource(source, tabId)
+    fun dismissComputerTakeoverAlert() = computerState.dismissTakeoverAlert()
 
     fun refreshAgentAccounts(refresh: Boolean = false) = orchestratorState.refreshAgentAccounts(refresh)
     fun createAgentAccount(agent: String, label: String) = orchestratorState.createAgentAccount(agent, label)
@@ -963,6 +1000,7 @@ class ModexViewModel(application: Application, internal val storageName: String 
         rpcQueue = null
         attachments.cancelActiveOperations()
         hostOps.resetHostReloadState()
+        computerState.resetOnDisconnect()
         previewState.clearJobs()
         failPendingNotificationCallbacksImpl("ViewModel cleared")
         transport?.close()

@@ -1280,6 +1280,7 @@ class GlassyPressAndContrastTest {
         )) {
             assertTrue("LIQUID_GLASS_LENS_AGSL missing $uniform", LIQUID_GLASS_LENS_AGSL.contains(uniform))
         }
+        assertTrue("LIQUID_GLASS_LENS_AGSL must include light-mode edgeShadow", LIQUID_GLASS_LENS_AGSL.contains("edgeShadow"))
         val smoothstepLiterals = Regex("""smoothstep\s*\(\s*([0-9]+(?:\.[0-9]+)?)\s*,\s*([0-9]+(?:\.[0-9]+)?)\s*,""")
         for (m in smoothstepLiterals.findAll(LIQUID_GLASS_LENS_AGSL)) {
             val lo = m.groupValues[1].toFloat()
@@ -1350,8 +1351,8 @@ class GlassyPressAndContrastTest {
 
                 if (!p.isDark) {
                     val overBase = headerTint.compositeOver(p.base)
-                    if (overBase.luminance() >= p.base.luminance() - 0.01f) {
-                        failures += "${spec.id}/$accentId Light HEADER_CIRCLE lacks darker separation from base"
+                    if (overBase.luminance() < p.base.luminance() - 0.04f) {
+                        failures += "${spec.id}/$accentId Light HEADER_CIRCLE looks too dark/muddy over base"
                     }
                 }
 
