@@ -1,5 +1,7 @@
 'use strict';
 
+importScripts('overlay.js');
+
 const NATIVE_HOST_NAME = 'dev.modex.browser';
 const DEBUGGER_PROTOCOL_VERSION = '1.3';
 const DEFAULT_SETTINGS = {
@@ -48,6 +50,162 @@ async function detectBrowserBrand() {
 
 const sharedTabIds = new Set();
 const attachedTabIds = new Set();
+const overlayTokens = new Map();
+const overlayScriptIds = new Map();
+const userStoppedUntil = new Map();
+const USER_STOP_COOLDOWN_MS = 15000;
+const OVERLAY_HEARTBEAT_MS = 4000;
+let overlayHeartbeatTimer = null;
+
+function generateOverlayToken() {
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return crypto.randomUUID();
+    }
+  } catch {
+    // Fallback below.
+  }
+  return `${Math.random().toString(36).slice(2)}-${Date.now().toString(36)}`;
+}
+
+function withTimeout(promise, ms) {
+  return Promise.race([
+    promise,
+    new Promise((resolve) => setTimeout(resolve, ms)),
+  ]);
+}
+
+function syncOverlayHeartbeat() {
+  if (attachedTabIds.size > 0 && !overlayHeartbeatTimer) {
+    overlayHeartbeatTimer = setInterval(() => {
+      if (attachedTabIds.size === 0) {
+        clearInterval(overlayHeartbeatTimer);
+        overlayHeartbeatTimer = null;
+        return;
+      }
+      const pingExpr = buildOverlayPingScript();
+      for (const tabId of attachedTabIds) {
+        chrome.debugger
+          .sendCommand({ tabId }, 'Runtime.evaluate', { expression: pingExpr, silent: true })
+          .catch(() => {});
+      }
+    }, OVERLAY_HEARTBEAT_MS);
+  } else if (attachedTabIds.size === 0 && overlayHeartbeatTimer) {
+    clearInterval(overlayHeartbeatTimer);
+    overlayHeartbeatTimer = null;
+  }
+}
+
+async function mountControlOverlay(tabId) {
+  let token = overlayTokens.get(tabId);
+  if (!token) {
+    token = generateOverlayToken();
+    overlayTokens.set(tabId, token);
+  }
+  const source = buildOverlayMountScript(token);
+  try {
+    await chrome.debugger.sendCommand({ tabId }, 'Page.enable', {});
+  } catch {
+    // Best-effort.
+  }
+  try {
+    await chrome.debugger.sendCommand({ tabId }, 'Runtime.addBinding', { name: '__modexCompanionStop' });
+  } catch {
+    // Best-effort (may already be registered).
+  }
+  if (!overlayScriptIds.has(tabId)) {
+    try {
+      const added = await chrome.debugger.sendCommand(
+        { tabId },
+        'Page.addScriptToEvaluateOnNewDocument',
+        { source },
+      );
+      if (added && added.identifier) {
+        overlayScriptIds.set(tabId, added.identifier);
+      }
+    } catch {
+      // Best-effort.
+    }
+  }
+  try {
+    await chrome.debugger.sendCommand({ tabId }, 'Runtime.evaluate', { expression: source, silent: true });
+  } catch {
+    // Best-effort; navigation script will mount once ready.
+  }
+  syncOverlayHeartbeat();
+}
+
+async function unmountControlOverlay(tabId) {
+  const scriptId = overlayScriptIds.get(tabId);
+  overlayScriptIds.delete(tabId);
+  overlayTokens.delete(tabId);
+  const tasks = [];
+  if (scriptId) {
+    tasks.push(
+      chrome.debugger
+        .sendCommand({ tabId }, 'Page.removeScriptToEvaluateOnNewDocument', { identifier: scriptId })
+        .catch(() => {}),
+    );
+  }
+  tasks.push(
+    chrome.debugger
+      .sendCommand({ tabId }, 'Runtime.evaluate', { expression: buildOverlayUnmountScript(), silent: true })
+      .catch(() => {}),
+  );
+  await withTimeout(Promise.all(tasks), 250);
+}
+
+function dispatchOverlayEvent(tabId, evt) {
+  if (!attachedTabIds.has(tabId) || !evt) return;
+  chrome.debugger
+    .sendCommand({ tabId }, 'Runtime.evaluate', { expression: buildOverlayEventScript(evt), silent: true })
+    .catch(() => {});
+}
+
+function overlayEventForCDP(cdpMethod, p) {
+  const params = p && typeof p === 'object' ? p : {};
+  switch (cdpMethod) {
+    case 'Input.dispatchMouseEvent': {
+      const kind = String(params.type || '');
+      if (kind === 'mouseMoved') return { type: 'move', x: Number(params.x), y: Number(params.y) };
+      if (kind === 'mousePressed') {
+        return {
+          type: 'click',
+          x: Number(params.x),
+          y: Number(params.y),
+          button: String(params.button || 'left'),
+        };
+      }
+      if (kind === 'mouseWheel') {
+        return {
+          type: 'scroll',
+          x: Number(params.x),
+          y: Number(params.y),
+          dx: Number(params.deltaX || 0),
+          dy: Number(params.deltaY || 0),
+        };
+      }
+      return null;
+    }
+    case 'Input.insertText':
+      return { type: 'type', chars: String(params.text || '').length };
+    case 'Input.dispatchKeyEvent':
+      if (params.type === 'keyDown') return { type: 'key', key: String(params.key || '') };
+      return null;
+    case 'Page.navigate':
+      return { type: 'navigate' };
+    case 'Runtime.evaluate': {
+      const expr = String(params.expression || '');
+      if (expr.includes('__modexOverlay')) return null;
+      if (expr.includes('activeModal') || expr.includes('editableSelector')) {
+        return { type: 'observe' };
+      }
+      return null;
+    }
+    default:
+      return null;
+  }
+}
 
 async function loadSettings() {
   try {
@@ -141,6 +299,10 @@ function scheduleTabsSnapshot() {
 async function ensureAttached(tabId, allowAutoAttach) {
   if (attachedTabIds.has(tabId)) return;
   if (!sharedTabIds.has(tabId)) {
+    const stoppedUntil = userStoppedUntil.get(tabId) || 0;
+    if (allowAutoAttach && Date.now() < stoppedUntil) {
+      throw new Error('user_stopped: user clicked Stop on this tab; re-share in extension or wait before retrying');
+    }
     if (!allowAutoAttach || !settings.autoAttachOnTarget) {
       throw new Error('tab_not_shared: click the Modex extension icon to share this tab first');
     }
@@ -159,21 +321,30 @@ async function ensureAttached(tabId, allowAutoAttach) {
   } catch {
     // Some pages temporarily block domain enable until navigation completes.
   }
+  await mountControlOverlay(tabId);
   updateBadge();
   scheduleTabsSnapshot();
 }
 
-async function detachTab(tabId) {
+async function detachTab(tabId, reason = '') {
   sharedTabIds.delete(tabId);
   if (!attachedTabIds.has(tabId)) {
+    overlayTokens.delete(tabId);
+    overlayScriptIds.delete(tabId);
+    syncOverlayHeartbeat();
     scheduleTabsSnapshot();
     return;
   }
+  await unmountControlOverlay(tabId);
   attachedTabIds.delete(tabId);
+  syncOverlayHeartbeat();
   try {
     await chrome.debugger.detach({ tabId });
   } catch {
     // Already detached by Chrome or tab closed.
+  }
+  if (reason) {
+    sendNative({ type: 'detached', tab_id: tabId, reason: String(reason) });
   }
   updateBadge();
   scheduleTabsSnapshot();
@@ -181,8 +352,15 @@ async function detachTab(tabId) {
 
 async function detachAllTabs() {
   const ids = Array.from(new Set([...sharedTabIds, ...attachedTabIds]));
+  const wasAttached = Array.from(attachedTabIds);
   sharedTabIds.clear();
+  await Promise.all(
+    wasAttached.map((tabId) => unmountControlOverlay(tabId).catch(() => {})),
+  );
   attachedTabIds.clear();
+  overlayTokens.clear();
+  overlayScriptIds.clear();
+  syncOverlayHeartbeat();
   await Promise.all(
     ids.map(async (tabId) => {
       try {
@@ -214,6 +392,9 @@ async function handleHostRequest(msg) {
       case 'attach_tab': {
         const tabId = Number(params.tab_id);
         if (!Number.isInteger(tabId) || tabId <= 0) throw new Error('invalid tab_id');
+        if (params.auto === false) {
+          userStoppedUntil.delete(tabId);
+        }
         await ensureAttached(tabId, params.auto !== false);
         const tab = await chrome.tabs.get(tabId);
         replyOk({
@@ -280,6 +461,10 @@ async function handleHostRequest(msg) {
         if (!Number.isInteger(tabId) || tabId <= 0) throw new Error('invalid tab_id');
         if (!cdpMethod) throw new Error('cdp method is required');
         await ensureAttached(tabId, true);
+        const overlayEvt = overlayEventForCDP(cdpMethod, params.params);
+        if (overlayEvt) {
+          dispatchOverlayEvent(tabId, overlayEvt);
+        }
         const result = await chrome.debugger.sendCommand({ tabId }, cdpMethod, params.params || {});
         replyOk(result || {});
         return;
@@ -344,6 +529,14 @@ function scheduleReconnect() {
 chrome.debugger.onEvent.addListener((source, method, params) => {
   const tabId = source && typeof source.tabId === 'number' ? source.tabId : 0;
   if (!tabId) return;
+  if (method === 'Runtime.bindingCalled' && params && params.name === '__modexCompanionStop') {
+    const expected = overlayTokens.get(tabId);
+    if (expected && params.payload === expected) {
+      userStoppedUntil.set(tabId, Date.now() + USER_STOP_COOLDOWN_MS);
+      detachTab(tabId, 'user_stop').catch(() => {});
+    }
+    return;
+  }
   if (method === 'Runtime.consoleAPICalled') {
     const args = Array.isArray(params && params.args) ? params.args : [];
     const text = args
@@ -377,6 +570,9 @@ chrome.debugger.onDetach.addListener((source, reason) => {
   if (!tabId) return;
   attachedTabIds.delete(tabId);
   sharedTabIds.delete(tabId);
+  overlayTokens.delete(tabId);
+  overlayScriptIds.delete(tabId);
+  syncOverlayHeartbeat();
   updateBadge();
   sendNative({ type: 'detached', tab_id: tabId, reason: String(reason || '') });
   scheduleTabsSnapshot();
@@ -386,10 +582,17 @@ chrome.tabs.onCreated.addListener(() => scheduleTabsSnapshot());
 chrome.tabs.onRemoved.addListener((tabId) => {
   sharedTabIds.delete(tabId);
   attachedTabIds.delete(tabId);
+  overlayTokens.delete(tabId);
+  overlayScriptIds.delete(tabId);
+  userStoppedUntil.delete(tabId);
+  syncOverlayHeartbeat();
   updateBadge();
   scheduleTabsSnapshot();
 });
-chrome.tabs.onUpdated.addListener((_, changeInfo) => {
+chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+  if (changeInfo.status === 'complete' && attachedTabIds.has(tabId)) {
+    mountControlOverlay(tabId).catch(() => {});
+  }
   if (changeInfo.url || changeInfo.title || changeInfo.status === 'complete') {
     scheduleTabsSnapshot();
   }
@@ -452,6 +655,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         if (sharedTabIds.has(tabId) || attachedTabIds.has(tabId)) {
           await detachTab(tabId);
         } else {
+          userStoppedUntil.delete(tabId);
           sharedTabIds.add(tabId);
           await ensureAttached(tabId, true);
         }
