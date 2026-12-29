@@ -18,7 +18,9 @@ import {
   X,
 } from 'lucide-react';
 import type { Dict } from '../i18n/strings';
+import { BrowserBrandIcon } from './icons/BrandIcons';
 import {
+  browserBrandLabel,
   COMPUTER_QUICK_KEYS,
   mapClientPointToNorm,
   type ComputerUseAction,
@@ -293,8 +295,13 @@ export function ComputerViewPane({
                 onClick={() => onSelectBrowserTab && void onSelectBrowserTab(tab.id)}
                 title={`${tab.marker} · ${tab.url}`}
               >
-                <span className="mx-computer-tab-badge">{tab.source === 'extension' ? 'Chrome' : 'Int'}</span>
-                <span className="mx-computer-tab-title">{tab.title || tab.url || tab.slug}</span>
+                <BrowserBrandIcon
+                  brand={tab.brand || (tab.source === 'extension' ? 'chrome' : 'internal')}
+                  size={13}
+                />
+                <span className="mx-computer-tab-title" aria-label={`${browserBrandLabel(tab.brand, tab.source)}: ${tab.title || tab.url || tab.slug}`}>
+                  {tab.title || tab.url || tab.slug}
+                </span>
                 {onCloseBrowserTab && (
                   <button
                     type="button"

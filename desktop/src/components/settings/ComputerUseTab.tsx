@@ -1,9 +1,11 @@
 import { useEffect, useState } from 'react';
 import { Copy, ExternalLink, Globe, Monitor, OctagonX, RefreshCw, Trash2 } from 'lucide-react';
 import type { Dict } from '../../i18n/strings';
+import { BrowserBrandIcon } from '../icons/BrandIcons';
 import {
   formatComputerMcpCommand,
   parseComputerStatus,
+  type BrowserConnectResult,
   type ComputerUseConfigPatch,
   type ComputerUseStatus,
 } from '../../lib/computerUse';
@@ -78,6 +80,31 @@ export function ComputerUseTab({
       onToast(err instanceof Error ? err.message : String(err), true);
     } finally {
       setSaving(false);
+    }
+  };
+
+  const [connectingBrowserId, setConnectingBrowserId] = useState('');
+
+  const handleConnectBrowser = async (browserId: string) => {
+    if (!client || !connected || !computerSupported) return;
+    setConnectingBrowserId(browserId);
+    try {
+      const res = await client.call<BrowserConnectResult>('computer/browser/connect', {
+        browser_id: browserId,
+      });
+      if (!res.store_url && res.extension_path) {
+        void navigator.clipboard?.writeText(res.extension_path).catch(() => undefined);
+      }
+      const msg = res.store_url
+        ? t.computerBrowserOpenedStoreToast.replace('{browser}', res.browser_name || browserId)
+        : t.computerBrowserOpenedUnpackedToast.replace('{browser}', res.browser_name || browserId);
+      onToast(msg);
+      await load();
+      onConfigUpdated?.();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), true);
+    } finally {
+      setConnectingBrowserId('');
     }
   };
 
@@ -277,24 +304,87 @@ export function ComputerUseTab({
         </div>
       </div>
 
-      <div className="mx-settings-card" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+      <div className="mx-settings-card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <Globe size={16} style={{ color: status?.browser?.extension_connected ? 'var(--mx-accent)' : 'var(--mx-subtext)' }} />
-            <span style={{ fontSize: 13, fontWeight: 600 }}>{t.computerBrowserExtTitle}</span>
+            <span style={{ fontSize: 13, fontWeight: 600 }}>{t.computerBrowserConnectTitle}</span>
           </div>
           <span className="mx-pill" style={{ fontSize: 11 }}>
             <span className={`mx-dot ${status?.browser?.extension_connected ? 'ok' : 'warn'}`} />
             {status?.browser?.extension_connected ? t.computerBrowserExtConnected : t.computerBrowserExtWaiting}
           </span>
         </div>
+        <div style={{ fontSize: 12, color: 'var(--mx-subtext)' }}>
+          {t.computerBrowserConnectHint}
+        </div>
+        {(status?.browser?.installed_browsers ?? []).length > 0 ? (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            {(status?.browser?.installed_browsers ?? []).map((br) => {
+              const isConnecting = connectingBrowserId === br.id;
+              const sub = br.connected
+                ? `${t.computerBrowserExtConnected} · ${br.tab_count} ${t.computerBrowserConnectedTabs}`
+                : br.manifest_installed
+                  ? t.computerBrowserReadyToLoad
+                  : t.computerBrowserExtWaiting;
+              return (
+                <div
+                  key={br.id}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 10,
+                    padding: '8px 10px',
+                    borderRadius: 12,
+                    background: 'var(--mx-surface-soft)',
+                  }}
+                >
+                  <BrowserBrandIcon brand={br.id} size={18} />
+                  <div style={{ minWidth: 0, flex: 1 }}>
+                    <div style={{ fontSize: 12.5, fontWeight: 600 }}>{br.name}</div>
+                    <div style={{ fontSize: 11.5, color: br.connected ? 'var(--mx-accent)' : 'var(--mx-subtext)' }}>
+                      {sub}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className={`mx-btn mx-btn-sm${br.connected ? '' : ' mx-btn-primary'}`}
+                    disabled={!connected || Boolean(connectingBrowserId)}
+                    onClick={() => void handleConnectBrowser(br.id)}
+                  >
+                    {br.connected || br.manifest_installed
+                      ? (isConnecting ? '…' : t.computerBrowserOpenBtn)
+                      : (isConnecting ? '…' : t.computerBrowserConnectBtn)}
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <div style={{ fontSize: 12, color: 'var(--mx-subtext)' }}>
+            {t.computerBrowserNotInstalled}
+          </div>
+        )}
         {status?.browser?.extension_path && (
-          <code className="mono" style={{ fontSize: 11.5, color: 'var(--mx-subtext)', wordBreak: 'break-all' }}>
-            {status.browser.extension_path}
-          </code>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, paddingTop: 2 }}>
+            <code className="mono" style={{ fontSize: 11, color: 'var(--mx-subtext)', wordBreak: 'break-all' }}>
+              {status.browser.extension_path}
+            </code>
+            <button
+              type="button"
+              className="mx-btn mx-btn-sm"
+              onClick={() => {
+                void navigator.clipboard?.writeText(status?.browser?.extension_path || '');
+                onToast(t.copied);
+              }}
+            >
+              <Copy size={13} />
+              <span>{t.computerBrowserCopyPath}</span>
+            </button>
+          </div>
         )}
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-          <code className="mono" style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>
+          <code className="mono" style={{ fontSize: 11, color: 'var(--mx-subtext)' }}>
             {status?.browser?.extension_install_cmd || 'modex browser install-extension'}
           </code>
           <button

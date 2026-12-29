@@ -6,6 +6,7 @@ import {
   useComposerUploadQueue,
 } from './ComposerAttachmentsBar';
 import { FollowUpQueueStrip } from './FollowUpQueueStrip';
+import { BrowserBrandIcon } from './icons/BrandIcons';
 import { ChatGlyph } from './icons/ChatGlyph';
 import { ModexSelect, type ModexSelectOption } from './ModexSelect';
 import { ModelEffortPopover } from './ModelEffortPopover';
@@ -14,7 +15,7 @@ import type { Dict, Lang } from '../i18n/strings';
 import { ComposerHistory, type ComposerSnapshot } from '../lib/composerHistory';
 import { formatKeySpecLabel, isMacPlatform } from '../lib/keybindings';
 import { ANTIGRAVITY_START_MODES, formatEffortLabel, parseWorkspaceFiles, permissionProfileLabel } from '../lib/parsers';
-import type { BrowserTab } from '../lib/computerUse';
+import { browserBrandLabel, type BrowserTab } from '../lib/computerUse';
 import type { QueuedFollowUp } from '../lib/followUpQueue';
 import {
   expandSnippet,
@@ -132,6 +133,7 @@ interface AutocompleteOption {
   isSnippet?: boolean;
   snippetName?: string;
   pinned?: boolean;
+  browserBrand?: string;
 }
 
 export function Composer({
@@ -750,12 +752,16 @@ export function Composer({
           );
         })
         .slice(0, 8)
-        .map((tab) => ({
-          id: `tab-${tab.id}`,
-          label: tab.marker,
-          desc: `${tab.source === 'extension' ? 'Chrome' : 'Internal'} · ${tab.title || tab.url}`,
-          insertText: `${tab.marker} `,
-        }));
+        .map((tab) => {
+          const brand = tab.brand || (tab.source === 'extension' ? 'chrome' : 'internal');
+          return {
+            id: `tab-${tab.id}`,
+            label: tab.marker,
+            desc: `${browserBrandLabel(brand, tab.source)} · ${tab.title || tab.url}`,
+            insertText: `${tab.marker} `,
+            browserBrand: brand,
+          };
+        });
       return [
         ...tabOpts,
         ...atFiles.map((f) => ({
@@ -950,6 +956,7 @@ export function Composer({
               }}
             >
               <span className="mono" style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 12.5, fontWeight: 600, color: 'var(--mx-accent)' }}>
+                {opt.browserBrand && <BrowserBrandIcon brand={opt.browserBrand} size={14} />}
                 {opt.pinned && <Pin size={11} aria-label={t.snippetPinned} style={{ flexShrink: 0 }} />}
                 <span>{opt.label}</span>
               </span>

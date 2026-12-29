@@ -83,6 +83,16 @@ function resolveManualChunk(id: string): string | undefined {
       if (rel === 'src/lib/previewModel.ts') {
         return 'preview-model';
       }
+      if (
+        rel === 'src/components/SettingsModal.tsx' ||
+        rel === 'src/components/AccountsSection.tsx' ||
+        rel === 'src/components/HostsSection.tsx' ||
+        rel === 'src/components/CloudAccountSection.tsx' ||
+        rel === 'src/components/LocalHostPairCard.tsx' ||
+        rel.startsWith('src/components/settings/')
+      ) {
+        return 'settings-modal';
+      }
     }
     return undefined;
   }

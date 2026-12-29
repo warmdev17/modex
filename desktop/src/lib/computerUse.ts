@@ -1,10 +1,33 @@
 export type ComputerSessionState = 'idle' | 'running' | 'takeover' | 'frozen' | 'stopped';
 export type BrowserSource = 'extension' | 'internal';
+export type BrowserBrand = 'chrome' | 'brave' | 'chromium' | 'edge' | 'vivaldi' | 'opera' | 'internal';
 export type ComputerViewSource = 'sandbox' | 'browser';
+
+export interface InstalledBrowser {
+  id: string;
+  name: string;
+  binary: string;
+  manifest_installed: boolean;
+  connected: boolean;
+  tab_count: number;
+}
+
+export interface BrowserConnectResult {
+  ok: boolean;
+  browser_id: string;
+  browser_name: string;
+  manifest_installed: boolean;
+  launched: boolean;
+  opened_url?: string;
+  extension_path?: string;
+  store_url?: string;
+  browser?: BrowserStatus;
+}
 
 export interface BrowserTab {
   id: string;
   source: BrowserSource;
+  brand?: string;
   slug: string;
   marker: string;
   title: string;
@@ -25,6 +48,32 @@ export interface BrowserStatus {
   profile_exists: boolean;
   extension_path?: string;
   extension_install_cmd?: string;
+  installed_browsers?: InstalledBrowser[];
+  chrome_web_store_url?: string;
+}
+
+export function browserBrandLabel(brand?: string, source?: BrowserSource): string {
+  const norm = (brand || '').trim().toLowerCase();
+  switch (norm) {
+    case 'chrome':
+    case 'google-chrome':
+      return 'Chrome';
+    case 'brave':
+      return 'Brave';
+    case 'chromium':
+      return 'Chromium';
+    case 'edge':
+    case 'msedge':
+      return 'Edge';
+    case 'vivaldi':
+      return 'Vivaldi';
+    case 'opera':
+      return 'Opera';
+    case 'internal':
+      return 'Internal';
+    default:
+      return source === 'extension' ? 'Chrome' : 'Internal';
+  }
 }
 
 export interface ComputerUseConfig {
@@ -193,9 +242,16 @@ export function parseBrowserStatus(raw: unknown): BrowserStatus | undefined {
       const id = typeof t.id === 'string' ? t.id : '';
       const slug = typeof t.slug === 'string' ? t.slug : '';
       const source: BrowserSource = t.source === 'extension' ? 'extension' : 'internal';
+      const brand =
+        typeof t.brand === 'string' && t.brand.trim()
+          ? t.brand.trim().toLowerCase()
+          : source === 'extension'
+            ? 'chrome'
+            : 'internal';
       return {
         id,
         source,
+        brand,
         slug,
         marker: typeof t.marker === 'string' && t.marker ? t.marker : `@tab:${slug}`,
         title: typeof t.title === 'string' ? t.title : '',
@@ -206,6 +262,18 @@ export function parseBrowserStatus(raw: unknown): BrowserStatus | undefined {
       };
     })
     .filter((t) => Boolean(t.id && t.slug));
+  const rawBrowsers = Array.isArray(obj.installed_browsers) ? obj.installed_browsers : [];
+  const installed_browsers: InstalledBrowser[] = rawBrowsers
+    .filter((b): b is Record<string, unknown> => Boolean(b && typeof b === 'object'))
+    .map((b) => ({
+      id: typeof b.id === 'string' ? b.id : '',
+      name: typeof b.name === 'string' ? b.name : '',
+      binary: typeof b.binary === 'string' ? b.binary : '',
+      manifest_installed: Boolean(b.manifest_installed),
+      connected: Boolean(b.connected),
+      tab_count: typeof b.tab_count === 'number' ? b.tab_count : 0,
+    }))
+    .filter((b) => Boolean(b.id && b.name));
   return {
     internal_running: Boolean(obj.internal_running),
     extension_connected: Boolean(obj.extension_connected),
@@ -218,6 +286,11 @@ export function parseBrowserStatus(raw: unknown): BrowserStatus | undefined {
     extension_path: typeof obj.extension_path === 'string' ? obj.extension_path : undefined,
     extension_install_cmd:
       typeof obj.extension_install_cmd === 'string' ? obj.extension_install_cmd : undefined,
+    installed_browsers,
+    chrome_web_store_url:
+      typeof obj.chrome_web_store_url === 'string' && obj.chrome_web_store_url.trim()
+        ? obj.chrome_web_store_url.trim()
+        : undefined,
   };
 }
 

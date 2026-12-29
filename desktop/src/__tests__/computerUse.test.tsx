@@ -1,9 +1,10 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
+import { Composer } from '../components/Composer';
 import { ComputerViewPane } from '../components/ComputerViewPane';
 import { ComputerUseTab } from '../components/settings/ComputerUseTab';
 import { stringsFor } from '../i18n/strings';
-import { mapClientPointToNorm, type ComputerUseStatus } from '../lib/computerUse';
+import { mapClientPointToNorm, parseBrowserStatus, type ComputerUseStatus } from '../lib/computerUse';
 import type { ModexWSClient } from '../lib/wsClient';
 
 const t = stringsFor('en');
@@ -236,7 +237,7 @@ describe('Computer Use desktop helpers & UI', () => {
     );
 
     expect(screen.getByText('GitHub')).toBeTruthy();
-    expect(screen.getByText('Chrome')).toBeTruthy();
+    expect(document.querySelector('[data-browser-brand="chrome"]')).toBeTruthy();
     fireEvent.click(screen.getByText('App'));
     expect(onSelectBrowserTab).toHaveBeenCalledWith('int:1');
     fireEvent.click(screen.getByRole('tab', { name: t.computerSourceDesktop }));
@@ -280,5 +281,104 @@ describe('Computer Use desktop helpers & UI', () => {
     );
     fireEvent.click(screen.getByRole('button', { name: t.computerBrowserStart }));
     expect(onStartInternalBrowser).toHaveBeenCalled();
+  });
+
+  it('parses browser brands & installed browsers, invokes connect RPC, and shows brand icons in @tab', async () => {
+    const parsed = parseBrowserStatus({
+      internal_running: false,
+      extension_connected: true,
+      extension_clients: 1,
+      view_source: 'browser',
+      persistent_profile: true,
+      profile_exists: false,
+      extension_path: '/repo/extensions/chrome-companion',
+      tabs: [
+        { id: 'ext:9', source: 'extension', brand: 'brave', slug: 'ext-9-github-com', marker: '@tab:ext-9-github-com', title: 'PR', url: 'https://github.com', shared: true, attached: true, active: true },
+      ],
+      installed_browsers: [
+        { id: 'chrome', name: 'Google Chrome', binary: '/usr/sbin/google-chrome-stable', manifest_installed: true, connected: true, tab_count: 1 },
+        { id: 'brave', name: 'Brave', binary: '/usr/sbin/brave', manifest_installed: false, connected: false, tab_count: 0 },
+      ],
+    });
+    expect(parsed?.tabs[0].brand).toBe('brave');
+    expect(parsed?.installed_browsers).toHaveLength(2);
+
+    const call = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === 'computer/status') return { ...baseStatus, browser: parsed };
+      if (method === 'computer/browser/connect') {
+        return {
+          ok: true,
+          browser_id: params?.browser_id,
+          browser_name: 'Brave',
+          manifest_installed: true,
+          launched: true,
+          opened_url: 'brave://extensions',
+          extension_path: '/repo/extensions/chrome-companion',
+          browser: parsed,
+        };
+      }
+      return {};
+    });
+    const fakeClient = { call } as unknown as ModexWSClient;
+    render(
+      <ComputerUseTab
+        t={t}
+        connected={true}
+        client={fakeClient}
+        computerSupported={true}
+        onToast={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => expect(screen.getByText('Brave')).toBeTruthy());
+    expect(screen.getByText('Google Chrome')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: t.computerBrowserConnectBtn }));
+    await waitFor(() =>
+      expect(call).toHaveBeenCalledWith('computer/browser/connect', { browser_id: 'brave' }),
+    );
+
+    const { container } = render(
+      <Composer
+        t={t}
+        client={fakeClient}
+        activeThreadId="t1"
+        activeAgent="codex"
+        agents={[]}
+        workspace="/repo"
+        models={[]}
+        activeModel=""
+        activeEffort=""
+        activeMode="default"
+        availableModes={['default']}
+        modeOptions={[]}
+        thoughtOptions={[]}
+        plannerOption={null}
+        executorOption={null}
+        permissionState={null}
+        activeTurnId=""
+        pendingTurn={false}
+        stoppingTurn={false}
+        draftText="@tab"
+        attachments={[]}
+        slashCommands={[]}
+        browserTabs={parsed?.tabs ?? []}
+        onChangeDraft={vi.fn()}
+        onChangeAttachments={vi.fn()}
+        onSend={vi.fn()}
+        onInterrupt={vi.fn()}
+        onChangeModel={vi.fn()}
+        onChangeEffort={vi.fn()}
+        onChangeMode={vi.fn()}
+        onChangeOption={vi.fn()}
+        onLoadPermissions={vi.fn()}
+        onChangePermissionProfile={vi.fn()}
+        onToggleTerminal={vi.fn()}
+        onToggleInspector={vi.fn()}
+        onOpenSettings={vi.fn()}
+        onPreviewImage={vi.fn()}
+        onToast={vi.fn()}
+      />,
+    );
+    expect(container.querySelector('[data-browser-brand="brave"]')).toBeTruthy();
   });
 });
