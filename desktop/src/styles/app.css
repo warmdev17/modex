@@ -2603,7 +2603,8 @@ textarea:focus-visible,
   border-radius: 6px;
 }
 
-.mx-computer-img.is-interactive {
+.mx-computer-img.is-interactive,
+.mx-computer-img.is-picking {
   cursor: crosshair;
 }
 

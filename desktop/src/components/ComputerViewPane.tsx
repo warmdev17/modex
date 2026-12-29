@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   Clipboard,
+  Crosshair,
   Globe,
   Hand,
   Keyboard,
@@ -42,6 +43,7 @@ interface ComputerViewPaneProps {
   busy: boolean;
   error: string;
   browserTakeover?: boolean;
+  pickingElement?: boolean;
   onStartSandbox: () => Promise<unknown>;
   onStopSandbox: () => Promise<unknown>;
   onLaunchApp: (req: { preset: 'browser' | 'terminal'; url?: string }) => Promise<unknown>;
@@ -57,6 +59,7 @@ interface ComputerViewPaneProps {
   onNavigateBrowserTab?: (url: string, tabId?: string) => Promise<unknown>;
   onCloseBrowserTab?: (tabId: string) => Promise<unknown>;
   onSetViewSource?: (source: ComputerViewSource, tabId?: string) => Promise<unknown>;
+  onPickElement?: (nx: number, ny: number, tabId?: string) => Promise<unknown>;
   onOpenSettings: () => void;
   onToggleMaximize: () => void;
   onClosePane: () => void;
@@ -73,6 +76,7 @@ export function ComputerViewPane({
   busy,
   error,
   browserTakeover = false,
+  pickingElement = false,
   onStartSandbox,
   onStopSandbox,
   onLaunchApp,
@@ -88,6 +92,7 @@ export function ComputerViewPane({
   onNavigateBrowserTab,
   onCloseBrowserTab,
   onSetViewSource,
+  onPickElement,
   onOpenSettings,
   onToggleMaximize,
   onClosePane,
@@ -100,6 +105,7 @@ export function ComputerViewPane({
   const [clipText, setClipText] = useState('');
   const [clickRing, setClickRing] = useState<{ x: number; y: number; key: number } | null>(null);
   const [hint, setHint] = useState('');
+  const [pickMode, setPickMode] = useState(false);
   const imgRef = useRef<HTMLImageElement | null>(null);
   const ringSeqRef = useRef(1);
 
@@ -112,7 +118,8 @@ export function ComputerViewPane({
     if (viewSource === 'browser' && activeTab?.url) {
       setUrl(activeTab.url);
     }
-  }, [viewSource, activeTab?.id, activeTab?.url]);
+    setPickMode(false);
+  }, [viewSource, activeTab?.id, activeTab?.url, open]);
 
   useEffect(() => {
     if (!clickRing) return;
@@ -155,12 +162,21 @@ export function ComputerViewPane({
     e: React.MouseEvent<HTMLImageElement>,
     kind: 'click' | 'double_click' | 'right_click',
   ) => {
+    const img = imgRef.current;
+    if (!img) return;
+    if (kind === 'click' && pickMode && isBrowserMode && onPickElement) {
+      const rect = img.getBoundingClientRect();
+      const norm = mapClientPointToNorm(e.clientX - rect.left, e.clientY - rect.top, rect.width, rect.height);
+      if (!norm) return;
+      setClickRing({ x: norm.x / 10, y: norm.y / 10, key: ringSeqRef.current++ });
+      setPickMode(false);
+      void onPickElement(norm.x, norm.y, activeTab?.id);
+      return;
+    }
     if (!isTakeover) {
       setHint(t.computerTakeOverHint);
       return;
     }
-    const img = imgRef.current;
-    if (!img) return;
     const rect = img.getBoundingClientRect();
     const norm = mapClientPointToNorm(e.clientX - rect.left, e.clientY - rect.top, rect.width, rect.height);
     if (!norm) return;
@@ -453,7 +469,7 @@ export function ComputerViewPane({
                 ref={imgRef}
                 src={`data:${frame.mime_type || 'image/jpeg'};base64,${frame.data_base64}`}
                 alt={t.computerViewTitle}
-                className={`mx-computer-img ${isTakeover ? 'is-interactive' : ''}`}
+                className={`mx-computer-img ${isTakeover ? 'is-interactive' : ''} ${pickMode && isBrowserMode ? 'is-picking' : ''}`}
                 draggable={false}
                 onClick={(e) => sendPointer(e, 'click')}
                 onDoubleClick={(e) => sendPointer(e, 'double_click')}
@@ -471,7 +487,13 @@ export function ComputerViewPane({
                   aria-hidden="true"
                 />
               )}
-              {hint && <div className="mx-computer-hint">{hint}</div>}
+              {(pickMode && isBrowserMode) || pickingElement ? (
+                <div className="mx-computer-hint">
+                  {pickingElement ? t.computerPickingElement : t.computerPickElementHint}
+                </div>
+              ) : hint ? (
+                <div className="mx-computer-hint">{hint}</div>
+              ) : null}
               {!hint && !isBrowserMode && isLive && !isFrozen && (!session?.apps || session.apps.length === 0) && (
                 <div className="mx-computer-hint">
                   Sandbox ready — click {t.computerLaunchBrowser} or {t.computerLaunchTerminal} above
@@ -570,6 +592,18 @@ export function ComputerViewPane({
             <Hand size={13} />
             <span>{isTakeover ? t.computerHandBack : t.computerTakeOver}</span>
           </button>
+          {isBrowserMode && onPickElement && (
+            <button
+              type="button"
+              className={`mx-btn mx-btn-sm ${pickMode ? 'mx-btn-primary' : ''}`}
+              aria-pressed={pickMode}
+              disabled={!connected || pickingElement || !isLive}
+              onClick={() => setPickMode((v) => !v)}
+            >
+              <Crosshair size={13} />
+              <span>{pickingElement ? t.computerPickingElement : t.computerPickElement}</span>
+            </button>
+          )}
           <button
             type="button"
             className={`mx-btn mx-btn-sm ${showKeyboard ? 'mx-btn-outlined' : ''}`}

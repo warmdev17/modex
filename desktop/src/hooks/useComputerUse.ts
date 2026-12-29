@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   parseBrowserStatus,
   parseComputerStatus,
+  parsePickedBrowserElement,
   type BrowserStatus,
   type ComputerUseAction,
   type ComputerUseConfig,
@@ -12,6 +13,7 @@ import {
   type ComputerUseStatus,
   type ComputerUseTakeoverAlert,
   type ComputerViewSource,
+  type PickedBrowserElement,
 } from '../lib/computerUse';
 import type { HubEventMsg, ModexWSClient } from '../lib/wsClient';
 
@@ -52,6 +54,8 @@ export function useComputerUse({
   const [takeoverAlert, setTakeoverAlert] = useState<ComputerUseTakeoverAlert | null>(null);
   const [watching, setWatching] = useState(false);
   const [browserTakeover, setBrowserTakeover] = useState(false);
+  const [pickedElements, setPickedElements] = useState<PickedBrowserElement[]>([]);
+  const [pickingElement, setPickingElement] = useState(false);
   const [hidden, setHidden] = useState<boolean>(() => isWindowCurrentlyHidden());
 
   const clientRef = useRef(client);
@@ -77,6 +81,8 @@ export function useComputerUse({
     setTakeoverAlert(null);
     setWatching(false);
     setBrowserTakeover(false);
+    setPickedElements([]);
+    setPickingElement(false);
   }, []);
 
   useEffect(() => {
@@ -206,6 +212,17 @@ export function useComputerUse({
             })
             .catch(() => undefined);
         }
+        return;
+      }
+      if (ev.event === 'computer/element_picked') {
+        const el = parsePickedBrowserElement(p);
+        if (!el) return;
+        setPickingElement(false);
+        setPickedElements((prev) => {
+          const next = prev.filter((it) => it.id !== el.id && !(it.tab_id === el.tab_id && it.selector === el.selector));
+          next.push(el);
+          return next.slice(-4);
+        });
         return;
       }
       if (ev.event === 'computer/takeover_required') {
@@ -667,6 +684,48 @@ export function useComputerUse({
     [applyBrowserPatch, connected, onToast],
   );
 
+  const pickBrowserElement = useCallback(
+    async (x: number, y: number, tabId?: string) => {
+      const c = clientRef.current;
+      if (!c || !connected) return null;
+      setPickingElement(true);
+      try {
+        const payload: Record<string, unknown> = {
+          x: Math.max(0, Math.min(1000, Math.round(x))),
+          y: Math.max(0, Math.min(1000, Math.round(y))),
+        };
+        if (tabId) payload.tab_id = tabId;
+        const res = await c.call<{ element?: unknown }>('computer/browser/pick', payload);
+        const el = parsePickedBrowserElement(res?.element);
+        if (el) {
+          setPickedElements((prev) => {
+            const next = prev.filter((it) => it.id !== el.id && !(it.tab_id === el.tab_id && it.selector === el.selector));
+            next.push(el);
+            return next.slice(-4);
+          });
+        }
+        setError('');
+        return el;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setError(msg);
+        onToast?.(msg, true);
+        return null;
+      } finally {
+        setPickingElement(false);
+      }
+    },
+    [connected, onToast],
+  );
+
+  const removePickedElement = useCallback((id: string) => {
+    setPickedElements((prev) => prev.filter((it) => it.id !== id));
+  }, []);
+
+  const clearPickedElements = useCallback(() => {
+    setPickedElements([]);
+  }, []);
+
   const dismissTakeoverAlert = useCallback(() => setTakeoverAlert(null), []);
 
   return {
@@ -679,6 +738,8 @@ export function useComputerUse({
     takeoverAlert,
     watching,
     browserTakeover,
+    pickedElements,
+    pickingElement,
     refreshStatus,
     updateConfig,
     startSandbox,
@@ -697,6 +758,9 @@ export function useComputerUse({
     closeBrowserTab,
     clearBrowserProfile,
     setViewSource,
+    pickBrowserElement,
+    removePickedElement,
+    clearPickedElements,
     dismissTakeoverAlert,
   };
 }

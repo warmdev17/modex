@@ -1,12 +1,12 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
-import { FileCode2, Film, Star } from 'lucide-react';
+import { Crosshair, FileCode2, Film, Star } from 'lucide-react';
 import { BrowserBrandIcon } from './icons/BrandIcons';
 import { ChatGlyph } from './icons/ChatGlyph';
 import { ActivitySteps } from './ActivitySteps';
 import { MarkdownChunk, useModexMarkdownComponents } from './MarkdownView';
 import { Skeleton } from './Skeleton';
 import type { Dict } from '../i18n/strings';
-import { browserTabDisplayName, parseBrowserTargetBlock, type TurnBrowserPreviewState } from '../lib/computerUse';
+import { browserTabDisplayName, parseBrowserTargetBlock, pickedElementDisplayLabel, type TurnBrowserPreviewState } from '../lib/computerUse';
 import type { ParsedFileLink } from '../lib/fileLinks';
 import { detectLanguageFromPath, isVideoExtension } from '../lib/syntax';
 import { renderHighlightedText } from '../lib/highlightMatches';
@@ -232,7 +232,7 @@ export const MessageBubble = memo(function MessageBubble({
     return (
       <div data-message-id={msg.id} className="mx-msg-user-wrap">
         <div className={`mx-msg-user${searchCls}`}>
-          {mergedTabs.length > 0 && (
+          {(mergedTabs.length > 0 || parsedBrowser.pickedElements.length > 0) && (
             <div className="mx-att-row" style={{ marginBottom: imgAtts.length > 0 || fileAtts.length > 0 || cleanUserText ? 8 : 0 }}>
               {mergedTabs.map((tab) => {
                 const label = browserTabDisplayName(tab.title, tab.url, tab.tabId);
@@ -244,6 +244,20 @@ export const MessageBubble = memo(function MessageBubble({
                     style={{ maxWidth: 260, display: 'inline-flex', alignItems: 'center', gap: 6 }}
                   >
                     <BrowserBrandIcon brand={tab.brand} size={13} />
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{label}</span>
+                  </span>
+                );
+              })}
+              {parsedBrowser.pickedElements.map((el) => {
+                const label = pickedElementDisplayLabel(el);
+                return (
+                  <span
+                    key={el.id}
+                    className="mx-att-chip"
+                    title={`${el.selector}${el.width > 0 ? ` · ${el.width}×${el.height}` : ''}`}
+                    style={{ maxWidth: 260, display: 'inline-flex', alignItems: 'center', gap: 5 }}
+                  >
+                    <Crosshair size={12} style={{ color: 'var(--mx-accent)', flexShrink: 0 }} />
                     <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{label}</span>
                   </span>
                 );

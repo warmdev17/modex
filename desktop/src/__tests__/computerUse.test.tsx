@@ -7,11 +7,13 @@ import { MessageBubble } from '../components/MessageBubble';
 import { ComputerUseTab } from '../components/settings/ComputerUseTab';
 import { stringsFor } from '../i18n/strings';
 import {
+  appendPickedElementsBlock,
   browserTabDisplayName,
   mapClientPointToNorm,
   parseBrowserStatus,
   parseBrowserTargetBlock,
   parseComputerStatus,
+  parsePickedBrowserElement,
   resolveTurnBrowserPreviews,
   selectBrowserPreviewFilmstrip,
   type ComputerUseAction,
@@ -765,5 +767,117 @@ describe('Computer Use desktop helpers & UI', () => {
         params: { auto_takeover_sensitive: false },
       });
     });
+  });
+
+  it('parses picked elements alongside browser targets and triggers pick without Take Over', () => {
+    const el = parsePickedBrowserElement({
+      id: 'pick-9',
+      tab_id: 'ext:55',
+      tag: 'button',
+      role: 'button',
+      name: 'Deploy now',
+      selector: '#deploy-btn',
+      text_excerpt: 'Deploy now',
+      x: 240,
+      y: 180,
+      width: 120,
+      height: 44,
+      thumbnail_base64: 'AQID',
+    });
+    expect(el).not.toBeNull();
+    const combined =
+      `${appendPickedElementsBlock('Turn this green @tab:ext-55-app', [el!])}\n\n[Modex Browser Target]\n` +
+      `- @tab:ext-55-app -> tab_id=ext:55 source=extension brand=chrome title="App" url=https://app.test`;
+    const parsed = parseBrowserTargetBlock(combined);
+    expect(parsed.cleanText).toBe('Turn this green');
+    expect(parsed.tabs).toHaveLength(1);
+    expect(parsed.pickedElements).toHaveLength(1);
+    expect(parsed.pickedElements[0].selector).toBe('#deploy-btn');
+
+    const onlyPicked = parseBrowserTargetBlock(appendPickedElementsBlock('Fix padding', [el!]));
+    expect(onlyPicked.cleanText).toBe('Fix padding');
+    expect(onlyPicked.tabs).toHaveLength(0);
+    expect(onlyPicked.pickedElements).toHaveLength(1);
+
+    const onPick = vi.fn().mockResolvedValue(null);
+    const onInput = vi.fn().mockResolvedValue(null);
+    render(
+      <ComputerViewPane
+        t={t}
+        open={true}
+        connected={true}
+        widthPct={45}
+        maximized={false}
+        status={{
+          ...baseStatus,
+          config: { ...baseStatus.config, enabled: true },
+          browser: {
+            internal_running: false,
+            extension_connected: true,
+            extension_clients: 1,
+            active_tab_id: 'ext:55',
+            view_source: 'browser',
+            persistent_profile: true,
+            profile_exists: false,
+            tabs: [
+              {
+                id: 'ext:55',
+                source: 'extension',
+                brand: 'chrome',
+                slug: 'ext-55-app',
+                marker: '@tab:ext-55-app',
+                title: 'App',
+                url: 'https://app.test',
+                shared: true,
+                attached: true,
+                active: true,
+              },
+            ],
+          },
+        }}
+        frame={{
+          seq: 1,
+          session_id: 'ext:55',
+          mime_type: 'image/jpeg',
+          width: 1280,
+          height: 720,
+          data_base64: 'AQID',
+          byte_size: 3,
+          timestamp_ms: 1,
+        }}
+        busy={false}
+        error=""
+        browserTakeover={false}
+        onStartSandbox={vi.fn().mockResolvedValue(null)}
+        onStopSandbox={vi.fn().mockResolvedValue(null)}
+        onLaunchApp={vi.fn().mockResolvedValue(null)}
+        onSetTakeover={vi.fn().mockResolvedValue(null)}
+        onPanicStop={vi.fn().mockResolvedValue(null)}
+        onSendInput={onInput}
+        onClipboardGet={vi.fn().mockResolvedValue('')}
+        onClipboardSet={vi.fn().mockResolvedValue(true)}
+        onPickElement={onPick}
+        onOpenSettings={vi.fn()}
+        onToggleMaximize={vi.fn()}
+        onClosePane={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: t.computerPickElement }));
+    const img = screen.getByAltText(t.computerViewTitle) as HTMLImageElement;
+    vi.spyOn(img, 'getBoundingClientRect').mockReturnValue({
+      x: 0,
+      y: 0,
+      left: 0,
+      top: 0,
+      right: 1000,
+      bottom: 500,
+      width: 1000,
+      height: 500,
+      toJSON: () => ({}),
+    });
+    fireEvent.click(img, { clientX: 250, clientY: 250 });
+    expect(onPick).toHaveBeenCalledWith(250, 500, 'ext:55');
+    expect(onInput).not.toHaveBeenCalled();
   });
 });

@@ -17,6 +17,7 @@ import { useDesktopShortcuts } from './hooks/useDesktopShortcuts';
 import { usePreviewAutoSuggest } from './hooks/usePreviewAutoSuggest';
 import { useComputerUse } from './hooks/useComputerUse';
 import {
+  appendPickedElementsBlock,
   resolveLiveBrowserPreview,
   resolveTurnBrowserPreviews,
   type BrowserTab,
@@ -499,8 +500,30 @@ export function App() {
       });
   }, [store.client, store.pushToast, effectiveWorkspace, isLocalHost]);
 
+  const pickedElementsRef = useRef(computerUse.pickedElements);
+  pickedElementsRef.current = computerUse.pickedElements;
+  const browserTabsRef = useRef(computerUse.status?.browser?.tabs ?? EMPTY_BROWSER_TABS);
+  browserTabsRef.current = computerUse.status?.browser?.tabs ?? EMPTY_BROWSER_TABS;
+  const clearPickedElementsRef = useRef(computerUse.clearPickedElements);
+  clearPickedElementsRef.current = computerUse.clearPickedElements;
+
   const handleSendPrompt = useCallback((text?: string, taggedTabs?: import('./lib/computerUse').BrowserTab[]) => {
-    void storeRef.current.sendPrompt(text, undefined, taggedTabs);
+    const picked = pickedElementsRef.current;
+    if (picked.length === 0) {
+      void storeRef.current.sendPrompt(text, undefined, taggedTabs);
+      return;
+    }
+    const baseText = text ?? '';
+    const outgoing = appendPickedElementsBlock(baseText, picked);
+    const mergedTabs = [...(taggedTabs ?? [])];
+    const liveTabs = browserTabsRef.current;
+    for (const el of picked) {
+      if (!el.tab_id || mergedTabs.some((tb) => tb.id === el.tab_id)) continue;
+      const found = liveTabs.find((tb) => tb.id === el.tab_id);
+      if (found) mergedTabs.push(found);
+    }
+    void storeRef.current.sendPrompt(outgoing, undefined, mergedTabs.length > 0 ? mergedTabs : undefined);
+    clearPickedElementsRef.current();
   }, []);
 
   useEffect(() => {
@@ -1613,6 +1636,8 @@ export function App() {
                 attachments={store.attachments}
                 slashCommands={store.slashCommands}
                 browserTabs={computerUse.status?.browser?.tabs ?? EMPTY_BROWSER_TABS}
+                pickedElements={computerUse.pickedElements}
+                onRemovePickedElement={computerUse.removePickedElement}
                 snippets={store.snippets}
                 pinnedSnippetNames={store.pinnedSnippetNames}
                 transparentComposer={store.prefs.transparentComposer}
@@ -1871,6 +1896,7 @@ export function App() {
               busy={computerUse.busy}
               error={computerUse.error}
               browserTakeover={computerUse.browserTakeover}
+              pickingElement={computerUse.pickingElement}
               onStartSandbox={computerUse.startSandbox}
               onStopSandbox={computerUse.stopSandbox}
               onLaunchApp={computerUse.launchApp}
@@ -1886,6 +1912,7 @@ export function App() {
               onNavigateBrowserTab={computerUse.navigateBrowserTab}
               onCloseBrowserTab={computerUse.closeBrowserTab}
               onSetViewSource={computerUse.setViewSource}
+              onPickElement={computerUse.pickBrowserElement}
               onOpenSettings={() => openSettingsModal('computer')}
               onToggleMaximize={() => setComputerMaximized((v) => !v)}
               onClosePane={() => {

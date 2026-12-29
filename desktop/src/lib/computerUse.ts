@@ -46,6 +46,89 @@ export interface TaggedBrowserTab {
   marker: string;
 }
 
+export interface PickedBrowserElement {
+  id: string;
+  tab_id: string;
+  tab_title?: string;
+  tab_url?: string;
+  brand?: string;
+  tag: string;
+  role?: string;
+  name?: string;
+  selector: string;
+  text_excerpt?: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  thumbnail_base64?: string;
+  timestamp_ms?: number;
+}
+
+export function pickedElementDisplayLabel(el: PickedBrowserElement): string {
+  const cleanName = (el.name || '').trim();
+  if (cleanName) return `<${el.tag}> ${cleanName}`;
+  const cleanSel = (el.selector || '').trim();
+  return cleanSel ? `<${el.tag}> ${cleanSel}` : `<${el.tag}>`;
+}
+
+export function parsePickedBrowserElement(raw: unknown): PickedBrowserElement | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const o = raw as Record<string, unknown>;
+  const selector = typeof o.selector === 'string' ? o.selector.trim() : '';
+  const tag = typeof o.tag === 'string' ? o.tag.trim().toLowerCase() : '';
+  if (!selector && !tag) return null;
+  const tabId = typeof o.tab_id === 'string' ? o.tab_id.trim() : '';
+  const id = typeof o.id === 'string' && o.id.trim() ? o.id.trim() : `pick-${tabId}-${selector}`;
+  return {
+    id,
+    tab_id: tabId,
+    tab_title: typeof o.tab_title === 'string' ? o.tab_title.trim() : undefined,
+    tab_url: typeof o.tab_url === 'string' ? o.tab_url.trim() : undefined,
+    brand: typeof o.brand === 'string' ? o.brand.trim() : undefined,
+    tag: tag || 'el',
+    role: typeof o.role === 'string' ? o.role.trim() : undefined,
+    name: typeof o.name === 'string' ? o.name.trim() : undefined,
+    selector: selector || tag || 'el',
+    text_excerpt: typeof o.text_excerpt === 'string' ? o.text_excerpt.trim() : undefined,
+    x: typeof o.x === 'number' ? Math.round(o.x) : 0,
+    y: typeof o.y === 'number' ? Math.round(o.y) : 0,
+    width: typeof o.width === 'number' ? Math.round(o.width) : 0,
+    height: typeof o.height === 'number' ? Math.round(o.height) : 0,
+    thumbnail_base64: typeof o.thumbnail_base64 === 'string' ? o.thumbnail_base64.trim() : undefined,
+    timestamp_ms: typeof o.timestamp_ms === 'number' ? o.timestamp_ms : undefined,
+  };
+}
+
+export function formatPickedElementsBlock(elements: PickedBrowserElement[]): string {
+  if (!elements.length) return '';
+  const lines = [
+    '[Modex Picked Element]',
+    'The user picked these DOM element(s) from the live browser tab(s). Target the exact selector(s) below:',
+  ];
+  for (const el of elements) {
+    const parts = [
+      `- tab_id=${el.tab_id || 'unknown'}`,
+      `tag=${el.tag || 'el'}`,
+    ];
+    if (el.role) parts.push(`role=${el.role}`);
+    parts.push(`selector=${JSON.stringify(el.selector || '')}`);
+    parts.push(`name=${JSON.stringify(el.name || '')}`);
+    parts.push(`coords=${el.x},${el.y}`);
+    parts.push(`size=${el.width}x${el.height}`);
+    if (el.text_excerpt) parts.push(`text=${JSON.stringify(el.text_excerpt.slice(0, 120))}`);
+    lines.push(parts.join(' '));
+  }
+  return lines.join('\n');
+}
+
+export function appendPickedElementsBlock(text: string, elements: PickedBrowserElement[]): string {
+  if (!elements.length) return text;
+  const block = formatPickedElementsBlock(elements);
+  const trimmed = text.trimEnd();
+  return trimmed ? `${trimmed}\n\n${block}` : block;
+}
+
 export function compactBrowserHost(url?: string): string {
   const raw = (url || '').trim();
   if (!raw) return '';
@@ -75,40 +158,102 @@ function unquoteTargetTitle(rawQuoted: string): string {
   }
 }
 
-const BROWSER_TARGET_BLOCK_RE = /\r?\n*\[Modex Browser Target\]\r?\n([\s\S]*)$/;
+const BROWSER_TARGET_BLOCK_RE = /\r?\n*\[Modex Browser Target\]\r?\n([\s\S]*?)(?=\r?\n*\[Modex Picked Element\]\r?\n|$)/g;
+const PICKED_ELEMENT_BLOCK_RE = /\r?\n*\[Modex Picked Element\]\r?\n([\s\S]*?)(?=\r?\n*\[Modex Browser Target\]\r?\n|$)/g;
 const BROWSER_TARGET_LINE_RE =
   /^- (@tab:[^\s]+)\s*->\s*tab_id=([^\s]+)\s+source=([^\s]+)(?:\s+brand=([^\s]+))?\s+title=("(?:\\.|[^"\\])*")\s+url=(\S*)/gm;
+const PICKED_ELEMENT_LINE_RE =
+  /^- tab_id=([^\s]+)\s+tag=([^\s]+)(?:\s+role=([^\s]+))?\s+selector=("(?:\\.|[^"\\])*")\s+name=("(?:\\.|[^"\\])*")\s+coords=(-?\d+),(-?\d+)\s+size=(\d+)x(\d+)(?:\s+text=("(?:\\.|[^"\\])*"))?/gm;
 
 function escapeRegexLiteral(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-export function parseBrowserTargetBlock(rawText: string): { cleanText: string; tabs: TaggedBrowserTab[] } {
-  if (!rawText || !rawText.includes('[Modex Browser Target]')) {
-    return { cleanText: rawText, tabs: [] };
+export function parseBrowserTargetBlock(rawText: string): {
+  cleanText: string;
+  tabs: TaggedBrowserTab[];
+  pickedElements: PickedBrowserElement[];
+} {
+  const hasTarget = rawText.includes('[Modex Browser Target]');
+  const hasPicked = rawText.includes('[Modex Picked Element]');
+  if (!rawText || (!hasTarget && !hasPicked)) {
+    return { cleanText: rawText, tabs: [], pickedElements: [] };
   }
-  const match = BROWSER_TARGET_BLOCK_RE.exec(rawText);
-  if (!match) {
-    return { cleanText: rawText, tabs: [] };
-  }
-  const blockBody = match[1] || '';
+  let working = rawText;
   const tabs: TaggedBrowserTab[] = [];
-  BROWSER_TARGET_LINE_RE.lastIndex = 0;
-  let lineMatch: RegExpExecArray | null;
-  while ((lineMatch = BROWSER_TARGET_LINE_RE.exec(blockBody)) !== null) {
-    const marker = lineMatch[1];
-    const tabId = lineMatch[2];
-    const source = lineMatch[3];
-    const explicitBrand = (lineMatch[4] || '').trim().toLowerCase();
-    const brand = explicitBrand || (source === 'extension' ? 'chrome' : 'internal');
-    const title = unquoteTargetTitle(lineMatch[5]);
-    const url = lineMatch[6];
-    tabs.push({ tabId, source, brand, title, url, marker });
+  const pickedElements: PickedBrowserElement[] = [];
+
+  if (hasTarget) {
+    BROWSER_TARGET_BLOCK_RE.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = BROWSER_TARGET_BLOCK_RE.exec(working)) !== null) {
+      const blockBody = match[1] || '';
+      BROWSER_TARGET_LINE_RE.lastIndex = 0;
+      let lineMatch: RegExpExecArray | null;
+      while ((lineMatch = BROWSER_TARGET_LINE_RE.exec(blockBody)) !== null) {
+        const marker = lineMatch[1];
+        const tabId = lineMatch[2];
+        const source = lineMatch[3];
+        const explicitBrand = (lineMatch[4] || '').trim().toLowerCase();
+        const brand = explicitBrand || (source === 'extension' ? 'chrome' : 'internal');
+        const title = unquoteTargetTitle(lineMatch[5]);
+        const url = lineMatch[6];
+        tabs.push({ tabId, source, brand, title, url, marker });
+      }
+    }
+    if (tabs.length > 0) {
+      BROWSER_TARGET_BLOCK_RE.lastIndex = 0;
+      working = working.replace(BROWSER_TARGET_BLOCK_RE, '');
+    }
   }
-  if (tabs.length === 0) {
-    return { cleanText: rawText, tabs: [] };
+
+  if (hasPicked) {
+    PICKED_ELEMENT_BLOCK_RE.lastIndex = 0;
+    let bIdx = 0;
+    let match: RegExpExecArray | null;
+    while ((match = PICKED_ELEMENT_BLOCK_RE.exec(working)) !== null) {
+      const blockBody = match[1] || '';
+      PICKED_ELEMENT_LINE_RE.lastIndex = 0;
+      let lIdx = 0;
+      let lineMatch: RegExpExecArray | null;
+      while ((lineMatch = PICKED_ELEMENT_LINE_RE.exec(blockBody)) !== null) {
+        const tabId = lineMatch[1];
+        const tag = lineMatch[2];
+        const role = lineMatch[3] || undefined;
+        const selector = unquoteTargetTitle(lineMatch[4]);
+        const name = unquoteTargetTitle(lineMatch[5]);
+        const x = Number.parseInt(lineMatch[6], 10) || 0;
+        const y = Number.parseInt(lineMatch[7], 10) || 0;
+        const width = Number.parseInt(lineMatch[8], 10) || 0;
+        const height = Number.parseInt(lineMatch[9], 10) || 0;
+        const text_excerpt = lineMatch[10] ? unquoteTargetTitle(lineMatch[10]) : undefined;
+        pickedElements.push({
+          id: `parsed-${bIdx}-${lIdx}-${selector}`,
+          tab_id: tabId,
+          tag,
+          role,
+          name,
+          selector,
+          text_excerpt,
+          x,
+          y,
+          width,
+          height,
+        });
+        lIdx += 1;
+      }
+      bIdx += 1;
+    }
+    if (pickedElements.length > 0) {
+      PICKED_ELEMENT_BLOCK_RE.lastIndex = 0;
+      working = working.replace(PICKED_ELEMENT_BLOCK_RE, '');
+    }
   }
-  let cleanText = rawText.slice(0, match.index);
+
+  if (tabs.length === 0 && pickedElements.length === 0) {
+    return { cleanText: rawText, tabs: [], pickedElements: [] };
+  }
+  let cleanText = working;
   for (const tab of tabs) {
     if (!tab.marker) continue;
     const markerRe = new RegExp(`(^|\\s)${escapeRegexLiteral(tab.marker)}(?=\\s|$)`, 'g');
@@ -119,7 +264,7 @@ export function parseBrowserTargetBlock(rawText: string): { cleanText: string; t
     return offset === 0 || str[offset - 1] === '\n' ? '' : ws;
   });
   cleanText = cleanText.replace(/ {2,}/g, ' ').trim();
-  return { cleanText, tabs };
+  return { cleanText, tabs, pickedElements };
 }
 
 export interface BrowserStatus {
