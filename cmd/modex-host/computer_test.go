@@ -76,7 +76,7 @@ func TestComputerUseRPCsAndDrainPolicy(t *testing.T) {
 		"computer/panic_stop", "computer/clipboard/get", "computer/clipboard/set",
 		"computer/tabs/list", "computer/browser/start", "computer/browser/stop",
 		"computer/browser/open", "computer/browser/select", "computer/browser/navigate",
-		"computer/browser/close_tab", "computer/browser/clear_profile", "computer/view/source",
+		"computer/browser/close_tab", "computer/browser/clear_profile", "computer/browser/connect", "computer/view/source",
 	}
 	for i, m := range methods {
 		raw := mustJSON(map[string]any{"id": i + 1, "method": m, "params": map[string]any{}})
@@ -98,7 +98,7 @@ func TestComputerUseRPCsAndDrainPolicy(t *testing.T) {
 	dc := newDrainController(50*time.Millisecond, nil, nil)
 	defer dc.Close()
 	dc.SetDraining(true)
-	for _, blocked := range []string{"computer/config/set", "computer/session/start", "computer/session/launch", "computer/input", "computer/clipboard/set", "computer/browser/start", "computer/browser/open", "computer/browser/navigate", "computer/browser/clear_profile"} {
+	for _, blocked := range []string{"computer/config/set", "computer/session/start", "computer/session/launch", "computer/input", "computer/clipboard/set", "computer/browser/start", "computer/browser/open", "computer/browser/navigate", "computer/browser/clear_profile", "computer/browser/connect"} {
 		if _, err := dc.Admit(blocked, json.RawMessage(`{}`)); err == nil {
 			t.Fatalf("expected %s blocked while draining", blocked)
 		}
@@ -148,6 +148,9 @@ func TestComputerUseRPCsAndDrainPolicy(t *testing.T) {
 	clipRes, err := handleComputerCommand(ctx, mgr, bridge.Command{Method: "computer/clipboard/get"})
 	if err != nil || clipRes.(map[string]any)["text"] != "abc" {
 		t.Fatalf("clipboard get mismatch: %+v err=%v", clipRes, err)
+	}
+	if _, err := handleComputerCommand(ctx, mgr, bridge.Command{Method: "computer/browser/connect", Params: json.RawMessage(`{"browser_id":"internal"}`)}); err == nil {
+		t.Fatal("expected unsupported browser error for internal")
 	}
 	if _, err := handleComputerCommand(ctx, mgr, bridge.Command{Method: "computer/panic_stop", Params: json.RawMessage(`{"terminate":true}`)}); err != nil {
 		t.Fatalf("panic_stop: %v", err)

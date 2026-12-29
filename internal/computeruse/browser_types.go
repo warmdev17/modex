@@ -25,15 +25,40 @@ var slugNonAlnumRe = regexp.MustCompile(`[^a-z0-9]+`)
 // BrowserTab represents a controllable tab from either the internal persistent CDP browser
 // or the user's real Chrome via the Modex Companion extension.
 type BrowserTab struct {
-	ID       string `json:"id"`       // "ext:<tabId>" or "int:<targetId>"
-	Source   string `json:"source"`   // "extension" | "internal"
-	Slug     string `json:"slug"`     // unique lowercase [a-z0-9-], <=48 chars
-	Marker   string `json:"marker"`   // "@tab:<slug>"
+	ID       string `json:"id"`              // "ext:<tabId>" or "int:<targetId>"
+	Source   string `json:"source"`          // "extension" | "internal"
+	Brand    string `json:"brand,omitempty"` // "chrome" | "brave" | "chromium" | "edge" | "vivaldi" | "opera" | "internal"
+	Slug     string `json:"slug"`            // unique lowercase [a-z0-9-], <=48 chars
+	Marker   string `json:"marker"`          // "@tab:<slug>"
 	Title    string `json:"title"`
 	URL      string `json:"url"`
 	Shared   bool   `json:"shared"`
 	Attached bool   `json:"attached"`
 	Active   bool   `json:"active"`
+}
+
+// InstalledBrowser describes a Chromium-based browser detected on the host machine.
+type InstalledBrowser struct {
+	ID                string `json:"id"`
+	Name              string `json:"name"`
+	Binary            string `json:"binary"`
+	ManifestInstalled bool   `json:"manifest_installed"`
+	Connected         bool   `json:"connected"`
+	TabCount          int    `json:"tab_count"`
+}
+
+// BrowserConnectResult is returned by computer/browser/connect after registering Native Messaging
+// and launching the selected browser to install/load the Modex Companion extension.
+type BrowserConnectResult struct {
+	OK                bool          `json:"ok"`
+	BrowserID         string        `json:"browser_id"`
+	BrowserName       string        `json:"browser_name"`
+	ManifestInstalled bool          `json:"manifest_installed"`
+	Launched          bool          `json:"launched"`
+	OpenedURL         string        `json:"opened_url,omitempty"`
+	ExtensionPath     string        `json:"extension_path,omitempty"`
+	StoreURL          string        `json:"store_url,omitempty"`
+	Browser           BrowserStatus `json:"browser"`
 }
 
 // BrowserElementRef maps a compact @eN snapshot handle to normalized (0..1000) and pixel coordinates.
@@ -75,16 +100,63 @@ type BrowserObservation struct {
 
 // BrowserStatus summarizes both unified browser sources for clients and MCP tools.
 type BrowserStatus struct {
-	InternalRunning     bool         `json:"internal_running"`
-	ExtensionConnected  bool         `json:"extension_connected"`
-	ExtensionClients    int          `json:"extension_clients"`
-	ActiveTabID         string       `json:"active_tab_id,omitempty"`
-	ViewSource          string       `json:"view_source"`
-	Tabs                []BrowserTab `json:"tabs"`
-	PersistentProfile   bool         `json:"persistent_profile"`
-	ProfileExists       bool         `json:"profile_exists"`
-	ExtensionPath       string       `json:"extension_path,omitempty"`
-	ExtensionInstallCmd string       `json:"extension_install_cmd,omitempty"`
+	InternalRunning     bool               `json:"internal_running"`
+	ExtensionConnected  bool               `json:"extension_connected"`
+	ExtensionClients    int                `json:"extension_clients"`
+	ActiveTabID         string             `json:"active_tab_id,omitempty"`
+	ViewSource          string             `json:"view_source"`
+	Tabs                []BrowserTab       `json:"tabs"`
+	PersistentProfile   bool               `json:"persistent_profile"`
+	ProfileExists       bool               `json:"profile_exists"`
+	ExtensionPath       string             `json:"extension_path,omitempty"`
+	ExtensionInstallCmd string             `json:"extension_install_cmd,omitempty"`
+	InstalledBrowsers   []InstalledBrowser `json:"installed_browsers,omitempty"`
+	ChromeWebStoreURL   string             `json:"chrome_web_store_url,omitempty"`
+}
+
+// NormalizeBrowserBrand maps browser identifiers/brands to canonical lowercase keys.
+func NormalizeBrowserBrand(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	switch s {
+	case "chrome", "google-chrome", "google chrome", "google-chrome-stable":
+		return "chrome"
+	case "brave", "brave-browser", "brave browser":
+		return "brave"
+	case "chromium", "chromium-browser":
+		return "chromium"
+	case "edge", "microsoft-edge", "microsoft edge", "microsoft-edge-stable", "msedge":
+		return "edge"
+	case "vivaldi", "vivaldi-stable":
+		return "vivaldi"
+	case "opera":
+		return "opera"
+	case "internal":
+		return BrowserSourceInternal
+	default:
+		return ""
+	}
+}
+
+// BrowserDisplayName returns a human-friendly name for a canonical browser brand key.
+func BrowserDisplayName(brand string) string {
+	switch NormalizeBrowserBrand(brand) {
+	case "chrome":
+		return "Google Chrome"
+	case "brave":
+		return "Brave"
+	case "chromium":
+		return "Chromium"
+	case "edge":
+		return "Microsoft Edge"
+	case "vivaldi":
+		return "Vivaldi"
+	case "opera":
+		return "Opera"
+	case "internal":
+		return "Internal Browser"
+	default:
+		return "Browser"
+	}
 }
 
 // BrowserBridgeSocketPath returns the local socket path for Native Messaging extension bridges.

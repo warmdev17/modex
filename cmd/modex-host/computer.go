@@ -352,6 +352,15 @@ func handleComputerCommand(ctx context.Context, mgr *computeruse.Manager, cmd br
 		}
 		return mgr.BrowserStatus(ctx), nil
 
+	case "computer/browser/connect":
+		var p struct {
+			BrowserID string `json:"browser_id"`
+		}
+		if err := decodeStrictJSONObject(cmd.Params, &p, "computer/browser/connect"); err != nil {
+			return nil, err
+		}
+		return mgr.ConnectBrowser(ctx, p.BrowserID)
+
 	case "computer/view/source":
 		var p struct {
 			Source string `json:"source"`

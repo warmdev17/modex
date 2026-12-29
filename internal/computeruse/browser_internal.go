@@ -398,6 +398,7 @@ func (b *internalBrowser) RefreshTabs(ctx context.Context) error {
 		next[ti.TargetID] = BrowserTab{
 			ID:       "int:" + ti.TargetID,
 			Source:   BrowserSourceInternal,
+			Brand:    BrowserSourceInternal,
 			Slug:     slug,
 			Marker:   "@tab:" + slug,
 			Title:    ti.Title,

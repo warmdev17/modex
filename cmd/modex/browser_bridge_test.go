@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/warmdev/modex/internal/computeruse"
 )
 
 func TestNativeMessagingFramingRoundTrip(t *testing.T) {
@@ -83,16 +85,16 @@ func TestResolveComputerUseStateDirAndWrapper(t *testing.T) {
 	}
 
 	tmp := t.TempDir()
-	sock := filepath.Join(tmp, "agent-chats", "browser-bridge.sock")
-	wrapper, err := writeBrowserBridgeWrapper(tmp, "/usr/local/bin/modex", sock)
-	if err != nil {
-		t.Fatalf("writeBrowserBridgeWrapper: %v", err)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmp, ".config"))
+	wrapper, sock, written, err := computeruse.InstallExtensionNativeHost(tmp, "/usr/local/bin/modex", computeruse.DefaultExtensionID, "brave")
+	if err != nil || len(written) == 0 {
+		t.Fatalf("InstallExtensionNativeHost: written=%v err=%v", written, err)
 	}
 	raw, err := os.ReadFile(wrapper)
 	if err != nil {
 		t.Fatalf("read wrapper: %v", err)
 	}
-	if !strings.Contains(string(raw), sock) {
-		t.Fatalf("wrapper %q missing socket path %q", string(raw), sock)
+	if !strings.Contains(string(raw), sock) || !strings.HasSuffix(sock, filepath.Join("agent-chats", computeruse.BrowserBridgeSocketName)) {
+		t.Fatalf("wrapper %q missing expected socket path %q", string(raw), sock)
 	}
 }

@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"encoding/binary"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -12,7 +11,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 
 	"github.com/warmdev/modex/internal/computeruse"
@@ -198,43 +196,9 @@ func runBrowserInstallExtension(args []string, deps wrapperDeps) error {
 	} else if abs, aerr := filepath.Abs(modexExe); aerr == nil {
 		modexExe = abs
 	}
-	agentStateDir := resolveComputerUseStateDir(stateDir)
-	sockPath := computeruse.BrowserBridgeSocketPath(agentStateDir)
-	wrapperPath, err := writeBrowserBridgeWrapper(stateDir, modexExe, sockPath)
+	wrapperPath, sockPath, written, err := computeruse.InstallExtensionNativeHost(stateDir, modexExe, extID, "")
 	if err != nil {
 		return err
-	}
-
-	manifest := map[string]any{
-		"name":            nativeMessagingHostName,
-		"description":     "Modex Browser Companion Native Messaging host",
-		"path":            wrapperPath,
-		"type":            "stdio",
-		"allowed_origins": []string{"chrome-extension://" + extID + "/"},
-	}
-	raw, err := json.MarshalIndent(manifest, "", "  ")
-	if err != nil {
-		return err
-	}
-	raw = append(raw, '\n')
-
-	dirs, err := nativeMessagingHostDirs()
-	if err != nil {
-		return err
-	}
-	var written []string
-	for _, dir := range dirs {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			continue
-		}
-		target := filepath.Join(dir, nativeMessagingHostName+".json")
-		if err := os.WriteFile(target, raw, 0o644); err != nil {
-			continue
-		}
-		written = append(written, target)
-	}
-	if len(written) == 0 {
-		return errors.New("failed to write any NativeMessagingHosts manifest")
 	}
 	extDir := computeruse.ExtensionDirHint("")
 	fmt.Fprintf(deps.stdout, "Installed Modex Browser Companion native host (%s)\n", nativeMessagingHostName)
@@ -246,47 +210,4 @@ func runBrowserInstallExtension(args []string, deps wrapperDeps) error {
 	}
 	fmt.Fprintf(deps.stdout, "Next: open chrome://extensions -> Developer mode -> Load unpacked -> %s\n", extDir)
 	return nil
-}
-
-func writeBrowserBridgeWrapper(stateDir, modexExe, sockPath string) (string, error) {
-	if runtime.GOOS == "windows" {
-		p := filepath.Join(stateDir, "modex-browser-bridge.cmd")
-		content := fmt.Sprintf("@echo off\r\n\"%s\" __browser-bridge --socket \"%s\"\r\n", modexExe, sockPath)
-		return p, os.WriteFile(p, []byte(content), 0o700)
-	}
-	p := filepath.Join(stateDir, "modex-browser-bridge.sh")
-	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
-	content := "#!/bin/sh\nexec " + quote(modexExe) + " __browser-bridge --socket " + quote(sockPath) + "\n"
-	return p, os.WriteFile(p, []byte(content), 0o700)
-}
-
-func nativeMessagingHostDirs() ([]string, error) {
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return nil, errors.New("cannot resolve user home directory")
-	}
-	switch runtime.GOOS {
-	case "darwin":
-		return []string{
-			filepath.Join(home, "Library", "Application Support", "Google", "Chrome", "NativeMessagingHosts"),
-			filepath.Join(home, "Library", "Application Support", "Chromium", "NativeMessagingHosts"),
-			filepath.Join(home, "Library", "Application Support", "BraveSoftware", "Brave-Browser", "NativeMessagingHosts"),
-		}, nil
-	case "windows":
-		base := os.Getenv("LOCALAPPDATA")
-		if base == "" {
-			base = filepath.Join(home, "AppData", "Local")
-		}
-		return []string{filepath.Join(base, "Modex", "NativeMessagingHosts")}, nil
-	default:
-		cfg := os.Getenv("XDG_CONFIG_HOME")
-		if cfg == "" {
-			cfg = filepath.Join(home, ".config")
-		}
-		return []string{
-			filepath.Join(cfg, "google-chrome", "NativeMessagingHosts"),
-			filepath.Join(cfg, "chromium", "NativeMessagingHosts"),
-			filepath.Join(cfg, "BraveSoftware", "Brave-Browser", "NativeMessagingHosts"),
-		}, nil
-	}
 }

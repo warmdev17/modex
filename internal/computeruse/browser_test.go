@@ -60,9 +60,10 @@ func TestExtensionBridgeTabsConsoleCDPAndPanicDetach(t *testing.T) {
 	var detachAllCalled atomic.Bool
 	go func() {
 		enc := json.NewEncoder(cExt)
-		_ = enc.Encode(map[string]any{"type": "hello", "version": "0.1.0"})
+		_ = enc.Encode(map[string]any{"type": "hello", "version": "0.1.0", "brand": "brave"})
 		_ = enc.Encode(map[string]any{
-			"type": "tabs_snapshot",
+			"type":  "tabs_snapshot",
+			"brand": "brave",
 			"tabs": []map[string]any{
 				{"tab_id": 42, "title": "GitHub PR", "url": "https://github.com/warmdev/modex", "shared": true, "attached": true, "active": true},
 			},
@@ -117,7 +118,31 @@ func TestExtensionBridgeTabsConsoleCDPAndPanicDetach(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	st := mgr.BrowserStatus(context.Background())
-	if !st.ExtensionConnected || len(st.Tabs) != 1 || st.Tabs[0].Marker != "@tab:ext-42-github-com" {
+	if !st.ExtensionConnected || len(st.Tabs) != 1 || st.Tabs[0].Marker != "@tab:ext-42-github-com" || st.Tabs[0].Brand != "brave" {
+		t.Fatalf("unexpected extension status/tabs: %+v", st)
+	}
+	if NormalizeBrowserBrand("Microsoft Edge") != "edge" || NormalizeBrowserBrand("Brave Browser") != "brave" || NormalizeBrowserBrand("unknown") != "" {
+		t.Fatal("NormalizeBrowserBrand mismatch")
+	}
+	// Test InstallExtensionNativeHost writes bridge wrapper targeting agent-chats/browser-bridge.sock.
+	tmpHome := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmpHome, ".config"))
+	supDir := filepath.Join(tmpHome, "state")
+	wrapper, sockPath, written, err := InstallExtensionNativeHost(supDir, "/usr/bin/modex", DefaultExtensionID, "brave")
+	if err != nil || len(written) == 0 {
+		t.Fatalf("InstallExtensionNativeHost failed: written=%v err=%v", written, err)
+	}
+	if !strings.HasSuffix(sockPath, filepath.Join("agent-chats", BrowserBridgeSocketName)) {
+		t.Fatalf("unexpected sockPath: %q", sockPath)
+	}
+	rawWrapper, err := os.ReadFile(wrapper)
+	if err != nil || !strings.Contains(string(rawWrapper), sockPath) {
+		t.Fatalf("wrapper %q missing socket %q (err=%v)", string(rawWrapper), sockPath, err)
+	}
+	if _, err := mgr.ConnectBrowser(context.Background(), "internal"); err == nil {
+		t.Fatal("expected ConnectBrowser to reject internal")
+	}
+	if !st.ExtensionConnected {
 		t.Fatalf("unexpected extension browser status: %+v", st)
 	}
 

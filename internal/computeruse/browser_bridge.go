@@ -22,6 +22,7 @@ const (
 type extBridgeEnvelope struct {
 	ID          int64           `json:"id,omitempty"`
 	Type        string          `json:"type,omitempty"`
+	Brand       string          `json:"brand,omitempty"`
 	Method      string          `json:"method,omitempty"`
 	Params      json.RawMessage `json:"params,omitempty"`
 	Result      json.RawMessage `json:"result,omitempty"`
@@ -36,6 +37,7 @@ type extBridgeEnvelope struct {
 
 type extTabPayload struct {
 	TabID    int    `json:"tab_id"`
+	Brand    string `json:"brand,omitempty"`
 	Title    string `json:"title"`
 	URL      string `json:"url"`
 	Shared   bool   `json:"shared"`
@@ -55,6 +57,7 @@ type bridgeClient struct {
 	writeMu sync.Mutex
 	mu      sync.Mutex
 	pending map[int64]chan bridgeReply
+	brand   string
 	tabs    []BrowserTab
 	closed  bool
 }
@@ -105,6 +108,22 @@ func (bb *browserBridge) ClientCount() int {
 	bb.mu.Lock()
 	defer bb.mu.Unlock()
 	return len(bb.clients)
+}
+
+func (bb *browserBridge) ClientBrands() map[string]int {
+	bb.mu.Lock()
+	defer bb.mu.Unlock()
+	out := make(map[string]int)
+	for _, cl := range bb.clients {
+		cl.mu.Lock()
+		brand := cl.brand
+		cl.mu.Unlock()
+		if brand == "" {
+			brand = "chrome"
+		}
+		out[brand]++
+	}
+	return out
 }
 
 func (bb *browserBridge) Tabs() []BrowserTab {
@@ -244,7 +263,10 @@ func (bb *browserBridge) OpenTab(ctx context.Context, rawURL string) (BrowserTab
 	if err := json.Unmarshal(raw, &p); err != nil || p.TabID <= 0 {
 		return BrowserTab{}, errors.New("invalid open_tab response from extension")
 	}
-	return extPayloadToTab(p), nil
+	cl.mu.Lock()
+	brand := cl.brand
+	cl.mu.Unlock()
+	return extPayloadToTab(p, brand), nil
 }
 
 func (bb *browserBridge) CloseTab(ctx context.Context, rawTabID string) error {
@@ -350,14 +372,33 @@ func (bb *browserBridge) serveStream(r io.Reader, w io.Writer, closeFn func() er
 		}
 		switch env.Type {
 		case "hello":
+			brand := NormalizeBrowserBrand(env.Brand)
+			if brand == "" || brand == BrowserSourceInternal {
+				brand = "chrome"
+			}
+			cl.mu.Lock()
+			cl.brand = brand
+			cl.mu.Unlock()
 			_ = cl.sendJSON(map[string]any{"type": "pong"})
+			if bb.onChange != nil {
+				bb.onChange()
+			}
 		case "tabs_snapshot":
+			cl.mu.Lock()
+			if b := NormalizeBrowserBrand(env.Brand); b != "" && b != BrowserSourceInternal {
+				cl.brand = b
+			}
+			clientBrand := cl.brand
+			cl.mu.Unlock()
+			if clientBrand == "" {
+				clientBrand = "chrome"
+			}
 			tabs := make([]BrowserTab, 0, len(env.Tabs))
 			for _, pt := range env.Tabs {
 				if pt.TabID <= 0 {
 					continue
 				}
-				tabs = append(tabs, extPayloadToTab(pt))
+				tabs = append(tabs, extPayloadToTab(pt, clientBrand))
 			}
 			cl.mu.Lock()
 			cl.tabs = tabs
@@ -396,12 +437,20 @@ func (bb *browserBridge) serveStream(r io.Reader, w io.Writer, closeFn func() er
 	}
 }
 
-func extPayloadToTab(p extTabPayload) BrowserTab {
+func extPayloadToTab(p extTabPayload, fallbackBrand string) BrowserTab {
 	rawID := strconv.Itoa(p.TabID)
 	slug := BuildTabSlug(BrowserSourceExtension, rawID, p.URL, p.Title)
+	brand := NormalizeBrowserBrand(p.Brand)
+	if brand == "" || brand == BrowserSourceInternal {
+		brand = NormalizeBrowserBrand(fallbackBrand)
+	}
+	if brand == "" || brand == BrowserSourceInternal {
+		brand = "chrome"
+	}
 	return BrowserTab{
 		ID:       "ext:" + rawID,
 		Source:   BrowserSourceExtension,
+		Brand:    brand,
 		Slug:     slug,
 		Marker:   "@tab:" + slug,
 		Title:    p.Title,

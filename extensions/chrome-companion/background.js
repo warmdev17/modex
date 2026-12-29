@@ -14,6 +14,37 @@ let reconnectTimer = null;
 let reconnectDelayMs = 1000;
 let snapshotTimer = null;
 let settings = { ...DEFAULT_SETTINGS };
+let detectedBrand = 'chrome';
+
+async function detectBrowserBrand() {
+  try {
+    if (navigator.brave && typeof navigator.brave.isBrave === 'function') {
+      if (await navigator.brave.isBrave()) return 'brave';
+    }
+  } catch {
+    // Ignore Brave probe errors.
+  }
+  try {
+    const brands = navigator.userAgentData && Array.isArray(navigator.userAgentData.brands)
+      ? navigator.userAgentData.brands.map((b) => String((b && b.brand) || '').toLowerCase())
+      : [];
+    if (brands.some((b) => b.includes('brave'))) return 'brave';
+    if (brands.some((b) => b.includes('microsoft edge') || b.includes('edge'))) return 'edge';
+    if (brands.some((b) => b.includes('vivaldi'))) return 'vivaldi';
+    if (brands.some((b) => b.includes('opera'))) return 'opera';
+    if (brands.some((b) => b.includes('google chrome'))) return 'chrome';
+    if (brands.some((b) => b.includes('chromium'))) return 'chromium';
+  } catch {
+    // Ignore UA-CH errors.
+  }
+  const ua = typeof navigator !== 'undefined' ? String(navigator.userAgent || '') : '';
+  if (/Edg\//i.test(ua)) return 'edge';
+  if (/OPR\//i.test(ua)) return 'opera';
+  if (/Vivaldi/i.test(ua)) return 'vivaldi';
+  if (/Brave/i.test(ua)) return 'brave';
+  if (/Chrome\//i.test(ua)) return 'chrome';
+  return 'chrome';
+}
 
 const sharedTabIds = new Set();
 const attachedTabIds = new Set();
@@ -28,6 +59,7 @@ async function loadSettings() {
   } catch {
     settings = { ...DEFAULT_SETTINGS };
   }
+  detectedBrand = await detectBrowserBrand();
 }
 
 async function saveSettings(patch) {
@@ -92,7 +124,7 @@ async function buildTabsList() {
 async function pushTabsSnapshot() {
   if (!connected) return;
   const tabs = await buildTabsList();
-  sendNative({ type: 'tabs_snapshot', tabs });
+  sendNative({ type: 'tabs_snapshot', brand: detectedBrand, tabs });
 }
 
 function scheduleTabsSnapshot() {
@@ -289,7 +321,7 @@ function connectNativeHost() {
       scheduleReconnect();
     });
 
-    sendNative({ type: 'hello', version: chrome.runtime.getManifest().version, agent: 'chrome-companion' });
+    sendNative({ type: 'hello', version: chrome.runtime.getManifest().version, brand: detectedBrand, agent: 'chrome-companion' });
     pushTabsSnapshot().catch(() => {});
   } catch (err) {
     lastError = String(err && err.message ? err.message : err);

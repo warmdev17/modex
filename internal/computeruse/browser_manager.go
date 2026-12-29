@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"image"
 	"os"
+	"os/exec"
 	"sort"
 	"strings"
 )
@@ -30,9 +31,19 @@ func (m *Manager) BrowserStatus(_ context.Context) BrowserStatus {
 	internalRunning := br != nil && br.Alive()
 	extClients := 0
 	var extTabs []BrowserTab
+	connectedBrands := map[string]int{}
 	if cfg.BrowserExtensionEnabled && m.bridge != nil {
 		extClients = m.bridge.ClientCount()
 		extTabs = m.bridge.Tabs()
+		connectedBrands = m.bridge.ClientBrands()
+	}
+	tabsByBrand := make(map[string]int)
+	for _, t := range extTabs {
+		brand := NormalizeBrowserBrand(t.Brand)
+		if brand == "" || brand == BrowserSourceInternal {
+			brand = "chrome"
+		}
+		tabsByBrand[brand]++
 	}
 	var intTabs []BrowserTab
 	if internalRunning {
@@ -90,7 +101,63 @@ func (m *Manager) BrowserStatus(_ context.Context) BrowserStatus {
 		ProfileExists:       profExists,
 		ExtensionPath:       ExtensionDirHint(ws),
 		ExtensionInstallCmd: "modex browser install-extension",
+		InstalledBrowsers:   DetectInstalledBrowsers(connectedBrands, tabsByBrand),
+		ChromeWebStoreURL:   ChromeWebStoreURL(),
 	}
+}
+
+// ConnectBrowser registers the Native Messaging manifest for browserID and opens either the
+// Chrome Web Store URL (when configured) or the browser's extensions page for Load unpacked.
+func (m *Manager) ConnectBrowser(ctx context.Context, browserID string) (BrowserConnectResult, error) {
+	norm := NormalizeBrowserBrand(browserID)
+	if norm == "" || norm == BrowserSourceInternal {
+		return BrowserConnectResult{}, fmt.Errorf("unsupported browser: %s", browserID)
+	}
+	spec, ok := browserSpecByID(norm)
+	if !ok {
+		return BrowserConnectResult{}, fmt.Errorf("unsupported browser: %s", browserID)
+	}
+	m.mu.Lock()
+	stateDir := m.stateDir
+	ws := m.workspace
+	mcpCmdFn := m.mcpCmdFn
+	m.mu.Unlock()
+
+	modexExe := ""
+	if mcpCmdFn != nil {
+		if info := mcpCmdFn(stateDir); info != nil && strings.TrimSpace(info.Command) != "" {
+			modexExe = info.Command
+		}
+	}
+	if modexExe == "" {
+		if p, err := exec.LookPath("modex"); err == nil && p != "" {
+			modexExe = p
+		} else {
+			modexExe = "modex"
+		}
+	}
+
+	_, _, written, err := InstallExtensionNativeHost(stateDir, modexExe, DefaultExtensionID, norm)
+	if err != nil {
+		return BrowserConnectResult{}, err
+	}
+	storeURL := ChromeWebStoreURL()
+	openedURL, launched, launchErr := LaunchBrowserForExtension(norm, storeURL)
+	if launchErr != nil {
+		return BrowserConnectResult{}, launchErr
+	}
+	m.emitTabsUpdated()
+	return BrowserConnectResult{
+		OK:                true,
+		BrowserID:         norm,
+		BrowserName:       spec.name,
+		ManifestInstalled: len(written) > 0,
+		Launched:          launched,
+		OpenedURL:         openedURL,
+		ExtensionPath:     ExtensionDirHint(ws),
+		StoreURL:          storeURL,
+		Browser:           m.BrowserStatus(ctx),
+	}, nil
 }
 
 func truncateSlug(s string, maxLen int) string {
