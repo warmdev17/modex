@@ -54,9 +54,72 @@ const overlayTokens = new Map();
 const overlayScriptIds = new Map();
 const userStoppedUntil = new Map();
 const openerByTabId = new Map();
+const pendingNetwork = new Map();
+const MAX_PENDING_NETWORK = 200;
 const USER_STOP_COOLDOWN_MS = 15000;
 const OVERLAY_HEARTBEAT_MS = 4000;
 let overlayHeartbeatTimer = null;
+
+const SENSITIVE_QUERY_KEYS = new Set([
+  'token', 'access_token', 'id_token', 'refresh_token',
+  'api_key', 'apikey', 'key', 'secret',
+  'password', 'passwd', 'code', 'auth',
+  'sig', 'signature', 'session', 'jwt',
+]);
+
+function isSensitiveQueryKey(k) {
+  const low = String(k || '').trim().toLowerCase();
+  if (SENSITIVE_QUERY_KEYS.has(low)) return true;
+  return (
+    low.includes('token') ||
+    low.includes('secret') ||
+    low.includes('password') ||
+    low.includes('apikey') ||
+    low.includes('api_key')
+  );
+}
+
+function sanitizeNetworkUrl(raw) {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return '';
+  const low = trimmed.toLowerCase();
+  if (
+    low.startsWith('data:') ||
+    low.startsWith('blob:') ||
+    low.startsWith('chrome-extension:') ||
+    low.startsWith('about:')
+  ) {
+    return '';
+  }
+  try {
+    const u = new URL(trimmed);
+    u.username = '';
+    u.password = '';
+    let changed = false;
+    for (const key of Array.from(u.searchParams.keys())) {
+      if (isSensitiveQueryKey(key)) {
+        const count = u.searchParams.getAll(key).length;
+        u.searchParams.delete(key);
+        for (let i = 0; i < count; i++) u.searchParams.append(key, '[REDACTED]');
+        changed = true;
+      }
+    }
+    let out = u.toString();
+    if (changed) {
+      out = out.replace(/%5BREDACTED%5D/gi, '[REDACTED]');
+    }
+    return out.slice(0, 512);
+  } catch {
+    return trimmed.slice(0, 512);
+  }
+}
+
+function prunePendingNetworkForTab(tabId) {
+  const prefix = `${tabId}:`;
+  for (const key of Array.from(pendingNetwork.keys())) {
+    if (key.startsWith(prefix)) pendingNetwork.delete(key);
+  }
+}
 
 function formatTabError(err, tabId) {
   const msg = String(err && err.message ? err.message : err);
@@ -334,10 +397,14 @@ async function ensureAttached(tabId, allowAutoAttach) {
     throw new Error(formatTabError(err, tabId));
   }
   attachedTabIds.add(tabId);
-  // Best-effort console/log domain enable so browser_console captures runtime errors immediately.
+  // Best-effort console/log/network domain enable so telemetry is available immediately.
   try {
     await chrome.debugger.sendCommand({ tabId }, 'Runtime.enable', {});
     await chrome.debugger.sendCommand({ tabId }, 'Log.enable', {});
+    await chrome.debugger.sendCommand({ tabId }, 'Network.enable', {
+      maxTotalBufferSize: 0,
+      maxResourceBufferSize: 0,
+    });
   } catch {
     // Some pages temporarily block domain enable until navigation completes.
   }
@@ -348,6 +415,7 @@ async function ensureAttached(tabId, allowAutoAttach) {
 
 async function detachTab(tabId, reason = '') {
   sharedTabIds.delete(tabId);
+  prunePendingNetworkForTab(tabId);
   if (!attachedTabIds.has(tabId)) {
     overlayTokens.delete(tabId);
     overlayScriptIds.delete(tabId);
@@ -380,6 +448,7 @@ async function detachAllTabs() {
   attachedTabIds.clear();
   overlayTokens.clear();
   overlayScriptIds.clear();
+  pendingNetwork.clear();
   syncOverlayHeartbeat();
   await Promise.all(
     ids.map(async (tabId) => {
@@ -626,6 +695,90 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
       url: String(params.entry.url || ''),
       timestamp_ms: Date.now(),
     });
+  } else if (method === 'Network.requestWillBeSent' && params && params.requestId && params.request) {
+    const cleanUrl = sanitizeNetworkUrl(params.request.url);
+    if (!cleanUrl) return;
+    if (pendingNetwork.size >= MAX_PENDING_NETWORK) {
+      const oldest = pendingNetwork.keys().next().value;
+      if (oldest !== undefined) pendingNetwork.delete(oldest);
+    }
+    pendingNetwork.set(`${tabId}:${params.requestId}`, {
+      tabId,
+      requestId: String(params.requestId),
+      httpMethod: String(params.request.method || 'GET').toUpperCase(),
+      url: cleanUrl,
+      resourceType: String(params.type || ''),
+      startMs: Date.now(),
+      status: 0,
+      statusText: '',
+      mimeType: '',
+    });
+  } else if (method === 'Network.responseReceived' && params && params.requestId && params.response) {
+    const key = `${tabId}:${params.requestId}`;
+    const pend = pendingNetwork.get(key);
+    const cleanUrl = (pend && pend.url) || sanitizeNetworkUrl(params.response.url);
+    if (!cleanUrl) return;
+    const status = Number(params.response.status) || 0;
+    const statusText = String(params.response.statusText || '').slice(0, 64);
+    const mimeType = String(params.response.mimeType || '').slice(0, 96);
+    const resourceType = String((pend && pend.resourceType) || params.type || '');
+    const httpMethod = String((pend && pend.httpMethod) || '');
+    if (pend) {
+      pend.status = status;
+      pend.statusText = statusText;
+      pend.mimeType = mimeType;
+      pend.resourceType = resourceType;
+    }
+    sendNative({
+      type: 'network_event',
+      tab_id: tabId,
+      request_id: String(params.requestId),
+      http_method: httpMethod,
+      url: cleanUrl,
+      resource_type: resourceType,
+      status,
+      status_text: statusText,
+      mime_type: mimeType,
+      timestamp_ms: Date.now(),
+    });
+  } else if (method === 'Network.loadingFinished' && params && params.requestId) {
+    const key = `${tabId}:${params.requestId}`;
+    const pend = pendingNetwork.get(key);
+    pendingNetwork.delete(key);
+    if (!pend || !pend.url) return;
+    sendNative({
+      type: 'network_event',
+      tab_id: tabId,
+      request_id: pend.requestId,
+      http_method: pend.httpMethod,
+      url: pend.url,
+      resource_type: pend.resourceType,
+      status: pend.status,
+      status_text: pend.statusText,
+      mime_type: pend.mimeType,
+      duration_ms: Math.max(0, Date.now() - pend.startMs),
+      timestamp_ms: Date.now(),
+    });
+  } else if (method === 'Network.loadingFailed' && params && params.requestId) {
+    const key = `${tabId}:${params.requestId}`;
+    const pend = pendingNetwork.get(key);
+    pendingNetwork.delete(key);
+    if (!pend || !pend.url) return;
+    sendNative({
+      type: 'network_event',
+      tab_id: tabId,
+      request_id: pend.requestId,
+      http_method: pend.httpMethod,
+      url: pend.url,
+      resource_type: String(pend.resourceType || params.type || ''),
+      status: pend.status,
+      status_text: pend.statusText,
+      mime_type: pend.mimeType,
+      duration_ms: Math.max(0, Date.now() - pend.startMs),
+      failed: true,
+      error_text: String(params.errorText || '').slice(0, 160),
+      timestamp_ms: Date.now(),
+    });
   }
 });
 
@@ -636,6 +789,7 @@ chrome.debugger.onDetach.addListener((source, reason) => {
   sharedTabIds.delete(tabId);
   overlayTokens.delete(tabId);
   overlayScriptIds.delete(tabId);
+  prunePendingNetworkForTab(tabId);
   syncOverlayHeartbeat();
   updateBadge();
   sendNative({ type: 'detached', tab_id: tabId, reason: String(reason || '') });
@@ -678,6 +832,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   overlayScriptIds.delete(tabId);
   userStoppedUntil.delete(tabId);
   openerByTabId.delete(tabId);
+  prunePendingNetworkForTab(tabId);
   syncOverlayHeartbeat();
   updateBadge();
   sendNative({
