@@ -306,6 +306,14 @@ export function useComputerUse({
             if (fr?.frame?.data_base64) setFrame(fr.frame);
           })
           .catch(() => undefined);
+        window.setTimeout(() => {
+          void c
+            .call<{ frame?: ComputerUseFrame }>('computer/frame', { force: true })
+            .then((fr) => {
+              if (fr?.frame?.data_base64) setFrame(fr.frame);
+            })
+            .catch(() => undefined);
+        }, 800);
         return res?.app ?? null;
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);

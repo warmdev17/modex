@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"image/color"
 	"image/png"
 	"io"
 	"os"
@@ -245,27 +246,53 @@ func (linuxBackend) StartVirtual(ctx context.Context, opts VirtualStartOptions) 
 		return nil, err
 	}
 
-	// Set a dark neutral root background so initial frames aren't harsh white/black noise.
-	if xsetroot, err := exec.LookPath("xsetroot"); err == nil {
-		rctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
-		c := exec.CommandContext(rctx, xsetroot, "-solid", "#1e1e2e")
-		c.Env = h.sandboxEnv()
-		_ = c.Run()
-		cancel()
+	// Paint a clean Catppuccin Mocha grid wallpaper so empty sandboxes never look pitch-black.
+	wallpaperPath := filepath.Join(sessionDir, "wallpaper.png")
+	if err := writeWallpaperPNG(wallpaperPath, opts.Width, opts.Height); err == nil {
+		if feh, err := exec.LookPath("feh"); err == nil {
+			rctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+			c := exec.CommandContext(rctx, feh, "--no-fehbg", "--bg-fill", wallpaperPath)
+			c.Env = h.sandboxEnv()
+			_ = c.Run()
+			cancel()
+		} else if xsetroot, err := exec.LookPath("xsetroot"); err == nil {
+			rctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+			c := exec.CommandContext(rctx, xsetroot, "-solid", "#1e1e2e")
+			c.Env = h.sandboxEnv()
+			_ = c.Run()
+			cancel()
+		}
 	}
 
 	if opts.UseWindowManager && i3Bin != "" {
 		i3Conf := filepath.Join(sessionDir, "i3.conf")
-		confText := strings.Join([]string{
+		confLines := []string{
 			"font pango:monospace 9",
 			"default_border pixel 1",
 			"default_floating_border pixel 1",
 			"hide_edge_borders smart",
 			"focus_follows_mouse no",
 			"workspace_layout default",
-			"",
-		}, "\n")
-		if err := os.WriteFile(i3Conf, []byte(confText), 0o600); err == nil {
+			"client.focused #89b4fa #1e1e2e #cdd6f4 #89b4fa #89b4fa",
+			"client.unfocused #313244 #181825 #a6adc8 #313244 #313244",
+		}
+		if _, err := exec.LookPath("i3bar"); err == nil {
+			confLines = append(confLines,
+				"bar {",
+				"  position bottom",
+				"  status_command true",
+				"  colors {",
+				"    background #181825",
+				"    statusline #cdd6f4",
+				"    separator #45475a",
+				"    focused_workspace #89b4fa #89b4fa #11111b",
+				"    inactive_workspace #313244 #181825 #a6adc8",
+				"  }",
+				"}",
+			)
+		}
+		confLines = append(confLines, "")
+		if err := os.WriteFile(i3Conf, []byte(strings.Join(confLines, "\n")), 0o600); err == nil {
 			i3Cmd := exec.Command(i3Bin, "-c", i3Conf)
 			i3Cmd.Env = h.sandboxEnv()
 			i3Cmd.Stdout = io.Discard
@@ -278,7 +305,59 @@ func (linuxBackend) StartVirtual(ctx context.Context, opts VirtualStartOptions) 
 		}
 	}
 
+	// Give feh/i3bar a brief beat to paint before returning so the first frame is visibly rendered.
+	time.Sleep(250 * time.Millisecond)
+
 	return h, nil
+}
+
+func writeWallpaperPNG(path string, width, height int) error {
+	if width <= 0 {
+		width = DefaultWidth
+	}
+	if height <= 0 {
+		height = DefaultHeight
+	}
+	img := image.NewRGBA(image.Rect(0, 0, width, height))
+	cx := float64(width) * 0.5
+	cy := float64(height) * 0.35
+	maxR := float64(width) * 0.72
+	for y := 0; y < height; y++ {
+		for x := 0; x < width; x++ {
+			dx := float64(x) - cx
+			dy := float64(y) - cy
+			d := (dx*dx + dy*dy) / (maxR * maxR)
+			if d > 1 {
+				d = 1
+			}
+			// Soft radial Catppuccin Mocha base (#1e1e2e -> subtle blue-slate glow #2a2f4a).
+			glow := 1.0 - d
+			r := uint8(26 + 18*glow)
+			g := uint8(26 + 22*glow)
+			b := uint8(42 + 34*glow)
+			if x%64 == 0 || y%64 == 0 {
+				r = uint8(minInt(255, int(r)+16))
+				g = uint8(minInt(255, int(g)+18))
+				b = uint8(minInt(255, int(b)+24))
+			}
+			if y < 3 {
+				r, g, b = 137, 180, 250 // subtle accent top stripe (#89b4fa)
+			}
+			img.SetRGBA(x, y, color.RGBA{R: r, G: g, B: b, A: 255})
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		return err
+	}
+	return os.WriteFile(path, buf.Bytes(), 0o600)
+}
+
+func minInt(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
 }
 
 func allocateDisplay() (int, error) {
@@ -399,6 +478,8 @@ func (h *linuxVirtualHandle) sandboxEnv() []string {
 		"DISPLAY="+h.display,
 		"XAUTHORITY="+h.xauthPath,
 		"NO_AT_BRIDGE=0",
+		"LIBGL_ALWAYS_SOFTWARE=1",
+		"GALLIUM_DRIVER=llvmpipe",
 	)
 }
 
@@ -474,22 +555,43 @@ func (h *linuxVirtualHandle) LaunchApp(_ context.Context, req LaunchAppRequest) 
 		}
 		profileDir := filepath.Join(h.sessionDir, "browser-profile")
 		_ = os.MkdirAll(profileDir, 0o700)
-		for _, candidate := range []string{"chromium", "google-chrome", "chromium-browser"} {
-			if p, err := exec.LookPath(candidate); err == nil {
+		chromeCandidates := []string{
+			"google-chrome-stable",
+			"chromium",
+			"google-chrome",
+			"chromium-browser",
+			"brave",
+			"brave-browser",
+			"/opt/google/chrome/google-chrome",
+			"/opt/google/chrome/chrome",
+		}
+		for _, candidate := range chromeCandidates {
+			var p string
+			var err error
+			if filepath.IsAbs(candidate) {
+				if st, statErr := os.Stat(candidate); statErr == nil && !st.IsDir() {
+					p = candidate
+				} else {
+					err = statErr
+				}
+			} else {
+				p, err = exec.LookPath(candidate)
+			}
+			if err == nil && p != "" {
 				binPath = p
-				label = candidate
+				label = filepath.Base(p)
 				args = []string{
 					"--user-data-dir=" + profileDir,
+					"--ozone-platform=x11",
+					"--disable-gpu",
 					"--no-first-run",
 					"--no-default-browser-check",
 					"--disable-dev-shm-usage",
-					"--disable-gpu-sandbox",
+					"--disable-infobars",
 					fmt.Sprintf("--window-size=%d,%d", h.width, h.height),
 				}
 				if u := strings.TrimSpace(req.URL); u != "" {
 					args = append(args, u)
-				} else {
-					args = append(args, "about:blank")
 				}
 				break
 			}
@@ -505,14 +607,17 @@ func (h *linuxVirtualHandle) LaunchApp(_ context.Context, req LaunchAppRequest) 
 			}
 		}
 		if binPath == "" {
-			return AppInfo{}, errors.New("no supported browser found (chromium, google-chrome, chromium-browser, firefox)")
+			return AppInfo{}, errors.New("no supported browser found (google-chrome-stable, chromium, google-chrome, brave, firefox)")
 		}
 
 	case "terminal":
-		for _, candidate := range []string{"xterm", "alacritty", "kitty", "foot", "gnome-terminal"} {
+		for _, candidate := range []string{"kitty", "xterm", "alacritty", "foot", "gnome-terminal", "konsole", "xfce4-terminal"} {
 			if p, err := exec.LookPath(candidate); err == nil {
 				binPath = p
 				label = candidate
+				if candidate == "kitty" {
+					args = []string{"--override", "background=#1e1e2e", "--override", "foreground=#cdd6f4"}
+				}
 				break
 			}
 		}

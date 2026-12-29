@@ -89,6 +89,14 @@ internal fun ComputerViewPane(
     var typeText by rememberSaveable { mutableStateOf("") }
     var clipText by rememberSaveable { mutableStateOf("") }
     var showActions by rememberSaveable { mutableStateOf(false) }
+    var launchRefreshNonce by remember { mutableStateOf(0) }
+
+    LaunchedEffect(launchRefreshNonce) {
+        if (launchRefreshNonce > 0) {
+            delay(750L)
+            bindings.onFetchFrame(true)
+        }
+    }
 
     var zoom by remember { mutableFloatStateOf(1f) }
     var pan by remember { mutableStateOf(Offset.Zero) }
@@ -180,6 +188,7 @@ internal fun ComputerViewPane(
                         Button(
                             onClick = {
                                 bindings.onLaunchApp("browser", launchUrl.trim())
+                                launchRefreshNonce++
                                 showLaunchSheet = false
                             },
                             enabled = isLive && !isFrozen,
@@ -190,6 +199,7 @@ internal fun ComputerViewPane(
                         FilledTonalButton(
                             onClick = {
                                 bindings.onLaunchApp("terminal", "")
+                                launchRefreshNonce++
                                 showLaunchSheet = false
                             },
                             enabled = isLive && !isFrozen,
@@ -234,54 +244,67 @@ internal fun ComputerViewPane(
 
     ModexLiquidGlassScaffold(
         modifier = modifier.fillMaxSize(),
+        applyEdgeFade = false,
         topBar = {
-            Row(
-                modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ModexGlassTopBar(
+                applyStatusBarPadding = true,
+                applyHorizontalCutoutPadding = true,
+                showDivider = false,
             ) {
-                ModexHeaderCircleButton(
-                    icon = ChatIcon.Back,
-                    description = tr("Back", "Quay lại"),
-                    onClick = onBack,
-                )
-                Column(modifier = Modifier.weight(1f).padding(horizontal = 4.dp)) {
-                    Text(
-                        tr("Computer View", "Màn hình máy ảo"),
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = palette.text,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        if (session != null) "${session.display.ifBlank { "sandbox" }} · $stateLabel" else stateLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = stateColor,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                if (isLive && !isFrozen) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
                     ModexHeaderCircleButton(
-                        icon = ChatIcon.New,
-                        description = tr("Launch app", "Mở app"),
-                        onClick = { showLaunchSheet = true },
+                        icon = ChatIcon.Back,
+                        description = tr("Back", "Quay lại"),
+                        onClick = onBack,
+                    )
+                    Column(modifier = Modifier.weight(1f).padding(horizontal = 4.dp)) {
+                        Text(
+                            tr("Computer View", "Màn hình máy ảo"),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.text,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            if (session != null) "${session.display.ifBlank { "sandbox" }} · $stateLabel" else stateLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = stateColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (isLive && !isFrozen) {
+                        ModexHeaderCircleButton(
+                            icon = ChatIcon.New,
+                            description = tr("Launch app", "Mở app"),
+                            onClick = { showLaunchSheet = true },
+                        )
+                    }
+                    ModexHeaderCircleButton(
+                        icon = ChatIcon.Settings,
+                        description = tr("Host settings", "Cài đặt máy chủ"),
+                        onClick = bindings.onOpenHostSettings,
                     )
                 }
-                ModexHeaderCircleButton(
-                    icon = ChatIcon.Settings,
-                    description = tr("Host settings", "Cài đặt máy chủ"),
-                    onClick = bindings.onOpenHostSettings,
-                )
             }
         },
-        bottomBar = {
-            if (isLive) {
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+        bottomBar = if (isLive) {
+            {
+                ModexGlassBottomBar(
+                    applyNavigationBarPadding = true,
+                    applyImePadding = showKeyboard,
+                    showDivider = false,
+                    subtle = true,
                 ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                     if (showKeyboard) {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Row(
@@ -410,8 +433,9 @@ internal fun ComputerViewPane(
                         }
                     }
                 }
+                }
             }
-        },
+        } else null,
     ) { innerPadding ->
         Column(
             modifier = Modifier.fillMaxSize().padding(innerPadding),
@@ -429,7 +453,8 @@ internal fun ComputerViewPane(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .background(Color(0xFF11111B))
+                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                    .clip(RoundedCornerShape(14.dp))
                     .onSizeChanged { viewSize = it }
                     .pointerInput(isTakeover, session?.width, session?.height, viewSize) {
                         detectTransformGestures { _, panChange, zoomChange, _ ->
@@ -558,6 +583,48 @@ internal fun ComputerViewPane(
                                     translationY = pan.y
                                 },
                         )
+                        if (isLive && !isFrozen && session?.apps.isNullOrEmpty()) {
+                            ModexGlassCard(
+                                shape = CircleShape,
+                                baseColor = palette.mantle,
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .padding(bottom = 12.dp, start = 12.dp, end = 12.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        tr("Sandbox ready", "Sandbox sẵn sàng"),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.subtext,
+                                        maxLines = 1,
+                                    )
+                                    FilledTonalButton(
+                                        onClick = {
+                                            bindings.onLaunchApp("browser", launchUrl.trim())
+                                            launchRefreshNonce++
+                                        },
+                                        shape = CircleShape,
+                                        modifier = Modifier.heightIn(min = 36.dp),
+                                    ) {
+                                        Text(tr("Browser", "Trình duyệt"), maxLines = 1, style = MaterialTheme.typography.labelSmall)
+                                    }
+                                    FilledTonalButton(
+                                        onClick = {
+                                            bindings.onLaunchApp("terminal", "")
+                                            launchRefreshNonce++
+                                        },
+                                        shape = CircleShape,
+                                        modifier = Modifier.heightIn(min = 36.dp),
+                                    ) {
+                                        Text("Terminal", maxLines = 1, style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+                            }
+                        }
                         tapMarker?.let { marker ->
                             Canvas(modifier = Modifier.fillMaxSize()) {
                                 drawCircle(

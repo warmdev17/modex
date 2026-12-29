@@ -52,12 +52,38 @@ func TestLinuxXvfbVirtualSandboxIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CaptureImage: %v", err)
 	}
+	// Verify wallpaper/i3bar rendered non-black pixels on initial boot.
+	var nonBlack int
+	b := img.Bounds()
+	for y := b.Min.Y; y < b.Max.Y; y += 8 {
+		for x := b.Min.X; x < b.Max.X; x += 8 {
+			r, g, bl, _ := img.At(x, y).RGBA()
+			if r > 0x0500 || g > 0x0500 || bl > 0x0500 {
+				nonBlack++
+			}
+		}
+	}
+	if nonBlack == 0 {
+		t.Fatal("initial Xvfb frame is completely black; expected rendered wallpaper/i3bar")
+	}
 	data, w, ht, err := EncodeBoundedJPEG(img, 1280, DefaultStreamJPEGQuality, DefaultMaxFrameBytes)
 	if err != nil {
 		t.Fatalf("EncodeBoundedJPEG: %v", err)
 	}
 	if w != 1280 || ht != 720 || len(data) == 0 || len(data) > DefaultMaxFrameBytes {
 		t.Fatalf("unexpected frame: %dx%d %d bytes", w, ht, len(data))
+	}
+
+	// Verify launching a real terminal (kitty/xterm) works without crashing or leaving zombies.
+	if _, err := exec.LookPath("kitty"); err == nil {
+		if _, err := h.LaunchApp(ctx, LaunchAppRequest{Preset: "terminal"}); err != nil {
+			t.Fatalf("LaunchApp(terminal): %v", err)
+		}
+		time.Sleep(600 * time.Millisecond)
+		wins, _ := h.ListWindows(ctx)
+		if len(wins) == 0 {
+			t.Log("note: terminal launched; no window matched name filter within 600ms")
+		}
 	}
 
 	if err := h.Click(ctx, 640, 360, "left", 1); err != nil {

@@ -314,6 +314,11 @@ export function ComputerViewPane({
                 />
               )}
               {hint && <div className="mx-computer-hint">{hint}</div>}
+              {!hint && isLive && !isFrozen && (!session?.apps || session.apps.length === 0) && (
+                <div className="mx-computer-hint">
+                  Sandbox ready — click {t.computerLaunchBrowser} or {t.computerLaunchTerminal} above
+                </div>
+              )}
             </div>
           </div>
         ) : (
