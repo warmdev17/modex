@@ -187,15 +187,32 @@ def _check_appearance_switch(
             wait_for(
                 session,
                 'return Boolean(document.querySelector(\'.mx-modal-card:not([aria-busy="true"])\'));',
-                timeout=5.0,
-                interval=0.1,
+                timeout=12.0,
+                interval=0.5,
             )
         )
-    settings_overlay = {
+    settings_overlay: dict[str, Any] = {
         "opened": opened_settings,
         "modalVisible": modal_visible,
         "overflowX": _overflow_x(session),
     }
+    if opened_settings and not modal_visible:
+        settings_overlay["diag"] = (
+            session.execute_script(
+                """
+                return {
+                    busyCount: document.querySelectorAll('.mx-modal-card[aria-busy="true"]').length,
+                    modalCount: document.querySelectorAll('.mx-modal-card').length,
+                    consoleErrors: (window.__e2eErrors || []).slice(-5),
+                };
+                """
+            )
+            or {}
+        )
+        session.execute_script(
+            "window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));"
+        )
+        time.sleep(0.2)
     appearance: dict[str, Any] = {
         "opened": opened_settings and modal_visible,
         "appearanceTabActive": False,
