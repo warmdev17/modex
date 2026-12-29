@@ -277,3 +277,62 @@ func TestManagerFrameStreamRespectsPauseAndBackpressure(t *testing.T) {
 		t.Fatalf("expected no captures after pause, before=%d after=%d", before, after)
 	}
 }
+
+func TestManagerLaunchAppExtendsBurstWithoutShrinking(t *testing.T) {
+	dir := t.TempDir()
+	fb := &fakeBackend{ready: true}
+	mgr := NewManager(ManagerOptions{
+		StateDir: dir,
+		Backend:  fb,
+	})
+	defer mgr.Close()
+
+	base := time.Unix(1_700_000_000, 0)
+	var nowNano atomic.Int64
+	nowNano.Store(base.UnixNano())
+	mgr.mu.Lock()
+	mgr.nowFn = func() time.Time { return time.Unix(0, nowNano.Load()) }
+	mgr.mu.Unlock()
+
+	ctx := context.Background()
+	en := true
+	if _, err := mgr.UpdateConfig(ctx, ConfigPatch{Enabled: &en}); err != nil {
+		t.Fatalf("enable: %v", err)
+	}
+	if _, err := mgr.StartSession(ctx, "agent"); err != nil {
+		t.Fatalf("StartSession: %v", err)
+	}
+
+	if _, err := mgr.LaunchApp(ctx, "agent", LaunchAppRequest{Preset: "browser"}); err != nil {
+		t.Fatalf("LaunchApp: %v", err)
+	}
+	wantLaunch := base.Add(launchBurstDuration)
+	mgr.mu.Lock()
+	got := mgr.burstUntil
+	mgr.mu.Unlock()
+	if !got.Equal(wantLaunch) {
+		t.Fatalf("expected burstUntil=%v after LaunchApp, got %v", wantLaunch, got)
+	}
+
+	// Shorter action burst inside the launch window must not truncate burstUntil.
+	nowNano.Store(base.Add(time.Second).UnixNano())
+	mgr.bumpBurst()
+	mgr.mu.Lock()
+	got = mgr.burstUntil
+	mgr.mu.Unlock()
+	if !got.Equal(wantLaunch) {
+		t.Fatalf("expected shorter bumpBurst not to shrink burstUntil=%v, got %v", wantLaunch, got)
+	}
+
+	// Action burst extending past the launch window advances burstUntil.
+	later := base.Add(launchBurstDuration)
+	nowNano.Store(later.UnixNano())
+	mgr.bumpBurst()
+	wantLater := later.Add(actionBurstDuration)
+	mgr.mu.Lock()
+	got = mgr.burstUntil
+	mgr.mu.Unlock()
+	if !got.Equal(wantLater) {
+		t.Fatalf("expected burstUntil=%v after later bumpBurst, got %v", wantLater, got)
+	}
+}

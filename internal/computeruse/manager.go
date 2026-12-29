@@ -16,6 +16,7 @@ import (
 
 const (
 	actionBurstDuration = 2 * time.Second
+	launchBurstDuration = 5 * time.Second
 	reaperCheckInterval = 15 * time.Second
 	toolActionTimeout   = 5 * time.Second
 )
@@ -334,7 +335,7 @@ func (m *Manager) LaunchApp(ctx context.Context, actor string, req LaunchAppRequ
 		summary += " (" + sanitizeActionText(app.URL, 64) + ")"
 	}
 	m.recordAction(sid, actor, "launch", -1, -1, summary, "")
-	m.bumpBurst()
+	m.bumpBurstFor(launchBurstDuration)
 	return app, nil
 }
 
@@ -880,8 +881,15 @@ func (m *Manager) reaperLoop() {
 }
 
 func (m *Manager) bumpBurst() {
+	m.bumpBurstFor(actionBurstDuration)
+}
+
+func (m *Manager) bumpBurstFor(d time.Duration) {
 	m.mu.Lock()
-	m.burstUntil = m.nowFn().Add(actionBurstDuration)
+	until := m.nowFn().Add(d)
+	if until.After(m.burstUntil) {
+		m.burstUntil = until
+	}
 	m.mu.Unlock()
 	m.signalWake()
 }
