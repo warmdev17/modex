@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -607,20 +608,33 @@ func (b *internalBrowser) Close() error {
 	cdp := b.cdp
 	b.cdp = nil
 	pgid := b.pgid
+	cmd := b.cmd
 	tmpDir := b.runtimeTmpDir
 	profDir := b.profileDir
 	eph := b.ephemeralProf
 	b.mu.Unlock()
 
 	if cdp != nil {
+		bctx, bcancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		_, _ = cdp.Call(bctx, "", "Browser.close", map[string]any{})
+		bcancel()
 		_ = cdp.Close()
 	}
 	if pgid > 0 {
 		procgroup.TerminateRemaining(pgid, 600*time.Millisecond)
+	} else if cmd != nil && cmd.Process != nil {
+		select {
+		case <-b.exited:
+		case <-time.After(600 * time.Millisecond):
+			if runtime.GOOS == "windows" {
+				_ = exec.Command("taskkill", "/T", "/F", "/PID", strconv.Itoa(cmd.Process.Pid)).Run()
+			}
+			_ = cmd.Process.Kill()
+		}
 	}
 	select {
 	case <-b.exited:
-	case <-time.After(1 * time.Second):
+	case <-time.After(2 * time.Second):
 	}
 	if strings.TrimSpace(tmpDir) != "" && strings.HasPrefix(filepath.Base(tmpDir), "mcu-") {
 		_ = os.RemoveAll(tmpDir)

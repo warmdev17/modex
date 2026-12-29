@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -102,6 +103,7 @@ func TestResolveComputerUseStateDirAndWrapper(t *testing.T) {
 func TestComputerInstallMCPCLI(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	stateDir := filepath.Join(t.TempDir(), "modex-phone")
 
 	var out bytes.Buffer
@@ -124,7 +126,7 @@ func TestComputerInstallMCPCLI(t *testing.T) {
 		t.Fatalf("read codex config: %v", err)
 	}
 	wantSock := filepath.Join(stateDir, "agent-chats", computeruse.SocketFileName)
-	if !strings.Contains(string(raw), "[mcp_servers.modex-computer]") || !strings.Contains(string(raw), wantSock) {
+	if !strings.Contains(string(raw), "[mcp_servers.modex-computer]") || !strings.Contains(string(raw), strconv.Quote(wantSock)) {
 		t.Fatalf("unexpected codex config:\n%s", string(raw))
 	}
 

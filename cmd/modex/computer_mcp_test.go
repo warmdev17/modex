@@ -13,7 +13,11 @@ import (
 )
 
 func TestRunArgsComputerMCPDispatch(t *testing.T) {
-	dir := t.TempDir()
+	dir, err := os.MkdirTemp("/tmp", "mmcp-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	mgr := computeruse.NewManager(computeruse.ManagerOptions{StateDir: dir})
 	defer mgr.Close()
 	sockPath, err := mgr.StartIPC()

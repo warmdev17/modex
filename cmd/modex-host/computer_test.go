@@ -7,6 +7,8 @@ import (
 	"image"
 	"image/color"
 	"net"
+	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -184,7 +186,14 @@ func TestComputerUseRPCsAndDrainPolicy(t *testing.T) {
 }
 
 func TestInjectBrowserTabReferencesStripsUnknownKindAndAppendsContext(t *testing.T) {
-	dir := t.TempDir()
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix domain socket browser bridge is not used on Windows")
+	}
+	dir, err := os.MkdirTemp("/tmp", "mhost-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	mgr := computeruse.NewManager(computeruse.ManagerOptions{
 		StateDir: dir,
 		Backend:  hostFakeBackend{ready: true},
