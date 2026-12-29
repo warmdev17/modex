@@ -615,7 +615,9 @@ internal fun HostWorkspace(
                 onCreate = { model, mode, effort -> vm.create(model, mode, effort) },
                 onCreateInProject = { model, mode, effort, workspace, project -> vm.create(model, mode, effort, workspace, project) },
                 onCreateWithAgent = { agent, model, mode, effort, workspace, project -> vm.create(model, mode, effort, workspace, project, agent) },
-                onQuickStartSend = vm::createAndSend,
+                onQuickStartSend = { text, agent, model, effort, mode, workspace, refs ->
+                    vm.createAndSend(text, agent, model, effort, mode, workspace, refs)
+                },
                 onNewChatScope = vm::scopeNewChat,
                 onPhoneFiles = { phoneThread = vm.selected; phoneGeneration = vm.attachments.generation; phoneTarget = vm.savedConnection.toString(); documentPicker.launch(arrayOf("*/*")) },
                 onPhotos = {

@@ -13,6 +13,7 @@ internal data class QueuedFollowUp(
     val text: String,
     val createdAtMs: Long,
     val attachments: List<Attachment> = emptyList(),
+    val references: List<PromptReference> = emptyList(),
 )
 
 internal data class ThreadFollowUpQueue(
@@ -57,22 +58,33 @@ internal fun sanitizeFollowUpAttachments(items: List<Attachment>): List<Attachme
     return clean
 }
 
+internal fun sanitizeFollowUpReferences(items: List<PromptReference>): List<PromptReference> {
+    if (items.isEmpty()) return emptyList()
+    return items
+        .filter { it.kind == "browser_tab" && it.path.isNotBlank() && it.name.isNotBlank() }
+        .distinctBy { it.kind to it.path }
+        .take(8)
+}
+
 internal fun enqueueFollowUp(
     queue: ThreadFollowUpQueue,
     rawText: String,
     nowMs: Long = System.currentTimeMillis(),
     id: String = UUID.randomUUID().toString(),
     attachments: List<Attachment> = emptyList(),
+    references: List<PromptReference> = emptyList(),
 ): ThreadFollowUpQueue? {
     val text = rawText.trim()
     val cleanAttachments = sanitizeFollowUpAttachments(attachments)
-    if ((text.isEmpty() && cleanAttachments.isEmpty()) || queue.items.size >= MAX_FOLLOW_UP_QUEUE) return null
+    val cleanReferences = sanitizeFollowUpReferences(references)
+    if ((text.isEmpty() && cleanAttachments.isEmpty() && cleanReferences.isEmpty()) || queue.items.size >= MAX_FOLLOW_UP_QUEUE) return null
     return queue.copy(
         items = queue.items + QueuedFollowUp(
             id = id,
             text = text,
             createdAtMs = nowMs,
             attachments = cleanAttachments,
+            references = cleanReferences,
         ),
     )
 }
@@ -145,12 +157,14 @@ private fun sanitizeFollowUpItems(items: List<QueuedFollowUp>): List<QueuedFollo
         val id = item.id.trim()
         val text = sanitizeFollowUpText(item.text)
         val attachments = sanitizeFollowUpAttachments(item.attachments)
-        if (id.isEmpty() || (text.isEmpty() && attachments.isEmpty()) || !seenIds.add(id)) continue
+        val references = sanitizeFollowUpReferences(item.references)
+        if (id.isEmpty() || (text.isEmpty() && attachments.isEmpty() && references.isEmpty()) || !seenIds.add(id)) continue
         clean += QueuedFollowUp(
             id = id,
             text = text,
             createdAtMs = item.createdAtMs.coerceAtLeast(0L),
             attachments = attachments,
+            references = references,
         )
     }
     return clean
@@ -229,6 +243,9 @@ internal fun encodeFollowUpQueuesJson(queues: Map<String, ThreadFollowUpQueue>):
             if (item.attachments.isNotEmpty()) {
                 itemObj.put("attachments", encodeFollowUpAttachments(item.attachments))
             }
+            if (item.references.isNotEmpty()) {
+                itemObj.put("references", referenceDraftJson(item.references))
+            }
             arr.put(itemObj)
         }
         root.put(
@@ -267,9 +284,10 @@ internal fun decodeFollowUpQueuesJson(raw: String?): Map<String, ThreadFollowUpQ
             val id = rawId.trim()
             val text = sanitizeFollowUpText(rawText)
             val attachments = decodeFollowUpAttachments(itemObj.optJSONArray("attachments"))
-            if (id.isEmpty() || (text.isEmpty() && attachments.isEmpty()) || !seenIds.add(id)) continue
+            val references = sanitizeFollowUpReferences(readReferenceDraft(itemObj.optString("references")))
+            if (id.isEmpty() || (text.isEmpty() && attachments.isEmpty() && references.isEmpty()) || !seenIds.add(id)) continue
             val createdAt = (itemObj.opt("createdAtMs") as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L
-            items += QueuedFollowUp(id = id, text = text, createdAtMs = createdAt, attachments = attachments)
+            items += QueuedFollowUp(id = id, text = text, createdAtMs = createdAt, attachments = attachments, references = references)
         }
         if (items.isNotEmpty()) {
             parsed[threadId] = ThreadFollowUpQueue(items = items, paused = paused)

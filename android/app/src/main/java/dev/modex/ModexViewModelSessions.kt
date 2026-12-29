@@ -41,6 +41,7 @@ internal data class PendingAutoSend(
     val mode: String,
     val awaitingModeSwitch: Boolean = false,
     val threadId: String = "",
+    val references: List<PromptReference> = emptyList(),
 )
 
 internal data class ProjectCreateMeta(val openNewChat: Boolean, val rememberParent: String)
@@ -288,9 +289,11 @@ internal fun ModexViewModel.createAndSendImpl(
     effort: String = "",
     mode: String = "default",
     workspace: String = "",
+    references: List<PromptReference> = emptyList(),
 ): Boolean {
     val trimmedText = text.trim()
-    if (!connected || trimmedText.isEmpty() || pendingAutoSend != null || historyLoading || switching()) return false
+    val tabRefs = references.filter { it.kind == "browser_tab" }
+    if (!connected || (trimmedText.isEmpty() && tabRefs.isEmpty()) || pendingAutoSend != null || historyLoading || switching()) return false
     val savedDefaultAgent = runCatching { getApplication<ModexApplication>().appPrefs.defaultAgent }.getOrDefault("")
     val runtime = agent.ifBlank {
         savedDefaultAgent.takeIf { id -> id.isNotBlank() && chatAgents.any { it.id == id && it.ready } }
@@ -359,6 +362,7 @@ internal fun ModexViewModel.createAndSendImpl(
         effort = resolvedEffort,
         agent = runtime,
         mode = resolvedMode,
+        references = tabRefs,
     )
     // Keep the draft visible while threads/start is in flight; responses will clear it after send.
     return false

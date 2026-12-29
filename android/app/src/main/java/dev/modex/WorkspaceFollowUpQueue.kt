@@ -44,6 +44,8 @@ internal fun rememberWorkspaceFollowUpQueueState(
     prompt: String,
     onApplyEdit: (String) -> Unit,
     viewModel: ModexViewModel? = null,
+    chosenReferences: List<PromptReference> = emptyList(),
+    onRestoreBrowserTabs: ((List<PromptReference>) -> Unit)? = null,
 ): WorkspaceFollowUpQueueController {
     var localFollowUpQueues by remember(host) { mutableStateOf<Map<String, ThreadFollowUpQueue>>(emptyMap()) }
     var lastBusySnapshot by remember(host) { mutableStateOf("" to false) }
@@ -108,7 +110,7 @@ internal fun rememberWorkspaceFollowUpQueueState(
                 val accepted = if (viewModel != null) {
                     viewModel.sendQueuedFollowUp(head, nextModel, nextEffort)
                 } else {
-                    composer.onSend(head.text, nextModel, nextEffort, emptyList())
+                    composer.onSend(head.text, nextModel, nextEffort, head.references)
                 }
                 if (!accepted) {
                     val restored = cur.copy(paused = true)
@@ -158,11 +160,12 @@ internal fun rememberWorkspaceFollowUpQueueState(
             if (selected.isBlank()) false
             else {
                 val queuedFiles = if (attachmentsVisible) composer.attachments else emptyList()
+                val queuedRefs = chosenReferences.filter { it.kind == "browser_tab" }
                 val enqueued = if (viewModel != null) {
-                    viewModel.enqueueFollowUpFor(selected, liveText, queuedFiles)
+                    viewModel.enqueueFollowUpFor(selected, liveText, queuedFiles, queuedRefs)
                 } else {
                     val cur = localFollowUpQueues[selected] ?: ThreadFollowUpQueue()
-                    val next = enqueueFollowUp(cur, liveText, attachments = queuedFiles)
+                    val next = enqueueFollowUp(cur, liveText, attachments = queuedFiles, references = queuedRefs)
                     if (next == null) false
                     else {
                         localFollowUpQueues = localFollowUpQueues + (selected to next)
@@ -235,6 +238,9 @@ internal fun rememberWorkspaceFollowUpQueueState(
                         "$prompt\n${item.text}"
                     } else {
                         item.text
+                    }
+                    if (item.references.isNotEmpty()) {
+                        onRestoreBrowserTabs?.invoke(item.references)
                     }
                     onApplyEdit(merged)
                 }

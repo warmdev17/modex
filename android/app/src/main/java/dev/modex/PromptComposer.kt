@@ -375,6 +375,7 @@ internal fun PromptComposer(
         }
         if (callbacks.onEnqueueFollowUp?.invoke(liveText) == true) {
             updateEditor("", TextRange(0))
+            onClearBrowserTabs?.invoke()
         }
     }
 
@@ -490,8 +491,9 @@ internal fun PromptComposer(
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val textToolbar = LocalTextToolbar.current
-    val hasContent = currentText.isNotBlank() || prompt.isNotBlank() || attachments.isNotEmpty()
-    val hasQueueableContent = currentText.trim().isNotEmpty() || attachments.isNotEmpty()
+    val hasBrowserTabRef = chosenReferences.any { it.kind == "browser_tab" }
+    val hasContent = currentText.isNotBlank() || prompt.isNotBlank() || attachments.isNotEmpty() || hasBrowserTabRef
+    val hasQueueableContent = currentText.trim().isNotEmpty() || attachments.isNotEmpty() || hasBrowserTabRef
     val queueMode = busy && !enabled && canQueueFollowUp && onEnqueueFollowUp != null && hasQueueableContent
     callbacks.queueMode = queueMode
     val sendEnabled = if (queueMode) queueEnabled else (enabled && hasContent)

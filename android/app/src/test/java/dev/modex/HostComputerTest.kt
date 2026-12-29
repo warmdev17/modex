@@ -1,5 +1,9 @@
 package dev.modex
 
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -342,5 +346,89 @@ class HostComputerTest {
         val agParams = agCaps.supportedTurnStartParams("t1", "Check", "", "", emptyList(), listOf(tabRef))
         assertEquals(1, agParams.getJSONArray("references").length())
         assertEquals("browser_tab", agParams.getJSONArray("references").getJSONObject(0).getString("kind"))
+    }
+
+    @Test
+    fun promptDraftsPreserveBrowserTabWithEmptyTextAndClearWhenEmpty() {
+        var persisted: JSONObject? = null
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val reloadScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val tabRef = PromptReference(
+            kind = "browser_tab",
+            name = "ext-9-google-com",
+            path = "tab://ext:9",
+            title = "Google",
+            description = "https://www.google.com/",
+            scope = "Brave",
+            enabled = true,
+            marker = "@tab:ext-9-google-com",
+            pluginId = "brave",
+        )
+        try {
+            val drafts = PromptDrafts(
+                loadFn = { persisted },
+                saveFn = { persisted = JSONObject(it.toString()) },
+                clearFn = { persisted = null },
+                scope = scope,
+            )
+            drafts.update("t1", PromptDraft("", listOf(tabRef)))
+            assertNotNull("draft with browser_tab and empty text must be kept", drafts["t1"])
+            assertEquals("", drafts["t1"]?.text)
+            assertEquals(listOf(tabRef), drafts["t1"]?.references)
+
+            drafts.flush()
+            val reloaded = PromptDrafts(
+                loadFn = { persisted },
+                saveFn = { persisted = JSONObject(it.toString()) },
+                clearFn = { persisted = null },
+                scope = reloadScope,
+            )
+            assertEquals(PromptDraft("", listOf(tabRef)), reloaded["t1"])
+
+            val withText = PromptDraft("xem trang nay", referencesInText("xem trang nay", listOf(tabRef)))
+            drafts.update("t1", withText)
+            assertEquals("xem trang nay", drafts["t1"]?.text)
+            assertEquals(listOf(tabRef), drafts["t1"]?.references)
+
+            drafts.update("t1", PromptDraft())
+            assertNull("empty text and empty references must clear the draft", drafts["t1"])
+        } finally {
+            scope.cancel()
+            reloadScope.cancel()
+        }
+    }
+
+    @Test
+    fun followUpQueuePreservesBrowserTabReferencesAndBlankUrlTargetParses() {
+        val tabRef = PromptReference(
+            kind = "browser_tab",
+            name = "ext-9-new-tab",
+            path = "tab://ext:9",
+            title = "New Tab",
+            description = "",
+            scope = "Chrome",
+            enabled = true,
+            marker = "@tab:ext-9-new-tab",
+            pluginId = "chrome",
+        )
+        assertNull(enqueueFollowUp(ThreadFollowUpQueue(), "", attachments = emptyList(), references = emptyList()))
+        val queued = enqueueFollowUp(ThreadFollowUpQueue(), "", references = listOf(tabRef))
+        assertNotNull("tab-only follow-up should enqueue", queued)
+        val encoded = encodeFollowUpQueuesJson(mapOf("t1" to queued!!))
+        val decoded = decodeFollowUpQueuesJson(encoded)
+        assertEquals(listOf(tabRef), decoded["t1"]?.items?.single()?.references)
+
+        val blankUrl = """
+            Check this
+
+            [Modex Browser Target]
+            Hint:
+            - @tab:ext-9-new-tab -> tab_id=ext:9 source=extension brand=chrome title="New Tab" url=
+        """.trimIndent()
+        val parsed = parseBrowserTargetBlock(blankUrl)
+        assertEquals("Check this", parsed.cleanText)
+        assertEquals(1, parsed.tabs.size)
+        assertEquals("New Tab", parsed.tabs[0].title)
+        assertEquals("", parsed.tabs[0].url)
     }
 }

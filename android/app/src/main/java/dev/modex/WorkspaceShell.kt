@@ -229,7 +229,8 @@ internal fun ChatWorkspace(
         }
         val next = PromptDraft(text, referencesInText(text, references.take(8)))
         if (composer.promptDrafts != null) composer.promptDrafts.update(activeDraftThread, next)
-        else if (text.isEmpty()) localDrafts.remove(activeDraftThread) else localDrafts[activeDraftThread] = next
+        else if (next.text.isEmpty() && next.references.isEmpty()) localDrafts.remove(activeDraftThread)
+        else localDrafts[activeDraftThread] = next
     }
     fun removeReference(target: PromptReference) {
         val currentDraft = (composer.promptDrafts?.get(activeDraftThread) ?: localDrafts[activeDraftThread]) ?: PromptDraft()
@@ -246,6 +247,15 @@ internal fun ChatWorkspace(
         val next = PromptDraft(currentDraft.text, nextRefs)
         if (composer.promptDrafts != null) composer.promptDrafts.update(activeDraftThread, next)
         else if (next.text.isEmpty() && next.references.isEmpty()) localDrafts.remove(activeDraftThread)
+        else localDrafts[activeDraftThread] = next
+    }
+    fun restoreBrowserTabs(tabs: List<PromptReference>) {
+        val tabRefs = tabs.filter { it.kind == "browser_tab" }
+        if (tabRefs.isEmpty()) return
+        val currentDraft = (composer.promptDrafts?.get(activeDraftThread) ?: localDrafts[activeDraftThread]) ?: PromptDraft()
+        val mergedRefs = (currentDraft.references + tabRefs).distinctBy { it.kind to it.path }.take(8)
+        val next = PromptDraft(currentDraft.text, mergedRefs)
+        if (composer.promptDrafts != null) composer.promptDrafts.update(activeDraftThread, next)
         else localDrafts[activeDraftThread] = next
     }
     fun applyEdit(text: String) {
@@ -767,26 +777,31 @@ internal fun ChatWorkspace(
                 focus = focus,
                 prompt = prompt,
                 chosenReferences = draft.references,
-                onDismissFocus = { dismissComposerFocus() },
-                onPrepareComposerPicker = { hideKeyboardForComposerPicker() },
-                onOpenSessions = { openSessions() },
-                onOpenSessionSheet = { expandStatus -> openSessionSheet(expandStatus = expandStatus) },
-                onOpenNewChat = { openNewChat() },
-                onOpenModel = { openModel() },
-                onUpdatePrompt = { text, ref -> updatePrompt(text, ref) },
-                onRemoveReference = { target -> removeReference(target) },
-                onClearBrowserTabs = { clearBrowserTabs() },
-                onApplyEdit = { applyEdit(it) },
-                defaultEffort = { id -> defaultEffort(id) },
-                emptyChatAgent = emptyChatAgent,
-                emptyChatCapabilities = emptyChatCapabilities,
-                emptyChatReady = emptyChatReady,
-                emptyChatUsesStartModels = emptyChatUsesStartModels,
-                emptyChatModels = emptyChatModels,
-                emptyChatChoice = emptyChatChoice,
-                emptyChatAgents = effectiveEmptyChatAgents,
-                emptyChatAgentsLoading = emptyChatAgentsLoading,
-                emptyChatAgentsRefreshing = emptyChatAgentsRefreshing,
+                promptActions = WorkspacePromptActions(
+                    onDismissFocus = { dismissComposerFocus() },
+                    onPrepareComposerPicker = { hideKeyboardForComposerPicker() },
+                    onOpenSessions = { openSessions() },
+                    onOpenSessionSheet = { expandStatus -> openSessionSheet(expandStatus = expandStatus) },
+                    onOpenNewChat = { openNewChat() },
+                    onOpenModel = { openModel() },
+                    onUpdatePrompt = { text, ref -> updatePrompt(text, ref) },
+                    onRemoveReference = { target -> removeReference(target) },
+                    onClearBrowserTabs = { clearBrowserTabs() },
+                    onRestoreBrowserTabs = { tabs -> restoreBrowserTabs(tabs) },
+                    onApplyEdit = { applyEdit(it) },
+                    defaultEffort = { id -> defaultEffort(id) },
+                ),
+                emptyChat = WorkspaceEmptyChatState(
+                    agent = emptyChatAgent,
+                    capabilities = emptyChatCapabilities,
+                    ready = emptyChatReady,
+                    usesStartModels = emptyChatUsesStartModels,
+                    models = emptyChatModels,
+                    choice = emptyChatChoice,
+                    agents = effectiveEmptyChatAgents,
+                    agentsLoading = emptyChatAgentsLoading,
+                    agentsRefreshing = emptyChatAgentsRefreshing,
+                ),
                 composerModelLoading = composerModelLoading,
                 chatBackdrop = chatBackdrop,
                 activeIsPlanMode = activeIsPlanMode,
@@ -1116,6 +1131,33 @@ private fun WorkspaceStatusPollingEffect(
     }
 }
 
+private class WorkspacePromptActions(
+    val onDismissFocus: () -> Unit,
+    val onPrepareComposerPicker: () -> Unit,
+    val onOpenSessions: () -> Unit,
+    val onOpenSessionSheet: (Boolean) -> Unit,
+    val onOpenNewChat: () -> Unit,
+    val onOpenModel: () -> Unit,
+    val onUpdatePrompt: (String, PromptReference?) -> Unit,
+    val onRemoveReference: (PromptReference) -> Unit,
+    val onClearBrowserTabs: () -> Unit,
+    val onRestoreBrowserTabs: (List<PromptReference>) -> Unit,
+    val onApplyEdit: (String) -> Unit,
+    val defaultEffort: (String) -> String,
+)
+
+private data class WorkspaceEmptyChatState(
+    val agent: String,
+    val capabilities: BackendCapabilities,
+    val ready: Boolean,
+    val usesStartModels: Boolean,
+    val models: List<ModelOption>,
+    val choice: ModelChoice,
+    val agents: List<ChatAgent> = emptyList(),
+    val agentsLoading: Boolean = false,
+    val agentsRefreshing: Boolean = false,
+)
+
 @Composable
 private fun WorkspaceMainScaffold(
     ui: WorkspaceUiState,
@@ -1155,26 +1197,8 @@ private fun WorkspaceMainScaffold(
     focus: FocusRequester,
     prompt: String,
     chosenReferences: List<PromptReference>,
-    onDismissFocus: () -> Unit,
-    onPrepareComposerPicker: () -> Unit,
-    onOpenSessions: () -> Unit,
-    onOpenSessionSheet: (Boolean) -> Unit,
-    onOpenNewChat: () -> Unit,
-    onOpenModel: () -> Unit,
-    onUpdatePrompt: (String, PromptReference?) -> Unit,
-    onRemoveReference: (PromptReference) -> Unit = {},
-    onClearBrowserTabs: () -> Unit = {},
-    onApplyEdit: (String) -> Unit,
-    defaultEffort: (String) -> String,
-    emptyChatAgent: String,
-    emptyChatCapabilities: BackendCapabilities,
-    emptyChatReady: Boolean,
-    emptyChatUsesStartModels: Boolean,
-    emptyChatModels: List<ModelOption>,
-    emptyChatChoice: ModelChoice,
-    emptyChatAgents: List<ChatAgent> = emptyList(),
-    emptyChatAgentsLoading: Boolean = false,
-    emptyChatAgentsRefreshing: Boolean = false,
+    promptActions: WorkspacePromptActions,
+    emptyChat: WorkspaceEmptyChatState,
     composerModelLoading: Boolean = false,
     chatBackdrop: LiquidGlassBackdropState? = null,
     activeIsPlanMode: Boolean = false,
@@ -1196,7 +1220,7 @@ private fun WorkspaceMainScaffold(
         if (spec.isBlank()) return
         val (cleanPath, lineStart, lineEnd) = decodeFileOpenSpec(spec)
         if (cleanPath.isBlank()) return
-        onDismissFocus()
+        promptActions.onDismissFocus()
         ui.previewGallery = emptyList()
         ui.preview = Attachment(cleanPath, attachmentName(cleanPath), attachmentKind(cleanPath), 0L, lineStart = lineStart, lineEnd = lineEnd)
     }
@@ -1265,7 +1289,7 @@ private fun WorkspaceMainScaffold(
                 previewTargets = previewBindings.targets, activePreviewTunnel = previewBindings.activeTunnel,
                 previewCodeUpdated = previewBindings.codeUpdated, previewAutoSuggest = previewBindings.autoSuggest,
                 previewDismissedPorts = previewBindings.dismissedPorts, onAnswerDecision = chat.onAnswer,
-                onOpenSessions = onOpenSessions,
+                onOpenSessions = promptActions.onOpenSessions,
                 onOpenConfig = { ui.openAgentsOrchestrator(1, "", backendCapabilities, agentOrchestratorBindings) },
                 onBackToSourceChat = { sourceId ->
                     if (sourceId.isNotBlank()) {
@@ -1274,13 +1298,13 @@ private fun WorkspaceMainScaffold(
                     }
                 },
                 onOpenFile = { openRemoteFile(it) },
-                onOpenPreviewPane = { onDismissFocus(); ui.previewOriginPane = WorkspacePane.ORCHESTRATOR; ui.currentPane = WorkspacePane.PREVIEW },
+                onOpenPreviewPane = { promptActions.onDismissFocus(); ui.previewOriginPane = WorkspacePane.ORCHESTRATOR; ui.currentPane = WorkspacePane.PREVIEW },
                 onOpenPreviewRoute = { target, path ->
-                    onDismissFocus(); ui.previewOriginPane = WorkspacePane.ORCHESTRATOR; ui.currentPane = WorkspacePane.PREVIEW
+                    promptActions.onDismissFocus(); ui.previewOriginPane = WorkspacePane.ORCHESTRATOR; ui.currentPane = WorkspacePane.PREVIEW
                     previewBindings.openRoute(target, path)
                 },
                 onOpenLocalPreviewUrl = { link ->
-                    onDismissFocus(); ui.previewOriginPane = WorkspacePane.ORCHESTRATOR; ui.currentPane = WorkspacePane.PREVIEW
+                    promptActions.onDismissFocus(); ui.previewOriginPane = WorkspacePane.ORCHESTRATOR; ui.currentPane = WorkspacePane.PREVIEW
                     previewBindings.onOpenLocalUrl(link)
                 },
                 onRefreshPreviewTargets = previewBindings.onRefreshTargets, onClosePreviewTunnel = previewBindings.onCloseTunnel,
@@ -1300,7 +1324,7 @@ private fun WorkspaceMainScaffold(
         val appLang = LocalAppLanguage.current
         val headerAgentCount = agents.takeIf { showAgentActivityButton(sessionCapabilities, it) }?.count { it.status in setOf("running", "pendingInit") }
         val onOpenAgents = {
-            onDismissFocus()
+            promptActions.onDismissFocus()
             ui.showAgentActivity = true
         }
         var searchOpen by remember(selected) { mutableStateOf(false) }
@@ -1415,7 +1439,7 @@ private fun WorkspaceMainScaffold(
                         ComputerInlineBanner(
                             bindings = computerBindings.copy(
                                 onOpenComputerView = {
-                                    onDismissFocus()
+                                    promptActions.onDismissFocus()
                                     ui.currentPane = WorkspacePane.COMPUTER
                                 },
                             ),
@@ -1426,7 +1450,7 @@ private fun WorkspaceMainScaffold(
                             tunnel = previewBindings.activeTunnel!!,
                             codeUpdated = previewBindings.codeUpdated,
                             onOpen = {
-                                onDismissFocus()
+                                promptActions.onDismissFocus()
                                 if (previewBindings.codeUpdated) previewBindings.onMarkReloaded()
                                 ui.previewOriginPane = WorkspacePane.CHAT; ui.currentPane = WorkspacePane.PREVIEW
                             },
@@ -1437,7 +1461,7 @@ private fun WorkspaceMainScaffold(
                         PreviewReadyCard(
                             suggestion = suggestion,
                             onOpen = {
-                                onDismissFocus()
+                                promptActions.onDismissFocus()
                                 ui.previewOriginPane = WorkspacePane.CHAT; ui.currentPane = WorkspacePane.PREVIEW
                                 previewBindings.openRoute(suggestion.target, suggestion.initialPath)
                             },
@@ -1457,13 +1481,13 @@ private fun WorkspaceMainScaffold(
         } else null
 
         val isEmptyChat = selected.isBlank() && !connection.reconnecting && !(connection.connecting && activeDraftThread.isNotBlank())
-        val emptyChatOptionsOnly = emptyChatCapabilities.sessionOptions && !emptyChatCapabilities.turnModelOverride
+        val emptyChatOptionsOnly = emptyChat.capabilities.sessionOptions && !emptyChat.capabilities.turnModelOverride
         val codexModelLabel = runtime.models.firstOrNull { it.model == runtime.sessionModel }?.name?.ifBlank { null }
             ?: runtime.newChatModels.firstOrNull { it.model == runtime.sessionModel }?.name?.ifBlank { null }
             ?: runtime.sessionModel
-        val codexEffortLabel = effortDisplayLabel(runtime.sessionEffort.ifBlank { defaultEffort(runtime.sessionModel) }, lang = appLang)
-        val emptyModelLabel = emptyChatModels.firstOrNull { it.model == emptyChatChoice.model }?.name?.ifBlank { null } ?: emptyChatChoice.model
-        val emptyEffortLabel = effortDisplayLabel(emptyChatChoice.effort, lang = appLang)
+        val codexEffortLabel = effortDisplayLabel(runtime.sessionEffort.ifBlank { promptActions.defaultEffort(runtime.sessionModel) }, lang = appLang)
+        val emptyModelLabel = emptyChat.models.firstOrNull { it.model == emptyChat.choice.model }?.name?.ifBlank { null } ?: emptyChat.choice.model
+        val emptyEffortLabel = effortDisplayLabel(emptyChat.choice.effort, lang = appLang)
         val agySecondaryLabel = antigravitySecondaryModelLabel(runtime.agyOptions, agyDisplayedModelId, appLang)
         val defaultModelLabel = tr("Default model", "Mô hình mặc định")
         val modelFallbackLabel = tr("Model", "Mô hình")
@@ -1485,10 +1509,12 @@ private fun WorkspaceMainScaffold(
             attachmentsVisible = attachmentsVisible,
             agyAttachmentWarning = agyAttachmentWarning,
             turnModelOverride = sessionCapabilities.turnModelOverride,
-            defaultEffort = defaultEffort,
+            defaultEffort = promptActions.defaultEffort,
             prompt = prompt,
-            onApplyEdit = onApplyEdit,
+            onApplyEdit = promptActions.onApplyEdit,
             viewModel = activeHostVm,
+            chosenReferences = chosenReferences,
+            onRestoreBrowserTabs = promptActions.onRestoreBrowserTabs,
         )
         val composerDensity = LocalDensity.current
         var topOverlayHeightPx by remember { mutableIntStateOf(0) }
@@ -1513,12 +1539,12 @@ private fun WorkspaceMainScaffold(
             onPreview = { ui.previewGallery = emptyList(); ui.preview = it },
             onPreviewGallery = { item, items -> ui.previewGallery = items; ui.preview = item },
             onOpenFile = { openRemoteFile(it) },
-            onEditPrompt = { text -> if (prompt.isNotBlank() && prompt != text) ui.editing = text else onApplyEdit(text) },
-            onAnswer = chat.onAnswer, onPlanAction = chat.onPlanAction, onNewChat = onOpenNewChat,
-            onDismissFocus = onDismissFocus, checkpointSlot = null, promptJump = chat.promptJump,
+            onEditPrompt = { text -> if (prompt.isNotBlank() && prompt != text) ui.editing = text else promptActions.onApplyEdit(text) },
+            onAnswer = chat.onAnswer, onPlanAction = chat.onPlanAction, onNewChat = promptActions.onOpenNewChat,
+            onDismissFocus = promptActions.onDismissFocus, checkpointSlot = null, promptJump = chat.promptJump,
             onOpenLocalPreviewUrl = if (sessionCapabilities.previewTunnel && connected && selected.isNotBlank()) {
                 { link ->
-                    onDismissFocus(); ui.previewOriginPane = WorkspacePane.CHAT; ui.currentPane = WorkspacePane.PREVIEW
+                    promptActions.onDismissFocus(); ui.previewOriginPane = WorkspacePane.CHAT; ui.currentPane = WorkspacePane.PREVIEW
                     previewBindings.onOpenLocalUrl(link)
                 }
             } else null,
@@ -1531,7 +1557,7 @@ private fun WorkspaceMainScaffold(
             onRunPlanWithOrchestrator = if (backendCapabilities.orchestratorRuns && selected.isNotBlank()) {
                 { planEntry ->
                     if (handoffEnabled) {
-                        onDismissFocus(); orchestratorWorkspace.onClearRunError()
+                        promptActions.onDismissFocus(); orchestratorWorkspace.onClearRunError()
                         val firstLine = planEntry.text.lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty().take(160)
                         ui.handoffSheetArgs = firstLine.ifBlank { sessions.titles[selected].orEmpty() } to planEntry.text.trim()
                         if (agentOrchestratorBindings.orchestratorConfig == null && !agentOrchestratorBindings.orchestratorLoading) {
@@ -1541,16 +1567,16 @@ private fun WorkspaceMainScaffold(
                 }
             } else null,
             emptyAndActivity = ChatPaneEmptyAndActivityConfig(
-                emptyChatAgents = emptyChatAgents,
-                emptyChatAgentsLoading = emptyChatAgentsLoading,
-                emptyChatAgentsRefreshing = emptyChatAgentsRefreshing,
-                selectedEmptyAgent = emptyChatAgent,
+                emptyChatAgents = emptyChat.agents,
+                emptyChatAgentsLoading = emptyChat.agentsLoading,
+                emptyChatAgentsRefreshing = emptyChat.agentsRefreshing,
+                selectedEmptyAgent = emptyChat.agent,
                 onSelectEmptyAgent = if (appPrefs != null) ({ nextAgent ->
-                    if (nextAgent != emptyChatAgent) ui.emptyChatPlanMode = false
+                    if (nextAgent != emptyChat.agent) ui.emptyChatPlanMode = false
                     appPrefs.updateDefaultAgent(nextAgent)
                 }) else null,
                 turnActivities = activeTurnActivities,
-                onOpenTurnActivity = { target -> onDismissFocus(); ui.openTurnActivityTarget = target },
+                onOpenTurnActivity = { target -> promptActions.onDismissFocus(); ui.openTurnActivityTarget = target },
                 runningAgents = headerAgentCount ?: 0,
                 onOpenAgentActivity = onOpenAgents,
                 liveWork = work,
@@ -1602,7 +1628,7 @@ private fun WorkspaceMainScaffold(
                 activeHeaderAgent = activeHeaderAgent, activeProjectName = activeProjectName,
                 agentLabel = agentLabel, status = status, usesSessionOptions = usesSessionOptions,
                 showHeaderUsage = showHeaderUsage,
-                onOpenSessions = onOpenSessions, onOpenSessionSheet = onOpenSessionSheet,
+                onOpenSessions = promptActions.onOpenSessions, onOpenSessionSheet = promptActions.onOpenSessionSheet,
                 runningAgents = headerAgentCount ?: 0,
                 showSearchToggle = selected.isNotBlank(),
                 onToggleSearch = {
@@ -1611,7 +1637,7 @@ private fun WorkspaceMainScaffold(
                         searchQuery = ""
                         activeSearchMatchIndex = 0
                     } else {
-                        onDismissFocus()
+                        promptActions.onDismissFocus()
                         searchOpen = true
                     }
                 },
@@ -1653,23 +1679,23 @@ private fun WorkspaceMainScaffold(
             onDockedHeightChanged = { composerHeightPx = it },
             dockedBannerSlot = effectiveCheckpointSlot,
             prompt = prompt,
-            onChange = onUpdatePrompt,
+            onChange = promptActions.onUpdatePrompt,
             busy = chat.busy,
             model = when {
-                isEmptyChat && !emptyChatUsesStartModels -> defaultModelLabel
+                isEmptyChat && !emptyChat.usesStartModels -> defaultModelLabel
                 isEmptyChat -> listOfNotNull(emptyModelLabel.ifBlank { modelFallbackLabel }, emptyEffortLabel.takeIf { it.isNotBlank() }).joinToString(" · ")
                 usesOptionsModel -> listOfNotNull(agyModelLabel.ifBlank { defaultModelLabel }, agySecondaryLabel.takeIf { it.isNotBlank() }).joinToString(" · ")
                 else -> listOfNotNull(codexModelLabel.ifBlank { modelFallbackLabel }, codexEffortLabel.takeIf { it.isNotBlank() }).joinToString(" · ")
             },
             modelLoading = composerModelLoading,
             modelEnabled = if (isEmptyChat) {
-                connected && emptyChatReady && emptyChatUsesStartModels && !runtime.autoStartingSession && !composerModelLoading
+                connected && emptyChat.ready && emptyChat.usesStartModels && !runtime.autoStartingSession && !composerModelLoading
             } else {
                 connected && (!usesOptionsModel || sessionCapabilities.sessionOptions) && !composerModelLoading
             },
-            onModel = onOpenModel,
+            onModel = promptActions.onOpenModel,
             enabled = if (isEmptyChat) {
-                connected && !chat.historyLoading && emptyChatReady && !runtime.autoStartingSession
+                connected && !chat.historyLoading && emptyChat.ready && !runtime.autoStartingSession
             } else {
                 connected && !chat.historyLoading && (!chat.busy || (chat.activeTurnId.isNotBlank() && !chat.stopping && sessionCapabilities.steer)) &&
                     !waitingToSendFiles && agyAttachmentWarning.isEmpty() &&
@@ -1695,15 +1721,15 @@ private fun WorkspaceMainScaffold(
             onPreview = { ui.previewGallery = emptyList(); ui.preview = it },
             onPreviewGallery = { item, items -> ui.previewGallery = items; ui.preview = item },
             modelBrand = when {
-                isEmptyChat -> modelBrand(emptyChatChoice.model, emptyModelLabel)
+                isEmptyChat -> modelBrand(emptyChat.choice.model, emptyModelLabel)
                 usesOptionsModel -> modelBrand(agyDisplayedModelId, agyModelLabel)
                 else -> modelBrand(runtime.sessionModel, runtime.models.firstOrNull { it.model == runtime.sessionModel }?.name.orEmpty())
             },
             modelColor = reasoningColor(
                 when {
-                    isEmptyChat -> emptyChatChoice.effort
+                    isEmptyChat -> emptyChat.choice.effort
                     usesOptionsModel -> agyThinking?.current.orEmpty()
-                    else -> runtime.sessionEffort.ifBlank { defaultEffort(runtime.sessionModel) }
+                    else -> runtime.sessionEffort.ifBlank { promptActions.defaultEffort(runtime.sessionModel) }
                 },
                 palette,
                 syntax,
@@ -1732,13 +1758,13 @@ private fun WorkspaceMainScaffold(
             referenceStatus = composer.referenceStatus,
             referencesAvailable = sessionCapabilities.references || computerBindings.state.browser.tabs.isNotEmpty(),
             referenceEnabled = (sessionCapabilities.references || computerBindings.state.browser.tabs.isNotEmpty()) && connected && !chat.historyLoading && (selected.isNotBlank() || computerBindings.state.browser.tabs.isNotEmpty()),
-            chosenReferences = if (sessionCapabilities.references || computerBindings.state.browser.tabs.isNotEmpty()) chosenReferences else emptyList(),
+            chosenReferences = if (sessionCapabilities.references) chosenReferences else chosenReferences.filter { it.kind == "browser_tab" },
             onRefreshReferences = {
                 composer.onRefreshReferences()
                 computerBindings.onRefreshStatus()
             },
-            onRemoveReference = onRemoveReference,
-            onClearBrowserTabs = onClearBrowserTabs,
+            onRemoveReference = promptActions.onRemoveReference,
+            onClearBrowserTabs = promptActions.onClearBrowserTabs,
             workspaceFilesAvailable = sessionCapabilities.workspaceFiles && activeWorkspace.isNotBlank() && attachmentsEnabled,
             workspaceFiles = composer.workspaceFiles, workspaceFilesLoading = composer.workspaceFilesLoading,
             workspaceFilesStatus = composer.workspaceFilesStatus,
@@ -1757,12 +1783,12 @@ private fun WorkspaceMainScaffold(
             modeChanging = !isEmptyChat && runtime.modeChanging,
             modeUncertain = !isEmptyChat && runtime.modeUncertain,
             showMode = if (isEmptyChat) {
-                emptyChatCapabilities.planMode
+                emptyChat.capabilities.planMode
             } else {
                 !usesSessionOptions && !usesNamedModes && sessionCapabilities.planMode
             },
             modeEnabled = if (isEmptyChat) {
-                connected && !chat.historyLoading && emptyChatReady && !runtime.autoStartingSession
+                connected && !chat.historyLoading && emptyChat.ready && !runtime.autoStartingSession
             } else {
                 sessionCapabilities.planMode && modeActionEnabled
             },
@@ -1777,14 +1803,14 @@ private fun WorkspaceMainScaffold(
             pickerOpen = ui.showAgyMode || ui.showOpenCodeMode || ui.showModel,
             addSheetOpen = ui.showAddSheet,
             onAddSheetOpenChange = { ui.showAddSheet = it },
-            onPrepareComposerPicker = onPrepareComposerPicker,
+            onPrepareComposerPicker = promptActions.onPrepareComposerPicker,
             onSuppressKeyboardRestore = { ui.restoreComposerKeyboard = false },
             agyModeControl = when {
                 isEmptyChat -> null
                 showAgyModeControl -> ({ isActive ->
                     Box {
                         AntigravityModeButton(agyMode, runtime.agyOptionsLoading, runtime.agyModeChanging, agyModeNeedsAttention, connected && isActive) {
-                            onPrepareComposerPicker(); ui.showAgyMode = true
+                            promptActions.onPrepareComposerPicker(); ui.showAgyMode = true
                         }
                         if (ui.showAgyMode && agyModesSupported) {
                             AntigravityModeDialog(
@@ -1853,7 +1879,7 @@ private fun WorkspaceMainScaffold(
                                     onClick = {
                                         if (runtime.modeUncertain) runtime.onSessionStatus()
                                         else {
-                                            onPrepareComposerPicker()
+                                            promptActions.onPrepareComposerPicker()
                                             if (runtime.sessionStatus == null || runtime.sessionStatus.availableModes.isEmpty()) runtime.onSessionStatus()
                                             ui.showOpenCodeMode = true
                                         }
@@ -1904,7 +1930,7 @@ private fun WorkspaceMainScaffold(
             onModeRefresh = runtime.onSessionStatus,
             agentCount = headerAgentCount,
             onAgentActivity = onOpenAgents,
-            agentLabel = if (isEmptyChat) emptyChatCapabilities.label else agentLabel,
+            agentLabel = if (isEmptyChat) emptyChat.capabilities.label else agentLabel,
             onSnippets = if (snippetStore != null) ({ snippetsSheetOpen = true }) else null,
             queuedFollowUps = followUpCtrl.activeQueue.items,
             followUpQueuePaused = followUpCtrl.activeQueue.paused,
@@ -1922,11 +1948,12 @@ private fun WorkspaceMainScaffold(
             if (isEmptyChat) {
                 composer.onQuickStartSend(
                     liveText,
-                    emptyChatAgent,
-                    if (emptyChatOptionsOnly && !emptyChatCapabilities.startOptions) "" else emptyChatChoice.model,
-                    if (emptyChatOptionsOnly && !emptyChatCapabilities.startOptions) "" else emptyChatChoice.effort,
-                    if (emptyChatCapabilities.planMode && ui.emptyChatPlanMode) "plan" else "default",
+                    emptyChat.agent,
+                    if (emptyChatOptionsOnly && !emptyChat.capabilities.startOptions) "" else emptyChat.choice.model,
+                    if (emptyChatOptionsOnly && !emptyChat.capabilities.startOptions) "" else emptyChat.choice.effort,
+                    if (emptyChat.capabilities.planMode && ui.emptyChatPlanMode) "plan" else "default",
                     activeWorkspace,
+                    chosenReferences.filter { it.kind == "browser_tab" },
                 )
             } else {
                 val activeRefs = if (sessionCapabilities.references) {
@@ -1937,7 +1964,7 @@ private fun WorkspaceMainScaffold(
                 composer.onSend(
                     liveText,
                     if (!sessionCapabilities.turnModelOverride) "" else runtime.sessionModel,
-                    if (!sessionCapabilities.turnModelOverride) "" else runtime.sessionEffort.ifBlank { defaultEffort(runtime.sessionModel) },
+                    if (!sessionCapabilities.turnModelOverride) "" else runtime.sessionEffort.ifBlank { promptActions.defaultEffort(runtime.sessionModel) },
                     activeRefs,
                 )
             }
@@ -1957,9 +1984,9 @@ private fun WorkspaceMainScaffold(
                         body = item.body,
                         branch = git.status?.branch.orEmpty(),
                         workspace = activeWorkspace,
-                        agent = if (isEmptyChat) emptyChatCapabilities.label else agentLabel,
+                        agent = if (isEmptyChat) emptyChat.capabilities.label else agentLabel,
                     )
-                    onUpdatePrompt(insertSnippetIntoDraft(prompt, expanded), null)
+                    promptActions.onUpdatePrompt(insertSnippetIntoDraft(prompt, expanded), null)
                     snippetsSheetOpen = false
                 },
                 onSave = { name, title, body, tags ->

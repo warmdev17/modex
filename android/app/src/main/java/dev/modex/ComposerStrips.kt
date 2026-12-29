@@ -81,7 +81,7 @@ internal fun ComposerReferenceChipsStrip(
             InputChip(
                 selected = true,
                 colors = InputChipDefaults.inputChipColors(
-                    selectedContainerColor = palette.surface,
+                    selectedContainerColor = if (isBrowserTab) modexGlassInnerControlColor(palette.surface, palette) else palette.surface,
                     selectedLabelColor = if (isBrowserTab) palette.text else palette.accent,
                     selectedLeadingIconColor = if (isBrowserTab) palette.text else palette.accent,
                     selectedTrailingIconColor = palette.subtext,
@@ -359,8 +359,12 @@ internal fun ComposerFollowUpQueueStrip(
                             color = palette.subtext,
                         )
                         val attachmentCount = item.attachments.size
+                        val tabLabels = item.references
+                            .filter { it.kind == "browser_tab" }
+                            .joinToString(", ") { browserTabDisplayName(it.title, it.description, it.name) }
                         val rowText = when {
                             item.text.isNotBlank() -> item.text.replace('\n', ' ')
+                            tabLabels.isNotBlank() -> tabLabels
                             attachmentCount == 1 -> item.attachments.first().name
                             else -> tr("$attachmentCount attachments", "$attachmentCount tệp đính kèm")
                         }

@@ -110,7 +110,7 @@ internal fun compactBrowserTabSubtitle(scope: String, url: String): String =
 
 private val browserTargetBlockRegex = Regex("""\r?\n*\[Modex Browser Target\]\r?\n([\s\S]*)$""")
 private val browserTargetLineRegex = Regex(
-    """^- (@tab:[^\s]+)\s*->\s*tab_id=([^\s]+)\s+source=([^\s]+)(?:\s+brand=([^\s]+))?\s+title=("(?:\\.|[^"\\])*")\s+url=(\S+)""",
+    """^- (@tab:[^\s]+)\s*->\s*tab_id=([^\s]+)\s+source=([^\s]+)(?:\s+brand=([^\s]+))?\s+title=("(?:\\.|[^"\\])*")\s+url=(\S*)""",
     RegexOption.MULTILINE,
 )
 
