@@ -9,6 +9,7 @@ import {
   Monitor,
   OctagonX,
   Play,
+  Plus,
   Power,
   Send,
   Settings,
@@ -24,6 +25,7 @@ import {
   type ComputerUseFrame,
   type ComputerUseInputRequest,
   type ComputerUseStatus,
+  type ComputerViewSource,
 } from '../lib/computerUse';
 
 interface ComputerViewPaneProps {
@@ -37,6 +39,7 @@ interface ComputerViewPaneProps {
   recentActions: ComputerUseAction[];
   busy: boolean;
   error: string;
+  browserTakeover?: boolean;
   onStartSandbox: () => Promise<unknown>;
   onStopSandbox: () => Promise<unknown>;
   onLaunchApp: (req: { preset: 'browser' | 'terminal'; url?: string }) => Promise<unknown>;
@@ -45,6 +48,13 @@ interface ComputerViewPaneProps {
   onSendInput: (req: ComputerUseInputRequest) => Promise<unknown>;
   onClipboardGet: () => Promise<string>;
   onClipboardSet: (text: string) => Promise<boolean>;
+  onStartInternalBrowser?: (url?: string) => Promise<unknown>;
+  onStopInternalBrowser?: () => Promise<unknown>;
+  onOpenBrowserTab?: (source: 'extension' | 'internal' | '', url?: string) => Promise<unknown>;
+  onSelectBrowserTab?: (tabId: string) => Promise<unknown>;
+  onNavigateBrowserTab?: (url: string, tabId?: string) => Promise<unknown>;
+  onCloseBrowserTab?: (tabId: string) => Promise<unknown>;
+  onSetViewSource?: (source: ComputerViewSource, tabId?: string) => Promise<unknown>;
   onOpenSettings: () => void;
   onToggleMaximize: () => void;
   onClosePane: () => void;
@@ -61,6 +71,7 @@ export function ComputerViewPane({
   recentActions,
   busy,
   error,
+  browserTakeover = false,
   onStartSandbox,
   onStopSandbox,
   onLaunchApp,
@@ -69,6 +80,13 @@ export function ComputerViewPane({
   onSendInput,
   onClipboardGet,
   onClipboardSet,
+  onStartInternalBrowser,
+  onStopInternalBrowser,
+  onOpenBrowserTab,
+  onSelectBrowserTab,
+  onNavigateBrowserTab,
+  onCloseBrowserTab,
+  onSetViewSource,
   onOpenSettings,
   onToggleMaximize,
   onClosePane,
@@ -84,6 +102,17 @@ export function ComputerViewPane({
   const [hint, setHint] = useState('');
   const imgRef = useRef<HTMLImageElement | null>(null);
   const ringSeqRef = useRef(1);
+
+  const browser = status?.browser;
+  const viewSource: ComputerViewSource = browser?.view_source === 'browser' ? 'browser' : 'sandbox';
+  const tabs = browser?.tabs ?? [];
+  const activeTab = tabs.find((tb) => tb.id === browser?.active_tab_id) ?? tabs[0] ?? null;
+
+  useEffect(() => {
+    if (viewSource === 'browser' && activeTab?.url) {
+      setUrl(activeTab.url);
+    }
+  }, [viewSource, activeTab?.id, activeTab?.url]);
 
   useEffect(() => {
     if (!clickRing) return;
@@ -102,12 +131,19 @@ export function ComputerViewPane({
   const enabled = Boolean(status?.config.enabled);
   const session = status?.session;
   const sessionState = session?.state ?? 'stopped';
-  const isLive = Boolean(session && sessionState !== 'stopped');
-  const isTakeover = sessionState === 'takeover';
+  const isBrowserMode = viewSource === 'browser';
+  const hasBrowserLive = Boolean(browser?.internal_running || (browser?.extension_connected && tabs.length > 0));
+  const isLive = isBrowserMode ? hasBrowserLive : Boolean(session && sessionState !== 'stopped');
+  const isTakeover = isBrowserMode ? Boolean(browserTakeover || sessionState === 'takeover') : sessionState === 'takeover';
   const isFrozen = sessionState === 'frozen';
 
-  const stateLabel =
-    sessionState === 'running'
+  const stateLabel = isBrowserMode
+    ? isTakeover
+      ? t.computerStateTakeover
+      : hasBrowserLive
+        ? t.computerStateRunning
+        : t.computerStateStopped
+    : sessionState === 'running'
       ? t.computerStateRunning
       : sessionState === 'takeover'
         ? t.computerStateTakeover
@@ -157,6 +193,20 @@ export function ComputerViewPane({
     void onSendInput({ kind: 'type', text: txt });
   };
 
+  const submitUrl = () => {
+    const target = url.trim();
+    if (!target) return;
+    if (isBrowserMode) {
+      if (activeTab && onNavigateBrowserTab) {
+        void onNavigateBrowserTab(target, activeTab.id);
+      } else if (onStartInternalBrowser) {
+        void onStartInternalBrowser(target);
+      }
+      return;
+    }
+    void onLaunchApp({ preset: 'browser', url: target });
+  };
+
   const zoomClass = zoom === 'fit' ? 'fit' : zoom === '100' ? 'z100' : 'z150';
 
   return (
@@ -167,14 +217,36 @@ export function ComputerViewPane({
     >
       <header className="mx-computer-head">
         <div className="mx-computer-head-left">
-          <Monitor size={16} style={{ color: isTakeover ? 'var(--mx-warn)' : isLive ? 'var(--mx-accent)' : 'var(--mx-subtext)' }} />
+          {isBrowserMode ? (
+            <Globe size={16} style={{ color: isTakeover ? 'var(--mx-warn)' : isLive ? 'var(--mx-accent)' : 'var(--mx-subtext)' }} />
+          ) : (
+            <Monitor size={16} style={{ color: isTakeover ? 'var(--mx-warn)' : isLive ? 'var(--mx-accent)' : 'var(--mx-subtext)' }} />
+          )}
           <span style={{ fontWeight: 600, fontSize: 13.5 }}>{t.computerViewTitle}</span>
-          <span className={`mx-pill mx-computer-state state-${sessionState}`}>{stateLabel}</span>
-          {session?.display && (
-            <span className="mono" style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>
-              {session.display} · {session.width}×{session.height}
-              {session.window_manager ? ` · ${session.window_manager}` : ''}
-            </span>
+          <span className={`mx-pill mx-computer-state state-${isTakeover ? 'takeover' : isFrozen ? 'frozen' : isLive ? 'running' : 'stopped'}`}>
+            {stateLabel}
+          </span>
+          {onSetViewSource && (
+            <div className="mx-computer-source-switch" role="tablist" aria-label="View source">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={isBrowserMode}
+                className={`mx-computer-source-btn${isBrowserMode ? ' active' : ''}`}
+                onClick={() => void onSetViewSource('browser', activeTab?.id)}
+              >
+                {t.computerSourceBrowser}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={!isBrowserMode}
+                className={`mx-computer-source-btn${!isBrowserMode ? ' active' : ''}`}
+                onClick={() => void onSetViewSource('sandbox')}
+              >
+                {t.computerSourceDesktop}
+              </button>
+            </div>
           )}
         </div>
         <div className="mx-computer-head-actions">
@@ -208,6 +280,52 @@ export function ComputerViewPane({
         </div>
       </header>
 
+      {enabled && isBrowserMode && tabs.length > 0 && (
+        <div className="mx-computer-tabstrip" role="tablist" aria-label={t.computerBrowserTabGroup}>
+          {tabs.map((tab) => {
+            const isSel = tab.id === activeTab?.id;
+            return (
+              <div
+                key={tab.id}
+                role="tab"
+                aria-selected={isSel}
+                className={`mx-computer-tab${isSel ? ' active' : ''}`}
+                onClick={() => onSelectBrowserTab && void onSelectBrowserTab(tab.id)}
+                title={`${tab.marker} · ${tab.url}`}
+              >
+                <span className="mx-computer-tab-badge">{tab.source === 'extension' ? 'Chrome' : 'Int'}</span>
+                <span className="mx-computer-tab-title">{tab.title || tab.url || tab.slug}</span>
+                {onCloseBrowserTab && (
+                  <button
+                    type="button"
+                    className="mx-computer-tab-close"
+                    aria-label={`Close ${tab.slug}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void onCloseBrowserTab(tab.id);
+                    }}
+                  >
+                    <X size={11} />
+                  </button>
+                )}
+              </div>
+            );
+          })}
+          {onOpenBrowserTab && (
+            <button
+              type="button"
+              className="mx-btn mx-btn-icon"
+              style={{ width: 26, height: 26 }}
+              aria-label={t.computerBrowserNewTab}
+              title={t.computerBrowserNewTab}
+              onClick={() => void onOpenBrowserTab('', 'about:blank')}
+            >
+              <Plus size={13} />
+            </button>
+          )}
+        </div>
+      )}
+
       {enabled && isLive && (
         <div className="mx-computer-launchbar">
           <input
@@ -218,29 +336,41 @@ export function ComputerViewPane({
             value={url}
             onChange={(e) => setUrl(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                void onLaunchApp({ preset: 'browser', url: url.trim() || undefined });
-              }
+              if (e.key === 'Enter') submitUrl();
             }}
           />
-          <button
-            type="button"
-            className="mx-btn mx-btn-sm"
-            disabled={busy || !connected || isFrozen}
-            onClick={() => void onLaunchApp({ preset: 'browser', url: url.trim() || undefined })}
-          >
-            <Globe size={13} />
-            <span>{t.computerLaunchBrowser}</span>
-          </button>
-          <button
-            type="button"
-            className="mx-btn mx-btn-sm"
-            disabled={busy || !connected || isFrozen}
-            onClick={() => void onLaunchApp({ preset: 'terminal' })}
-          >
-            <Terminal size={13} />
-            <span>{t.computerLaunchTerminal}</span>
-          </button>
+          {isBrowserMode ? (
+            <button
+              type="button"
+              className="mx-btn mx-btn-sm"
+              disabled={busy || !connected || !url.trim()}
+              onClick={submitUrl}
+            >
+              <Globe size={13} />
+              <span>{t.computerBrowserGo}</span>
+            </button>
+          ) : (
+            <>
+              <button
+                type="button"
+                className="mx-btn mx-btn-sm"
+                disabled={busy || !connected || isFrozen}
+                onClick={() => void onLaunchApp({ preset: 'browser', url: url.trim() || undefined })}
+              >
+                <Globe size={13} />
+                <span>{t.computerLaunchBrowser}</span>
+              </button>
+              <button
+                type="button"
+                className="mx-btn mx-btn-sm"
+                disabled={busy || !connected || isFrozen}
+                onClick={() => void onLaunchApp({ preset: 'terminal' })}
+              >
+                <Terminal size={13} />
+                <span>{t.computerLaunchTerminal}</span>
+              </button>
+            </>
+          )}
           <select
             className="mx-input"
             style={{ width: 78 }}
@@ -276,17 +406,40 @@ export function ComputerViewPane({
           </div>
         ) : !isLive ? (
           <div className="mx-computer-empty">
-            <Monitor size={34} style={{ color: 'var(--mx-accent)', opacity: 0.85 }} />
-            <div style={{ fontWeight: 600 }}>{t.computerStateStopped}</div>
-            <button
-              type="button"
-              className="mx-btn mx-btn-primary"
-              disabled={busy || !connected}
-              onClick={() => void onStartSandbox()}
-            >
-              <Play size={14} />
-              <span>{t.computerStartSandbox}</span>
-            </button>
+            {isBrowserMode ? (
+              <>
+                <Globe size={34} style={{ color: 'var(--mx-accent)', opacity: 0.85 }} />
+                <div style={{ fontWeight: 600 }}>{t.computerBrowserNoTabs}</div>
+                <div style={{ fontSize: 12, color: 'var(--mx-subtext)', maxWidth: 360, textAlign: 'center' }}>
+                  {t.computerBrowserExtHint}
+                </div>
+                {onStartInternalBrowser && (
+                  <button
+                    type="button"
+                    className="mx-btn mx-btn-primary"
+                    disabled={busy || !connected}
+                    onClick={() => void onStartInternalBrowser(url.trim() || undefined)}
+                  >
+                    <Play size={14} />
+                    <span>{t.computerBrowserStart}</span>
+                  </button>
+                )}
+              </>
+            ) : (
+              <>
+                <Monitor size={34} style={{ color: 'var(--mx-accent)', opacity: 0.85 }} />
+                <div style={{ fontWeight: 600 }}>{t.computerStateStopped}</div>
+                <button
+                  type="button"
+                  className="mx-btn mx-btn-primary"
+                  disabled={busy || !connected}
+                  onClick={() => void onStartSandbox()}
+                >
+                  <Play size={14} />
+                  <span>{t.computerStartSandbox}</span>
+                </button>
+              </>
+            )}
           </div>
         ) : frame?.data_base64 ? (
           <div className={`mx-computer-canvas-scroll ${zoomClass}`}>
@@ -314,7 +467,7 @@ export function ComputerViewPane({
                 />
               )}
               {hint && <div className="mx-computer-hint">{hint}</div>}
-              {!hint && isLive && !isFrozen && (!session?.apps || session.apps.length === 0) && (
+              {!hint && !isBrowserMode && isLive && !isFrozen && (!session?.apps || session.apps.length === 0) && (
                 <div className="mx-computer-hint">
                   Sandbox ready — click {t.computerLaunchBrowser} or {t.computerLaunchTerminal} above
                 </div>
@@ -370,7 +523,7 @@ export function ComputerViewPane({
         </div>
       )}
 
-      {isLive && showClipboard && (
+      {isLive && !isBrowserMode && showClipboard && (
         <div className="mx-computer-subbar">
           <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
             <input
@@ -445,15 +598,17 @@ export function ComputerViewPane({
             <Keyboard size={13} />
             <span>{t.computerKeyboard}</span>
           </button>
-          <button
-            type="button"
-            className={`mx-btn mx-btn-sm ${showClipboard ? 'mx-btn-outlined' : ''}`}
-            aria-pressed={showClipboard}
-            onClick={() => setShowClipboard((v) => !v)}
-          >
-            <Clipboard size={13} />
-            <span>{t.computerClipboard}</span>
-          </button>
+          {!isBrowserMode && (
+            <button
+              type="button"
+              className={`mx-btn mx-btn-sm ${showClipboard ? 'mx-btn-outlined' : ''}`}
+              aria-pressed={showClipboard}
+              onClick={() => setShowClipboard((v) => !v)}
+            >
+              <Clipboard size={13} />
+              <span>{t.computerClipboard}</span>
+            </button>
+          )}
           <button
             type="button"
             className={`mx-btn mx-btn-sm ${showActions ? 'mx-btn-outlined' : ''}`}
@@ -476,12 +631,18 @@ export function ComputerViewPane({
               type="button"
               className="mx-btn mx-btn-sm"
               disabled={busy || !connected}
-              aria-label={t.computerPanicTerminate}
-              title={t.computerPanicTerminate}
-              onClick={() => void onStopSandbox()}
+              aria-label={isBrowserMode ? t.computerBrowserStop : t.computerPanicTerminate}
+              title={isBrowserMode ? t.computerBrowserStop : t.computerPanicTerminate}
+              onClick={() => {
+                if (isBrowserMode && onStopInternalBrowser) {
+                  void onStopInternalBrowser();
+                } else {
+                  void onStopSandbox();
+                }
+              }}
             >
               {isFrozen ? <Power size={13} /> : <Square size={13} />}
-              <span>{t.computerPanicTerminate}</span>
+              <span>{isBrowserMode ? t.computerBrowserStop : t.computerPanicTerminate}</span>
             </button>
           </div>
         </footer>

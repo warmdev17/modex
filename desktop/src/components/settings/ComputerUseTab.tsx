@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Copy, ExternalLink, Monitor, OctagonX, RefreshCw } from 'lucide-react';
+import { Copy, ExternalLink, Globe, Monitor, OctagonX, RefreshCw, Trash2 } from 'lucide-react';
 import type { Dict } from '../../i18n/strings';
 import {
   formatComputerMcpCommand,
@@ -171,6 +171,50 @@ export function ComputerUseTab({
           </button>
         </div>
 
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+          <div>
+            <div style={{ fontSize: 13, fontWeight: 500 }}>{t.computerBrowserPersistLabel}</div>
+            <div style={{ fontSize: 12, color: 'var(--mx-subtext)' }}>{t.computerBrowserPersistHint}</div>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={cfg?.persistent_browser_profile !== false}
+            aria-label={t.computerBrowserPersistLabel}
+            className={`mx-switch${cfg?.persistent_browser_profile !== false ? ' on' : ''}`}
+            disabled={!cfg || saving || !connected}
+            onClick={() => void applyPatch({ persistent_browser_profile: cfg?.persistent_browser_profile === false })}
+          >
+            <span className="mx-switch-thumb" />
+          </button>
+        </div>
+
+        {status?.browser?.profile_exists && (
+          <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+            <button
+              type="button"
+              className="mx-btn mx-btn-sm"
+              disabled={saving || !connected}
+              onClick={async () => {
+                if (!client) return;
+                setSaving(true);
+                try {
+                  await client.call('computer/browser/clear_profile', {});
+                  await load();
+                  onConfigUpdated?.();
+                } catch (err) {
+                  onToast(err instanceof Error ? err.message : String(err), true);
+                } finally {
+                  setSaving(false);
+                }
+              }}
+            >
+              <Trash2 size={13} />
+              <span>{t.computerBrowserClearProfile}</span>
+            </button>
+          </div>
+        )}
+
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12 }}>
           <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12, color: 'var(--mx-subtext)' }}>
             {t.computerUseIdleTimeout}
@@ -230,6 +274,40 @@ export function ComputerUseTab({
               </button>
             )}
           </div>
+        </div>
+      </div>
+
+      <div className="mx-settings-card" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <Globe size={16} style={{ color: status?.browser?.extension_connected ? 'var(--mx-accent)' : 'var(--mx-subtext)' }} />
+            <span style={{ fontSize: 13, fontWeight: 600 }}>{t.computerBrowserExtTitle}</span>
+          </div>
+          <span className="mx-pill" style={{ fontSize: 11 }}>
+            <span className={`mx-dot ${status?.browser?.extension_connected ? 'ok' : 'warn'}`} />
+            {status?.browser?.extension_connected ? t.computerBrowserExtConnected : t.computerBrowserExtWaiting}
+          </span>
+        </div>
+        {status?.browser?.extension_path && (
+          <code className="mono" style={{ fontSize: 11.5, color: 'var(--mx-subtext)', wordBreak: 'break-all' }}>
+            {status.browser.extension_path}
+          </code>
+        )}
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+          <code className="mono" style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>
+            {status?.browser?.extension_install_cmd || 'modex browser install-extension'}
+          </code>
+          <button
+            type="button"
+            className="mx-btn mx-btn-sm"
+            onClick={() => {
+              void navigator.clipboard?.writeText(status?.browser?.extension_install_cmd || 'modex browser install-extension');
+              onToast(t.copied);
+            }}
+          >
+            <Copy size={13} />
+            <span>{t.copy}</span>
+          </button>
         </div>
       </div>
 

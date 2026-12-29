@@ -14,6 +14,7 @@ import type { Dict, Lang } from '../i18n/strings';
 import { ComposerHistory, type ComposerSnapshot } from '../lib/composerHistory';
 import { formatKeySpecLabel, isMacPlatform } from '../lib/keybindings';
 import { ANTIGRAVITY_START_MODES, formatEffortLabel, parseWorkspaceFiles, permissionProfileLabel } from '../lib/parsers';
+import type { BrowserTab } from '../lib/computerUse';
 import type { QueuedFollowUp } from '../lib/followUpQueue';
 import {
   expandSnippet,
@@ -79,6 +80,7 @@ interface ComposerProps {
   draftText: string;
   attachments: AttachmentItem[];
   slashCommands: SlashCommand[];
+  browserTabs?: BrowserTab[];
   snippets?: PromptSnippet[];
   activeBranch?: string;
   pinnedSnippetNames?: ReadonlySet<string> | string[];
@@ -158,6 +160,7 @@ export function Composer({
   draftText,
   attachments,
   slashCommands,
+  browserTabs = [],
   snippets = [],
   activeBranch = '',
   pinnedSnippetNames,
@@ -733,12 +736,35 @@ export function Composer({
       ].filter((o) => o.label.slice(1).toLowerCase().includes(slashMatch[1].toLowerCase()));
     }
     if (atMatch) {
-      return atFiles.map((f) => ({
-        id: `file-${f.relativePath}`,
-        label: `@${f.relativePath}`,
-        desc: f.name,
-        insertText: `@${f.relativePath} `,
-      }));
+      const q = atMatch[1].trim().toLowerCase();
+      const tabOpts: AutocompleteOption[] = browserTabs
+        .filter((tab) => {
+          if (!q || q === 'tab' || q === 'tab:') return true;
+          const clean = q.startsWith('tab:') ? q.slice(4) : q;
+          return (
+            tab.slug.toLowerCase().includes(clean) ||
+            tab.marker.toLowerCase().includes(q) ||
+            tab.title.toLowerCase().includes(clean) ||
+            tab.url.toLowerCase().includes(clean) ||
+            tab.source.toLowerCase().includes(clean)
+          );
+        })
+        .slice(0, 8)
+        .map((tab) => ({
+          id: `tab-${tab.id}`,
+          label: tab.marker,
+          desc: `${tab.source === 'extension' ? 'Chrome' : 'Internal'} · ${tab.title || tab.url}`,
+          insertText: `${tab.marker} `,
+        }));
+      return [
+        ...tabOpts,
+        ...atFiles.map((f) => ({
+          id: `file-${f.relativePath}`,
+          label: `@${f.relativePath}`,
+          desc: f.name,
+          insertText: `@${f.relativePath} `,
+        })),
+      ];
     }
     return [];
   })();

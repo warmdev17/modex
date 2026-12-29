@@ -1,4 +1,31 @@
 export type ComputerSessionState = 'idle' | 'running' | 'takeover' | 'frozen' | 'stopped';
+export type BrowserSource = 'extension' | 'internal';
+export type ComputerViewSource = 'sandbox' | 'browser';
+
+export interface BrowserTab {
+  id: string;
+  source: BrowserSource;
+  slug: string;
+  marker: string;
+  title: string;
+  url: string;
+  shared: boolean;
+  attached: boolean;
+  active: boolean;
+}
+
+export interface BrowserStatus {
+  internal_running: boolean;
+  extension_connected: boolean;
+  extension_clients: number;
+  active_tab_id?: string;
+  view_source: ComputerViewSource;
+  tabs: BrowserTab[];
+  persistent_profile: boolean;
+  profile_exists: boolean;
+  extension_path?: string;
+  extension_install_cmd?: string;
+}
 
 export interface ComputerUseConfig {
   enabled: boolean;
@@ -12,6 +39,8 @@ export interface ComputerUseConfig {
   stream_idle_fps: number;
   stream_jpeg_quality: number;
   max_frame_bytes: number;
+  persistent_browser_profile?: boolean;
+  browser_extension_enabled?: boolean;
 }
 
 export interface ComputerUseConfigPatch {
@@ -26,6 +55,8 @@ export interface ComputerUseConfigPatch {
   stream_idle_fps?: number;
   stream_jpeg_quality?: number;
   max_frame_bytes?: number;
+  persistent_browser_profile?: boolean;
+  browser_extension_enabled?: boolean;
 }
 
 export interface ComputerUseToolCheck {
@@ -105,6 +136,7 @@ export interface ComputerUseStatus {
   config_warning?: string;
   diagnostics: ComputerUseDiagnostics;
   session: ComputerUseSession | null;
+  browser?: BrowserStatus;
   mcp_command?: ComputerUseMCPCommand | null;
   recent_actions: ComputerUseAction[];
 }
@@ -151,6 +183,44 @@ export function formatComputerMcpCommand(cmd?: ComputerUseMCPCommand | null): st
   return [cmd.command, ...(cmd.args ?? [])].join(' ');
 }
 
+export function parseBrowserStatus(raw: unknown): BrowserStatus | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const obj = raw as Record<string, unknown>;
+  const rawTabs = Array.isArray(obj.tabs) ? obj.tabs : [];
+  const tabs: BrowserTab[] = rawTabs
+    .filter((t): t is Record<string, unknown> => Boolean(t && typeof t === 'object'))
+    .map((t): BrowserTab => {
+      const id = typeof t.id === 'string' ? t.id : '';
+      const slug = typeof t.slug === 'string' ? t.slug : '';
+      const source: BrowserSource = t.source === 'extension' ? 'extension' : 'internal';
+      return {
+        id,
+        source,
+        slug,
+        marker: typeof t.marker === 'string' && t.marker ? t.marker : `@tab:${slug}`,
+        title: typeof t.title === 'string' ? t.title : '',
+        url: typeof t.url === 'string' ? t.url : '',
+        shared: Boolean(t.shared),
+        attached: Boolean(t.attached),
+        active: Boolean(t.active),
+      };
+    })
+    .filter((t) => Boolean(t.id && t.slug));
+  return {
+    internal_running: Boolean(obj.internal_running),
+    extension_connected: Boolean(obj.extension_connected),
+    extension_clients: typeof obj.extension_clients === 'number' ? obj.extension_clients : 0,
+    active_tab_id: typeof obj.active_tab_id === 'string' ? obj.active_tab_id : undefined,
+    view_source: obj.view_source === 'browser' ? 'browser' : 'sandbox',
+    tabs,
+    persistent_profile: obj.persistent_profile !== false,
+    profile_exists: Boolean(obj.profile_exists),
+    extension_path: typeof obj.extension_path === 'string' ? obj.extension_path : undefined,
+    extension_install_cmd:
+      typeof obj.extension_install_cmd === 'string' ? obj.extension_install_cmd : undefined,
+  };
+}
+
 export function parseComputerStatus(raw: unknown): ComputerUseStatus | null {
   if (!raw || typeof raw !== 'object') return null;
   const obj = raw as Record<string, unknown>;
@@ -168,6 +238,7 @@ export function parseComputerStatus(raw: unknown): ComputerUseStatus | null {
       tools: Array.isArray(diag.tools) ? diag.tools : [],
     },
     session: obj.session && typeof obj.session === 'object' ? (obj.session as ComputerUseSession) : null,
+    browser: parseBrowserStatus(obj.browser),
     mcp_command:
       obj.mcp_command && typeof obj.mcp_command === 'object' ? (obj.mcp_command as ComputerUseMCPCommand) : null,
     recent_actions: rawActions.slice(-40) as ComputerUseAction[],

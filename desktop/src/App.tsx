@@ -16,6 +16,7 @@ import type { SettingsTab } from './components/SettingsModal';
 import { useDesktopShortcuts } from './hooks/useDesktopShortcuts';
 import { usePreviewAutoSuggest } from './hooks/usePreviewAutoSuggest';
 import { useComputerUse } from './hooks/useComputerUse';
+import type { BrowserTab } from './lib/computerUse';
 import { resolveWorkspaceForFileLink, type ParsedFileLink } from './lib/fileLinks';
 import { matchesKeySpec } from './lib/keybindings';
 import { ANTIGRAVITY_START_MODES, isOrchestratorRunTerminal } from './lib/parsers';
@@ -47,6 +48,8 @@ const appendQuoteInline = (currentDraft: string, quote: string): string => {
 const PreviewStudioPane = lazy(() =>
   import('./components/PreviewStudioPane').then((m) => ({ default: m.PreviewStudioPane })),
 );
+const EMPTY_BROWSER_TABS: BrowserTab[] = [];
+
 const ComputerViewPane = lazy(() =>
   import('./components/ComputerViewPane').then((m) => ({ default: m.ComputerViewPane })),
 );
@@ -1572,6 +1575,7 @@ export function App() {
                 draftText={store.draftText}
                 attachments={store.attachments}
                 slashCommands={store.slashCommands}
+                browserTabs={computerUse.status?.browser?.tabs ?? EMPTY_BROWSER_TABS}
                 snippets={store.snippets}
                 pinnedSnippetNames={store.pinnedSnippetNames}
                 transparentComposer={store.prefs.transparentComposer}
@@ -1829,6 +1833,7 @@ export function App() {
               recentActions={computerUse.recentActions}
               busy={computerUse.busy}
               error={computerUse.error}
+              browserTakeover={computerUse.browserTakeover}
               onStartSandbox={computerUse.startSandbox}
               onStopSandbox={computerUse.stopSandbox}
               onLaunchApp={computerUse.launchApp}
@@ -1837,6 +1842,13 @@ export function App() {
               onSendInput={computerUse.sendInput}
               onClipboardGet={computerUse.clipboardGet}
               onClipboardSet={computerUse.clipboardSet}
+              onStartInternalBrowser={computerUse.startInternalBrowser}
+              onStopInternalBrowser={computerUse.stopInternalBrowser}
+              onOpenBrowserTab={computerUse.openBrowserTab}
+              onSelectBrowserTab={computerUse.selectBrowserTab}
+              onNavigateBrowserTab={computerUse.navigateBrowserTab}
+              onCloseBrowserTab={computerUse.closeBrowserTab}
+              onSetViewSource={computerUse.setViewSource}
               onOpenSettings={() => openSettingsModal('computer')}
               onToggleMaximize={() => setComputerMaximized((v) => !v)}
               onClosePane={() => {

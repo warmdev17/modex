@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  parseBrowserStatus,
   parseComputerStatus,
+  type BrowserStatus,
   type ComputerUseAction,
   type ComputerUseConfig,
   type ComputerUseConfigPatch,
@@ -9,6 +11,7 @@ import {
   type ComputerUseSession,
   type ComputerUseStatus,
   type ComputerUseTakeoverAlert,
+  type ComputerViewSource,
 } from '../lib/computerUse';
 import type { HubEventMsg, ModexWSClient } from '../lib/wsClient';
 
@@ -48,6 +51,7 @@ export function useComputerUse({
   const [recentActions, setRecentActions] = useState<ComputerUseAction[]>([]);
   const [takeoverAlert, setTakeoverAlert] = useState<ComputerUseTakeoverAlert | null>(null);
   const [watching, setWatching] = useState(false);
+  const [browserTakeover, setBrowserTakeover] = useState(false);
   const [hidden, setHidden] = useState<boolean>(() => isWindowCurrentlyHidden());
 
   const clientRef = useRef(client);
@@ -68,6 +72,7 @@ export function useComputerUse({
     setRecentActions([]);
     setTakeoverAlert(null);
     setWatching(false);
+    setBrowserTakeover(false);
   }, []);
 
   useEffect(() => {
@@ -164,6 +169,12 @@ export function useComputerUse({
         }
         return;
       }
+      if (ev.event === 'computer/tabs/updated') {
+        const br = parseBrowserStatus(p);
+        if (!br) return;
+        setStatus((prev) => (prev ? { ...prev, browser: br } : prev));
+        return;
+      }
       if (ev.event === 'computer/takeover_required') {
         const reason = typeof p.reason === 'string' ? p.reason : 'Human assistance requested';
         const sessionId = typeof p.session_id === 'string' ? p.session_id : '';
@@ -173,13 +184,19 @@ export function useComputerUse({
     });
   }, [subscribeComputerEvents]);
 
-  // Manage adaptive stream watching strictly while panel is visible and live.
+  // Manage adaptive stream watching strictly while panel is visible and active source is live.
+  const hasLiveSandbox = Boolean(status?.session && status.session.state !== 'stopped');
+  const hasLiveBrowser = Boolean(
+    status?.browser &&
+      status.browser.view_source === 'browser' &&
+      (status.browser.internal_running || (status.browser.extension_connected && status.browser.tabs.length > 0)),
+  );
   const shouldWatch =
     panelOpen &&
     connected &&
     computerSupported &&
     Boolean(status?.config.enabled) &&
-    Boolean(status?.session && status.session.state !== 'stopped') &&
+    (hasLiveSandbox || hasLiveBrowser) &&
     !hidden;
 
   useEffect(() => {
@@ -209,7 +226,14 @@ export function useComputerUse({
       void c.call('computer/stream/set', { watching: false, paused: true }).catch(() => undefined);
     }
     return undefined;
-  }, [computerSupported, connected, shouldWatch, status?.session?.id]);
+  }, [
+    computerSupported,
+    connected,
+    shouldWatch,
+    status?.session?.id,
+    status?.browser?.view_source,
+    status?.browser?.active_tab_id,
+  ]);
 
   const updateConfig = useCallback(
     async (patch: ComputerUseConfigPatch) => {
@@ -340,6 +364,7 @@ export function useComputerUse({
         if (res?.session) {
           setStatus((prev) => (prev ? { ...prev, session: res.session! } : prev));
         }
+        setBrowserTakeover(active);
         if (!active) setTakeoverAlert(null);
         setError('');
         return res?.session ?? null;
@@ -427,6 +452,188 @@ export function useComputerUse({
     [connected, onToast],
   );
 
+  const applyBrowserPatch = useCallback((br?: BrowserStatus) => {
+    if (!br) return;
+    setStatus((prev) => (prev ? { ...prev, browser: br } : prev));
+  }, []);
+
+  const startInternalBrowser = useCallback(
+    async (url?: string) => {
+      const c = clientRef.current;
+      if (!c || !connected) return null;
+      setBusy(true);
+      try {
+        const res = await c.call<unknown>('computer/browser/start', url ? { url } : {});
+        const br = parseBrowserStatus(res);
+        applyBrowserPatch(br);
+        setError('');
+        void c
+          .call<{ frame?: ComputerUseFrame }>('computer/frame', { force: true })
+          .then((fr) => {
+            if (fr?.frame?.data_base64) setFrame(fr.frame);
+          })
+          .catch(() => undefined);
+        return br ?? null;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setError(msg);
+        onToast?.(msg, true);
+        return null;
+      } finally {
+        setBusy(false);
+      }
+    },
+    [applyBrowserPatch, connected, onToast],
+  );
+
+  const stopInternalBrowser = useCallback(async () => {
+    const c = clientRef.current;
+    if (!c || !connected) return;
+    setBusy(true);
+    try {
+      const res = await c.call<unknown>('computer/browser/stop', {});
+      applyBrowserPatch(parseBrowserStatus(res));
+      setFrame(null);
+      setBrowserTakeover(false);
+      setError('');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setError(msg);
+      onToast?.(msg, true);
+    } finally {
+      setBusy(false);
+    }
+  }, [applyBrowserPatch, connected, onToast]);
+
+  const openBrowserTab = useCallback(
+    async (source: 'extension' | 'internal' | '', url?: string) => {
+      const c = clientRef.current;
+      if (!c || !connected) return null;
+      setBusy(true);
+      try {
+        const payload: Record<string, string> = {};
+        if (source) payload.source = source;
+        if (url?.trim()) payload.url = url.trim();
+        const res = await c.call<{ browser?: unknown }>('computer/browser/open', payload);
+        const br = parseBrowserStatus(res?.browser);
+        applyBrowserPatch(br);
+        setError('');
+        return br ?? null;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setError(msg);
+        onToast?.(msg, true);
+        return null;
+      } finally {
+        setBusy(false);
+      }
+    },
+    [applyBrowserPatch, connected, onToast],
+  );
+
+  const selectBrowserTab = useCallback(
+    async (tabId: string) => {
+      const c = clientRef.current;
+      if (!c || !connected) return;
+      try {
+        const res = await c.call<unknown>('computer/browser/select', { tab_id: tabId });
+        applyBrowserPatch(parseBrowserStatus(res));
+        void c
+          .call<{ frame?: ComputerUseFrame }>('computer/frame', { force: true })
+          .then((fr) => {
+            if (fr?.frame?.data_base64) setFrame(fr.frame);
+          })
+          .catch(() => undefined);
+      } catch (err) {
+        onToast?.(err instanceof Error ? err.message : String(err), true);
+      }
+    },
+    [applyBrowserPatch, connected, onToast],
+  );
+
+  const navigateBrowserTab = useCallback(
+    async (url: string, tabId?: string) => {
+      const c = clientRef.current;
+      if (!c || !connected) return;
+      setBusy(true);
+      try {
+        const payload: Record<string, string> = { url };
+        if (tabId) payload.tab_id = tabId;
+        const res = await c.call<unknown>('computer/browser/navigate', payload);
+        applyBrowserPatch(parseBrowserStatus(res));
+        setError('');
+        window.setTimeout(() => {
+          void c
+            .call<{ frame?: ComputerUseFrame }>('computer/frame', { force: true })
+            .then((fr) => {
+              if (fr?.frame?.data_base64) setFrame(fr.frame);
+            })
+            .catch(() => undefined);
+        }, 700);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setError(msg);
+        onToast?.(msg, true);
+      } finally {
+        setBusy(false);
+      }
+    },
+    [applyBrowserPatch, connected, onToast],
+  );
+
+  const closeBrowserTab = useCallback(
+    async (tabId: string) => {
+      const c = clientRef.current;
+      if (!c || !connected) return;
+      try {
+        const res = await c.call<unknown>('computer/browser/close_tab', { tab_id: tabId });
+        applyBrowserPatch(parseBrowserStatus(res));
+      } catch (err) {
+        onToast?.(err instanceof Error ? err.message : String(err), true);
+      }
+    },
+    [applyBrowserPatch, connected, onToast],
+  );
+
+  const clearBrowserProfile = useCallback(async () => {
+    const c = clientRef.current;
+    if (!c || !connected) return;
+    setBusy(true);
+    try {
+      const res = await c.call<unknown>('computer/browser/clear_profile', {});
+      applyBrowserPatch(parseBrowserStatus(res));
+      setFrame(null);
+      setError('');
+    } catch (err) {
+      onToast?.(err instanceof Error ? err.message : String(err), true);
+    } finally {
+      setBusy(false);
+    }
+  }, [applyBrowserPatch, connected, onToast]);
+
+  const setViewSource = useCallback(
+    async (source: ComputerViewSource, tabId?: string) => {
+      const c = clientRef.current;
+      if (!c || !connected) return;
+      try {
+        const payload: Record<string, string> = { source };
+        if (tabId) payload.tab_id = tabId;
+        const res = await c.call<unknown>('computer/view/source', payload);
+        applyBrowserPatch(parseBrowserStatus(res));
+        setFrame(null);
+        void c
+          .call<{ frame?: ComputerUseFrame }>('computer/frame', { force: true })
+          .then((fr) => {
+            if (fr?.frame?.data_base64) setFrame(fr.frame);
+          })
+          .catch(() => undefined);
+      } catch (err) {
+        onToast?.(err instanceof Error ? err.message : String(err), true);
+      }
+    },
+    [applyBrowserPatch, connected, onToast],
+  );
+
   const dismissTakeoverAlert = useCallback(() => setTakeoverAlert(null), []);
 
   return {
@@ -438,6 +645,7 @@ export function useComputerUse({
     recentActions,
     takeoverAlert,
     watching,
+    browserTakeover,
     refreshStatus,
     updateConfig,
     startSandbox,
@@ -448,6 +656,14 @@ export function useComputerUse({
     sendInput,
     clipboardGet,
     clipboardSet,
+    startInternalBrowser,
+    stopInternalBrowser,
+    openBrowserTab,
+    selectBrowserTab,
+    navigateBrowserTab,
+    closeBrowserTab,
+    clearBrowserProfile,
+    setViewSource,
     dismissTakeoverAlert,
   };
 }

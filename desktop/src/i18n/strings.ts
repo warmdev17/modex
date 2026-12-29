@@ -656,6 +656,21 @@ const en = {
   computerStateTakeover: 'Take Over',
   computerStateFrozen: 'Frozen',
   computerStateStopped: 'Stopped',
+  computerSourceBrowser: 'Browser',
+  computerSourceDesktop: 'Desktop',
+  computerBrowserStart: 'Start Internal Browser',
+  computerBrowserStop: 'Stop Browser',
+  computerBrowserGo: 'Go',
+  computerBrowserNewTab: 'New tab',
+  computerBrowserNoTabs: 'No browser tabs yet',
+  computerBrowserExtHint: 'Start the internal persistent browser, or load the Chrome Companion extension to share real browser tabs.',
+  computerBrowserPersistLabel: 'Persistent browser profile',
+  computerBrowserPersistHint: 'Keep logins and cookies in a dedicated Modex browser profile between runs (never touches your personal Chrome profile).',
+  computerBrowserClearProfile: 'Clear saved profile',
+  computerBrowserExtTitle: 'Chrome Companion extension',
+  computerBrowserExtConnected: 'Connected',
+  computerBrowserExtWaiting: 'Not connected',
+  computerBrowserTabGroup: 'Browser Tab',
 };
 
 const vi: typeof en = {
@@ -1314,6 +1329,21 @@ const vi: typeof en = {
   computerStateTakeover: 'Tiếp quản',
   computerStateFrozen: 'Đóng băng',
   computerStateStopped: 'Đã dừng',
+  computerSourceBrowser: 'Trình duyệt',
+  computerSourceDesktop: 'Máy ảo',
+  computerBrowserStart: 'Bật trình duyệt nội bộ',
+  computerBrowserStop: 'Tắt trình duyệt',
+  computerBrowserGo: 'Đi',
+  computerBrowserNewTab: 'Tab mới',
+  computerBrowserNoTabs: 'Chưa có tab trình duyệt nào',
+  computerBrowserExtHint: 'Bật trình duyệt nội bộ lưu phiên, hoặc cài Chrome Companion extension để chia sẻ tab Chrome thật.',
+  computerBrowserPersistLabel: 'Lưu profile trình duyệt nội bộ',
+  computerBrowserPersistHint: 'Giữ đăng nhập và cookie trong profile riêng của Modex giữa các lần bật (không đụng Chrome cá nhân).',
+  computerBrowserClearProfile: 'Xóa profile đã lưu',
+  computerBrowserExtTitle: 'Chrome Companion extension',
+  computerBrowserExtConnected: 'Đã kết nối',
+  computerBrowserExtWaiting: 'Chưa kết nối',
+  computerBrowserTabGroup: 'Tab trình duyệt',
 };
 
 export type Dict = typeof en;

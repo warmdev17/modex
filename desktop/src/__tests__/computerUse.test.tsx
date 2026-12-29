@@ -182,4 +182,103 @@ describe('Computer Use desktop helpers & UI', () => {
     fireEvent.click(screen.getByRole('button', { name: /Actions \(1\)/i }));
     expect(screen.getByAltText('click (500, 500)')).toBeTruthy();
   });
+
+  it('switches to Browser mode, renders tabs, and triggers navigation & internal start', async () => {
+    const onSetViewSource = vi.fn(async () => undefined);
+    const onSelectBrowserTab = vi.fn(async () => undefined);
+    const onNavigateBrowserTab = vi.fn(async () => undefined);
+    const onStartInternalBrowser = vi.fn(async () => undefined);
+    const browserStatus: ComputerUseStatus = {
+      ...baseStatus,
+      config: { ...baseStatus.config, enabled: true, persistent_browser_profile: true, browser_extension_enabled: true },
+      browser: {
+        internal_running: true,
+        extension_connected: true,
+        extension_clients: 1,
+        active_tab_id: 'ext:42',
+        view_source: 'browser',
+        persistent_profile: true,
+        profile_exists: true,
+        tabs: [
+          { id: 'ext:42', source: 'extension', slug: 'ext-42-github-com', marker: '@tab:ext-42-github-com', title: 'GitHub', url: 'https://github.com', shared: true, attached: true, active: true },
+          { id: 'int:1', source: 'internal', slug: 'int-1-localhost-3000', marker: '@tab:int-1-localhost-3000', title: 'App', url: 'http://localhost:3000', shared: true, attached: true, active: false },
+        ],
+      },
+    };
+    const { rerender } = render(
+      <ComputerViewPane
+        t={t}
+        open={true}
+        connected={true}
+        widthPct={46}
+        maximized={false}
+        status={browserStatus}
+        frame={null}
+        recentActions={[]}
+        busy={false}
+        error=""
+        onStartSandbox={vi.fn(async () => undefined)}
+        onStopSandbox={vi.fn(async () => undefined)}
+        onLaunchApp={vi.fn(async () => undefined)}
+        onSetTakeover={vi.fn(async () => undefined)}
+        onPanicStop={vi.fn(async () => undefined)}
+        onSendInput={vi.fn(async () => undefined)}
+        onClipboardGet={vi.fn(async () => '')}
+        onClipboardSet={vi.fn(async () => true)}
+        onStartInternalBrowser={onStartInternalBrowser}
+        onSelectBrowserTab={onSelectBrowserTab}
+        onNavigateBrowserTab={onNavigateBrowserTab}
+        onSetViewSource={onSetViewSource}
+        onOpenSettings={vi.fn()}
+        onToggleMaximize={vi.fn()}
+        onClosePane={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText('GitHub')).toBeTruthy();
+    expect(screen.getByText('Chrome')).toBeTruthy();
+    fireEvent.click(screen.getByText('App'));
+    expect(onSelectBrowserTab).toHaveBeenCalledWith('int:1');
+    fireEvent.click(screen.getByRole('tab', { name: t.computerSourceDesktop }));
+    expect(onSetViewSource).toHaveBeenCalledWith('sandbox');
+
+    const urlInput = screen.getByPlaceholderText(t.computerLaunchUrlPlaceholder);
+    fireEvent.change(urlInput, { target: { value: 'https://example.com' } });
+    fireEvent.click(screen.getByRole('button', { name: t.computerBrowserGo }));
+    expect(onNavigateBrowserTab).toHaveBeenCalledWith('https://example.com', 'ext:42');
+
+    // Empty browser state shows Start Internal Browser CTA.
+    rerender(
+      <ComputerViewPane
+        t={t}
+        open={true}
+        connected={true}
+        widthPct={46}
+        maximized={false}
+        status={{
+          ...browserStatus,
+          browser: { ...browserStatus.browser!, internal_running: false, extension_connected: false, tabs: [] },
+        }}
+        frame={null}
+        recentActions={[]}
+        busy={false}
+        error=""
+        onStartSandbox={vi.fn(async () => undefined)}
+        onStopSandbox={vi.fn(async () => undefined)}
+        onLaunchApp={vi.fn(async () => undefined)}
+        onSetTakeover={vi.fn(async () => undefined)}
+        onPanicStop={vi.fn(async () => undefined)}
+        onSendInput={vi.fn(async () => undefined)}
+        onClipboardGet={vi.fn(async () => '')}
+        onClipboardSet={vi.fn(async () => true)}
+        onStartInternalBrowser={onStartInternalBrowser}
+        onSetViewSource={onSetViewSource}
+        onOpenSettings={vi.fn()}
+        onToggleMaximize={vi.fn()}
+        onClosePane={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: t.computerBrowserStart }));
+    expect(onStartInternalBrowser).toHaveBeenCalled();
+  });
 });
