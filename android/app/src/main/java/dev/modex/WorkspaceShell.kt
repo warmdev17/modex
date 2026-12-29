@@ -1792,6 +1792,8 @@ private fun WorkspaceMainScaffold(
             },
             onRemoveReference = promptActions.onRemoveReference,
             onClearBrowserTabs = promptActions.onClearBrowserTabs,
+            pickedElements = computerBindings.state.pickedElements,
+            onRemovePickedElement = computerBindings.onRemovePickedElement,
             workspaceFilesAvailable = sessionCapabilities.workspaceFiles && activeWorkspace.isNotBlank() && attachmentsEnabled,
             workspaceFiles = composer.workspaceFiles, workspaceFilesLoading = composer.workspaceFilesLoading,
             workspaceFilesStatus = composer.workspaceFilesStatus,

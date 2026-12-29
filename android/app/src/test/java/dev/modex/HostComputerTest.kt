@@ -612,4 +612,60 @@ class HostComputerTest {
         assertEquals("0.2.0", status.browser.expectedExtensionVersion)
         assertTrue(status.browser.extensionVersionMismatch)
     }
+
+    @Test
+    fun parsesAndFormatsPickedElementsAlongsideBrowserTarget() {
+        val el = parsePickedBrowserElement(
+            JSONObject()
+                .put("id", "pick-7")
+                .put("tab_id", "ext:55")
+                .put("tag", "button")
+                .put("role", "button")
+                .put("name", "Deploy now")
+                .put("selector", "#deploy-btn")
+                .put("text_excerpt", "Deploy now")
+                .put("x", 240)
+                .put("y", 180)
+                .put("width", 120)
+                .put("height", 44)
+                .put("thumbnail_base64", "AQID"),
+        )
+        assertNotNull(el)
+        assertEquals("<button> Deploy now", el!!.displayLabel)
+
+        val combined = appendPickedElementsBlock(
+            "Make this green @tab:ext-55-app",
+            listOf(el),
+        ) + "\n\n[Modex Browser Target]\n- @tab:ext-55-app -> tab_id=ext:55 source=extension brand=chrome title=\"App\" url=https://app.test"
+        val parsed = parseBrowserTargetBlock(combined)
+        assertEquals("Make this green", parsed.cleanText)
+        assertEquals(1, parsed.tabs.size)
+        assertEquals(1, parsed.pickedElements.size)
+        assertEquals("#deploy-btn", parsed.pickedElements[0].selector)
+        assertEquals("button", parsed.pickedElements[0].tag)
+
+        val onlyPicked = parseBrowserTargetBlock(appendPickedElementsBlock("Fix spacing", listOf(el)))
+        assertEquals("Fix spacing", onlyPicked.cleanText)
+        assertTrue(onlyPicked.tabs.isEmpty())
+        assertEquals(1, onlyPicked.pickedElements.size)
+
+        val sent = mutableListOf<Pair<String, JSONObject>>()
+        val ctrl = ComputerUseController(
+            isConnected = { true },
+            isSupported = { true },
+            onRequest = { m, p, _ -> sent.add(m to p); sent.size.toLong() },
+        )
+        ctrl.pickBrowserElement(250, 300, "ext:55")
+        assertTrue(ctrl.uiState.pickingElement)
+        assertEquals("computer/browser/pick", sent.single().first)
+        ctrl.applyResponse(
+            1L,
+            "computer/browser/pick",
+            JSONObject().put("result", JSONObject().put("element", JSONObject().put("id", "pick-7").put("tab_id", "ext:55").put("tag", "button").put("selector", "#deploy-btn"))),
+        )
+        assertFalse(ctrl.uiState.pickingElement)
+        assertEquals(1, ctrl.uiState.pickedElements.size)
+        ctrl.removePickedElement("pick-7")
+        assertTrue(ctrl.uiState.pickedElements.isEmpty())
+    }
 }

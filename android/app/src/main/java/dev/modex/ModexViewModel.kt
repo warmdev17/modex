@@ -898,6 +898,9 @@ class ModexViewModel(application: Application, internal val storageName: String 
     fun connectBrowser(browserId: String) = computerState.connectBrowser(browserId)
     fun registerComputerMcp(agent: String, enabled: Boolean) = computerState.registerMcp(agent, enabled)
     fun setComputerViewSource(source: String, tabId: String = "") = computerState.setViewSource(source, tabId)
+    fun pickBrowserElement(nx: Int, ny: Int, tabId: String = "") = computerState.pickBrowserElement(nx, ny, tabId)
+    fun removePickedElement(id: String) = computerState.removePickedElement(id)
+    fun clearPickedElements() = computerState.clearPickedElements()
     fun dismissComputerTakeoverAlert() = computerState.dismissTakeoverAlert()
 
     fun refreshAgentAccounts(refresh: Boolean = false) = orchestratorState.refreshAgentAccounts(refresh)

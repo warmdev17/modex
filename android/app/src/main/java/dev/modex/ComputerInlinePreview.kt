@@ -36,7 +36,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 @Composable
-private fun rememberDecodedBase64Bitmap(key: String, rawBase64: String): ImageBitmap? {
+internal fun rememberDecodedBase64Bitmap(key: String, rawBase64: String): ImageBitmap? {
     var bitmap by remember { mutableStateOf<ImageBitmap?>(null) }
     LaunchedEffect(key, rawBase64) {
         if (rawBase64.isBlank()) {

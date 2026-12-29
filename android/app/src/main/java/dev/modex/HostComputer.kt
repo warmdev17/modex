@@ -27,6 +27,7 @@ internal val COMPUTER_RPC_METHODS: Set<String> = setOf(
     "computer/browser/close_tab",
     "computer/browser/clear_profile",
     "computer/browser/connect",
+    "computer/browser/pick",
     "computer/mcp/register",
     "computer/view/source",
 )
@@ -87,9 +88,94 @@ internal data class TaggedBrowserTab(
     val marker: String = "",
 )
 
+@Immutable
+internal data class PickedBrowserElement(
+    val id: String,
+    val tabId: String,
+    val tabTitle: String = "",
+    val tabUrl: String = "",
+    val brand: String = "",
+    val tag: String,
+    val role: String = "",
+    val name: String = "",
+    val selector: String,
+    val textExcerpt: String = "",
+    val x: Int = 0,
+    val y: Int = 0,
+    val width: Int = 0,
+    val height: Int = 0,
+    val thumbnailBase64: String = "",
+    val timestampMs: Long = 0L,
+) {
+    val displayLabel: String
+        get() {
+            val cleanName = name.trim()
+            if (cleanName.isNotEmpty()) return "<$tag> $cleanName"
+            val cleanSel = selector.trim()
+            return if (cleanSel.isNotEmpty()) "<$tag> $cleanSel" else "<$tag>"
+        }
+}
+
+internal fun parsePickedBrowserElement(obj: JSONObject?): PickedBrowserElement? {
+    if (obj == null) return null
+    val selector = obj.optString("selector").trim()
+    val tag = obj.optString("tag").trim().lowercase()
+    if (selector.isEmpty() && tag.isEmpty()) return null
+    val tabId = obj.optString("tab_id").trim()
+    val id = obj.optString("id").trim().ifEmpty { "pick-${tabId.hashCode()}-${selector.hashCode()}" }
+    return PickedBrowserElement(
+        id = id,
+        tabId = tabId,
+        tabTitle = obj.optString("tab_title").trim(),
+        tabUrl = obj.optString("tab_url").trim(),
+        brand = obj.optString("brand").trim(),
+        tag = tag.ifEmpty { "el" },
+        role = obj.optString("role").trim(),
+        name = obj.optString("name").trim(),
+        selector = selector.ifEmpty { tag.ifEmpty { "el" } },
+        textExcerpt = obj.optString("text_excerpt").trim(),
+        x = obj.optInt("x", 0),
+        y = obj.optInt("y", 0),
+        width = obj.optInt("width", 0),
+        height = obj.optInt("height", 0),
+        thumbnailBase64 = obj.optString("thumbnail_base64").trim(),
+        timestampMs = obj.optLong("timestamp_ms", 0L),
+    )
+}
+
+internal fun formatPickedElementsBlock(elements: List<PickedBrowserElement>): String {
+    if (elements.isEmpty()) return ""
+    val sb = StringBuilder()
+    sb.append("[Modex Picked Element]\n")
+    sb.append("The user picked these DOM element(s) from the live browser tab(s). Target the exact selector(s) below:\n")
+    elements.forEach { el ->
+        val quotedSel = JSONObject.quote(el.selector)
+        val quotedName = JSONObject.quote(el.name)
+        val quotedText = JSONObject.quote(el.textExcerpt.take(120))
+        sb.append("- tab_id=").append(el.tabId.ifBlank { "unknown" })
+            .append(" tag=").append(el.tag.ifBlank { "el" })
+        if (el.role.isNotBlank()) sb.append(" role=").append(el.role)
+        sb.append(" selector=").append(quotedSel)
+            .append(" name=").append(quotedName)
+            .append(" coords=").append(el.x).append(",").append(el.y)
+            .append(" size=").append(el.width).append("x").append(el.height)
+        if (el.textExcerpt.isNotBlank()) sb.append(" text=").append(quotedText)
+        sb.append('\n')
+    }
+    return sb.toString().trimEnd()
+}
+
+internal fun appendPickedElementsBlock(text: String, elements: List<PickedBrowserElement>): String {
+    if (elements.isEmpty()) return text
+    val block = formatPickedElementsBlock(elements)
+    val trimmed = text.trimEnd()
+    return if (trimmed.isEmpty()) block else "$trimmed\n\n$block"
+}
+
 internal data class ParsedBrowserTargetPrompt(
     val cleanText: String,
     val tabs: List<TaggedBrowserTab>,
+    val pickedElements: List<PickedBrowserElement> = emptyList(),
 )
 
 internal fun compactBrowserHost(url: String): String {
@@ -111,9 +197,14 @@ internal fun browserTabDisplayName(title: String, url: String = "", fallback: St
 internal fun compactBrowserTabSubtitle(scope: String, url: String): String =
     listOf(scope.trim(), compactBrowserHost(url)).filter { it.isNotEmpty() }.joinToString(" · ")
 
-private val browserTargetBlockRegex = Regex("""\r?\n*\[Modex Browser Target\]\r?\n([\s\S]*)$""")
+private val browserTargetBlockRegex = Regex("""\r?\n*\[Modex Browser Target\]\r?\n([\s\S]*?)(?=\r?\n*\[Modex Picked Element\]\r?\n|$)""")
+private val pickedElementBlockRegex = Regex("""\r?\n*\[Modex Picked Element\]\r?\n([\s\S]*?)(?=\r?\n*\[Modex Browser Target\]\r?\n|$)""")
 private val browserTargetLineRegex = Regex(
     """^- (@tab:[^\s]+)\s*->\s*tab_id=([^\s]+)\s+source=([^\s]+)(?:\s+brand=([^\s]+))?\s+title=("(?:\\.|[^"\\])*")\s+url=(\S*)""",
+    RegexOption.MULTILINE,
+)
+private val pickedElementLineRegex = Regex(
+    """^- tab_id=([^\s]+)\s+tag=([^\s]+)(?:\s+role=([^\s]+))?\s+selector=("(?:\\.|[^"\\])*")\s+name=("(?:\\.|[^"\\])*")\s+coords=(-?\d+),(-?\d+)\s+size=(\d+)x(\d+)(?:\s+text=("(?:\\.|[^"\\])*"))?""",
     RegexOption.MULTILINE,
 )
 
@@ -128,26 +219,73 @@ private fun unquoteTargetTitle(rawQuoted: String): String {
 }
 
 internal fun parseBrowserTargetBlock(rawText: String): ParsedBrowserTargetPrompt {
-    if (rawText.isEmpty() || !rawText.contains("[Modex Browser Target]")) {
-        return ParsedBrowserTargetPrompt(rawText, emptyList())
+    val hasTarget = rawText.contains("[Modex Browser Target]")
+    val hasPicked = rawText.contains("[Modex Picked Element]")
+    if (rawText.isEmpty() || (!hasTarget && !hasPicked)) {
+        return ParsedBrowserTargetPrompt(rawText, emptyList(), emptyList())
     }
-    val blockMatch = browserTargetBlockRegex.find(rawText)
-        ?: return ParsedBrowserTargetPrompt(rawText, emptyList())
-    val blockBody = blockMatch.groupValues[1]
-    val tabs = browserTargetLineRegex.findAll(blockBody).map { m ->
-        val marker = m.groupValues[1]
-        val tabId = m.groupValues[2]
-        val source = m.groupValues[3]
-        val explicitBrand = m.groupValues[4].trim().lowercase()
-        val brand = explicitBrand.ifEmpty { if (source == "extension") "chrome" else "internal" }
-        val title = unquoteTargetTitle(m.groupValues[5])
-        val url = m.groupValues[6]
-        TaggedBrowserTab(tabId = tabId, source = source, brand = brand, title = title, url = url, marker = marker)
-    }.toList()
-    if (tabs.isEmpty()) {
-        return ParsedBrowserTargetPrompt(rawText, emptyList())
+    var working = rawText
+    val tabs = mutableListOf<TaggedBrowserTab>()
+    val picked = mutableListOf<PickedBrowserElement>()
+    if (hasTarget) {
+        browserTargetBlockRegex.findAll(working).toList().forEach { blockMatch ->
+            val blockTabs = browserTargetLineRegex.findAll(blockMatch.groupValues[1]).map { m ->
+                val marker = m.groupValues[1]
+                val tabId = m.groupValues[2]
+                val source = m.groupValues[3]
+                val explicitBrand = m.groupValues[4].trim().lowercase()
+                val brand = explicitBrand.ifEmpty { if (source == "extension") "chrome" else "internal" }
+                val title = unquoteTargetTitle(m.groupValues[5])
+                val url = m.groupValues[6]
+                TaggedBrowserTab(tabId = tabId, source = source, brand = brand, title = title, url = url, marker = marker)
+            }.toList()
+            if (blockTabs.isNotEmpty()) {
+                tabs.addAll(blockTabs)
+            }
+        }
+        if (tabs.isNotEmpty()) {
+            working = browserTargetBlockRegex.replace(working, "")
+        }
     }
-    var clean = rawText.substring(0, blockMatch.range.first)
+    if (hasPicked) {
+        pickedElementBlockRegex.findAll(working).toList().forEachIndexed { bIdx, blockMatch ->
+            val blockPicked = pickedElementLineRegex.findAll(blockMatch.groupValues[1]).mapIndexed { idx, m ->
+                val tabId = m.groupValues[1]
+                val tag = m.groupValues[2]
+                val role = m.groupValues[3]
+                val selector = unquoteTargetTitle(m.groupValues[4])
+                val name = unquoteTargetTitle(m.groupValues[5])
+                val x = m.groupValues[6].toIntOrNull() ?: 0
+                val y = m.groupValues[7].toIntOrNull() ?: 0
+                val w = m.groupValues[8].toIntOrNull() ?: 0
+                val h = m.groupValues[9].toIntOrNull() ?: 0
+                val textExcerpt = m.groupValues[10].takeIf { it.isNotEmpty() }?.let(::unquoteTargetTitle).orEmpty()
+                PickedBrowserElement(
+                    id = "parsed-$bIdx-$idx-${selector.hashCode()}",
+                    tabId = tabId,
+                    tag = tag,
+                    role = role,
+                    name = name,
+                    selector = selector,
+                    textExcerpt = textExcerpt,
+                    x = x,
+                    y = y,
+                    width = w,
+                    height = h,
+                )
+            }.toList()
+            if (blockPicked.isNotEmpty()) {
+                picked.addAll(blockPicked)
+            }
+        }
+        if (picked.isNotEmpty()) {
+            working = pickedElementBlockRegex.replace(working, "")
+        }
+    }
+    if (tabs.isEmpty() && picked.isEmpty()) {
+        return ParsedBrowserTargetPrompt(rawText, emptyList(), emptyList())
+    }
+    var clean = working
     for (tab in tabs) {
         if (tab.marker.isNotEmpty()) {
             val markerRegex = Regex("""(^|\s)${Regex.escape(tab.marker)}(?=\s|$)""")
@@ -158,7 +296,7 @@ internal fun parseBrowserTargetBlock(rawText: String): ParsedBrowserTargetPrompt
         .replace(Regex("""(?m)^[ \t]+"""), "")
         .replace(Regex(""" {2,}"""), " ")
         .trim()
-    return ParsedBrowserTargetPrompt(clean, tabs)
+    return ParsedBrowserTargetPrompt(clean, tabs, picked)
 }
 
 @Immutable
@@ -474,6 +612,8 @@ internal data class ComputerUseUiState(
     val browserConnectNotice: String = "",
     val mcpRegisterNotice: String = "",
     val hasLoadedStatus: Boolean = false,
+    val pickedElements: List<PickedBrowserElement> = emptyList(),
+    val pickingElement: Boolean = false,
 )
 
 @Immutable
@@ -501,6 +641,9 @@ internal data class ComputerUseBindings(
     val onCloseBrowserTab: (String) -> Unit = {},
     val onClearBrowserProfile: () -> Unit = {},
     val onSetViewSource: (String, String) -> Unit = { _, _ -> },
+    val onPickBrowserElement: (Int, Int, String) -> Unit = { _, _, _ -> },
+    val onRemovePickedElement: (String) -> Unit = {},
+    val onClearPickedElements: () -> Unit = {},
     val onDismissTakeoverAlert: () -> Unit = {},
     val onOpenComputerView: () -> Unit = {},
     val onOpenHostSettings: () -> Unit = {},
