@@ -96,6 +96,9 @@ async function pushTabsSnapshot() {
 }
 
 function scheduleTabsSnapshot() {
+  if (!nativePort && !reconnectTimer) {
+    connectNativeHost();
+  }
   if (snapshotTimer) clearTimeout(snapshotTimer);
   snapshotTimer = setTimeout(() => {
     snapshotTimer = null;
@@ -369,6 +372,10 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     }
     switch (msg.type) {
       case 'get_popup_state': {
+        if (!nativePort) {
+          reconnectDelayMs = 1000;
+          connectNativeHost();
+        }
         const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
         const sharedTabs = [];
         for (const tabId of new Set([...sharedTabIds, ...attachedTabIds])) {

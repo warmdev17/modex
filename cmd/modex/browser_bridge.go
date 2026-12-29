@@ -103,6 +103,20 @@ func bridgeNativeMessaging(ctx context.Context, stdin io.Reader, stdout io.Write
 	}
 }
 
+// resolveComputerUseStateDir maps a supervisor state directory (e.g. ~/.local/state/modex-phone)
+// to the agent-chats subdirectory where modex-host binds computeruse.sock and browser-bridge.sock.
+// If the input already ends in "agent-chats", it is returned as-is.
+func resolveComputerUseStateDir(supervisorStateDir string) string {
+	clean := filepath.Clean(strings.TrimSpace(supervisorStateDir))
+	if clean == "" || clean == "." {
+		return ""
+	}
+	if filepath.Base(clean) == "agent-chats" {
+		return clean
+	}
+	return filepath.Join(clean, "agent-chats")
+}
+
 func runBrowserBridge(ctx context.Context, args []string, deps wrapperDeps) error {
 	fs := flag.NewFlagSet("modex __browser-bridge", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
@@ -117,11 +131,18 @@ func runBrowserBridge(ctx context.Context, args []string, deps wrapperDeps) erro
 
 	sockPath := strings.TrimSpace(*sockFlag)
 	if sockPath == "" {
+		if strings.TrimSpace(*stateDir) == "" {
+			if env := strings.TrimSpace(os.Getenv("MODEX_AGENT_STATE_DIR")); env != "" {
+				sockPath = computeruse.BrowserBridgeSocketPath(env)
+			}
+		}
+	}
+	if sockPath == "" {
 		resolvedState, err := deps.stateDirFn(strings.TrimSpace(*stateDir))
 		if err != nil {
 			return err
 		}
-		sockPath = computeruse.BrowserBridgeSocketPath(resolvedState)
+		sockPath = computeruse.BrowserBridgeSocketPath(resolveComputerUseStateDir(resolvedState))
 	}
 	if sockPath == "" {
 		return errors.New("browser bridge socket path is required")
@@ -177,7 +198,8 @@ func runBrowserInstallExtension(args []string, deps wrapperDeps) error {
 	} else if abs, aerr := filepath.Abs(modexExe); aerr == nil {
 		modexExe = abs
 	}
-	sockPath := computeruse.BrowserBridgeSocketPath(stateDir)
+	agentStateDir := resolveComputerUseStateDir(stateDir)
+	sockPath := computeruse.BrowserBridgeSocketPath(agentStateDir)
 	wrapperPath, err := writeBrowserBridgeWrapper(stateDir, modexExe, sockPath)
 	if err != nil {
 		return err
@@ -218,6 +240,7 @@ func runBrowserInstallExtension(args []string, deps wrapperDeps) error {
 	fmt.Fprintf(deps.stdout, "Installed Modex Browser Companion native host (%s)\n", nativeMessagingHostName)
 	fmt.Fprintf(deps.stdout, "  Extension ID : %s\n", extID)
 	fmt.Fprintf(deps.stdout, "  Bridge script: %s\n", wrapperPath)
+	fmt.Fprintf(deps.stdout, "  Socket       : %s\n", sockPath)
 	for _, p := range written {
 		fmt.Fprintf(deps.stdout, "  Manifest     : %s\n", p)
 	}

@@ -3,7 +3,11 @@ package main
 import (
 	"bytes"
 	"context"
+	"io"
 	"net"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -28,19 +32,23 @@ func TestBridgeNativeMessagingDuplex(t *testing.T) {
 	defer c1.Close()
 	defer c2.Close()
 
-	var stdin bytes.Buffer
-	req := []byte(`{"type":"tabs_snapshot","tabs":[]}`)
-	if err := writeNativeMessage(&stdin, req); err != nil {
-		t.Fatal(err)
-	}
-	var stdout bytes.Buffer
+	stdinR, stdinW := io.Pipe()
+	defer stdinW.Close()
+	stdoutR, stdoutW := io.Pipe()
+	defer stdoutR.Close()
 
+	req := []byte(`{"type":"tabs_snapshot","tabs":[]}`)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
 	done := make(chan error, 1)
 	go func() {
-		done <- bridgeNativeMessaging(ctx, &stdin, &stdout, c1)
+		defer stdoutW.Close()
+		done <- bridgeNativeMessaging(ctx, stdinR, stdoutW, c1)
+	}()
+
+	go func() {
+		_ = writeNativeMessage(stdinW, req)
 	}()
 
 	buf := make([]byte, 256)
@@ -52,16 +60,39 @@ func TestBridgeNativeMessagingDuplex(t *testing.T) {
 		t.Fatalf("expected newline-delimited req, got %q", string(buf[:n]))
 	}
 	reply := []byte(`{"type":"pong"}`)
-	if _, err := c2.Write(append(reply, '\n')); err != nil {
-		t.Fatalf("peer write: %v", err)
-	}
-	_ = c2.Close()
-	<-done
+	go func() {
+		_, _ = c2.Write(append(reply, '\n'))
+		_ = c2.Close()
+	}()
 
-	if stdout.Len() > 0 {
-		outMsg, err := readNativeMessage(&stdout)
-		if err != nil || !bytes.Equal(outMsg, reply) {
-			t.Fatalf("unexpected stdout frame: %q err=%v", outMsg, err)
-		}
+	outMsg, err := readNativeMessage(stdoutR)
+	if err != nil || !bytes.Equal(outMsg, reply) {
+		t.Fatalf("unexpected stdout frame: %q err=%v", outMsg, err)
+	}
+	_ = stdinW.Close()
+	<-done
+}
+
+func TestResolveComputerUseStateDirAndWrapper(t *testing.T) {
+	want := filepath.Join("/tmp", "modex-phone", "agent-chats")
+	if got := resolveComputerUseStateDir(filepath.Join("/tmp", "modex-phone")); got != want {
+		t.Fatalf("supervisor dir: got %q want %q", got, want)
+	}
+	if got := resolveComputerUseStateDir(want); got != want {
+		t.Fatalf("agent-chats dir: got %q want %q", got, want)
+	}
+
+	tmp := t.TempDir()
+	sock := filepath.Join(tmp, "agent-chats", "browser-bridge.sock")
+	wrapper, err := writeBrowserBridgeWrapper(tmp, "/usr/local/bin/modex", sock)
+	if err != nil {
+		t.Fatalf("writeBrowserBridgeWrapper: %v", err)
+	}
+	raw, err := os.ReadFile(wrapper)
+	if err != nil {
+		t.Fatalf("read wrapper: %v", err)
+	}
+	if !strings.Contains(string(raw), sock) {
+		t.Fatalf("wrapper %q missing socket path %q", string(raw), sock)
 	}
 }
