@@ -1,0 +1,273 @@
+package dev.modex
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import org.json.JSONObject
+
+@Composable
+internal fun HostComputerCard(
+    connected: Boolean,
+    supported: Boolean,
+    state: ComputerUseUiState,
+    onRefresh: () -> Unit,
+    onUpdateConfig: (JSONObject) -> Unit,
+    onOpenComputerView: () -> Unit,
+    onPanicStop: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (!supported) return
+    val palette = LocalModexPalette.current
+    val context = LocalContext.current
+    val cardShape = RoundedCornerShape(16.dp)
+    val refreshDesc = tr("Refresh Computer Use status", "Làm mới trạng thái Computer Use")
+
+    LaunchedEffect(connected, supported) {
+        if (connected && supported && !state.hasLoadedStatus && !state.loading) {
+            onRefresh()
+        }
+    }
+
+    ModexGlassCard(
+        shape = cardShape,
+        baseColor = palette.mantle,
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                ChatGlyph(
+                    ChatIcon.Computer,
+                    color = if (state.config.enabled) palette.accent else palette.subtext,
+                    glyphSize = 18.dp,
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        tr("Computer Use", "Computer Use"),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.text,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        tr(
+                            "Isolated Linux Xvfb virtual sandbox (off by default)",
+                            "Sandbox ảo Xvfb biệt lập trên Linux (tắt mặc định)",
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.subtext,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Box(modifier = Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                    if (state.loading) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = palette.accent,
+                        )
+                    } else {
+                        IconButton(
+                            onClick = onRefresh,
+                            enabled = connected,
+                            modifier = Modifier.semantics { contentDescription = refreshDesc },
+                        ) {
+                            ChatGlyph(ChatIcon.Refresh, color = palette.subtext, glyphSize = 18.dp)
+                        }
+                    }
+                }
+            }
+
+            if (state.configWarning.isNotBlank()) {
+                Text(
+                    state.configWarning,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.warning,
+                )
+            }
+            if (state.error.isNotBlank()) {
+                Text(
+                    state.error,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.danger,
+                )
+            }
+
+            HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
+
+            SheetSwitchRow(
+                title = tr("Enable Computer Use", "Bật Computer Use"),
+                subtitle = tr(
+                    "Never touches your real desktop or browser profile",
+                    "Không bao giờ chạm vào màn hình hoặc trình duyệt thật",
+                ),
+                checked = state.config.enabled,
+                enabled = connected && !state.busy && state.hasLoadedStatus,
+                onCheckedChange = { enabled ->
+                    onUpdateConfig(JSONObject().put("enabled", enabled))
+                },
+            )
+
+            SheetSwitchRow(
+                title = tr("Use i3 window manager", "Dùng window manager i3"),
+                subtitle = tr(
+                    "Lightweight tiling inside Xvfb when installed",
+                    "Quản lý cửa sổ nhẹ bên trong Xvfb khi máy có sẵn i3",
+                ),
+                checked = state.config.useWindowManager,
+                enabled = connected && !state.busy && state.hasLoadedStatus,
+                onCheckedChange = { wm ->
+                    onUpdateConfig(JSONObject().put("use_window_manager", wm))
+                },
+            )
+
+            if (state.diagnostics.tools.isNotEmpty()) {
+                HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
+                Text(
+                    tr("Tool diagnostics", "Chẩn đoán công cụ"),
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.subtext,
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    state.diagnostics.tools.forEach { tool ->
+                        val dotColor = when {
+                            tool.available -> palette.success
+                            tool.required -> palette.danger
+                            else -> palette.warning
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(dotColor),
+                            )
+                            Text(
+                                tool.name,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.text,
+                                modifier = Modifier.weight(0.35f),
+                                maxLines = 1,
+                            )
+                            Text(
+                                if (tool.available) tool.path.ifBlank { tr("Ready", "Sẵn sàng") }
+                                else tool.installHint.ifBlank { tr("Missing", "Thiếu") },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.subtext,
+                                fontFamily = if (tool.available) FontFamily.Monospace else FontFamily.Default,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(0.65f),
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (state.mcpCommand.isNotBlank()) {
+                HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            tr("Built-in MCP command", "Lệnh MCP tích hợp"),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.subtext,
+                        )
+                        Text(
+                            state.mcpCommand,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = FontFamily.Monospace,
+                            color = palette.subtext,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    val copyDesc = tr("Copy MCP command", "Sao chép lệnh MCP")
+                    IconButton(
+                        onClick = {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            cm?.setPrimaryClip(ClipData.newPlainText("modex-computer-mcp", state.mcpCommand))
+                        },
+                        modifier = Modifier.size(48.dp).semantics { contentDescription = copyDesc },
+                    ) {
+                        ChatGlyph(ChatIcon.Copy, color = palette.accent, glyphSize = 16.dp)
+                    }
+                }
+            }
+
+            val sess = state.session
+            if (sess != null && sess.isLive) {
+                HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
+                Row(
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        "${sess.display.ifBlank { "sandbox" }} · ${sess.state}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (sess.isTakeover) palette.warning else palette.accent,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    TextButton(onClick = onOpenComputerView) {
+                        Text(tr("Open", "Mở"), maxLines = 1)
+                    }
+                    TextButton(
+                        onClick = { onPanicStop(true) },
+                        enabled = !state.busy,
+                    ) {
+                        Text(tr("Stop", "Dừng"), color = palette.danger, maxLines = 1)
+                    }
+                }
+            }
+        }
+    }
+}

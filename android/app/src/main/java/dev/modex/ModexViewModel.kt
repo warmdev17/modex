@@ -282,6 +282,11 @@ class ModexViewModel(application: Application, internal val storageName: String 
         isOrchestratorActionBusy = { orchestratorState.orchestratorRunActionBusy },
         onRequest = { method, params, tag -> request(method, params, tag) },
     )
+    internal val computerState: ComputerUseController = ComputerUseController(
+        isConnected = { connected },
+        isSupported = { backendCapabilities.computerUse },
+        onRequest = { method, params, tag -> request(method, params, tag) },
+    )
     internal val previewState: PreviewStateHolder = PreviewStateHolder(
         PreviewHostBridge(
             scope = viewModelScope,
@@ -438,6 +443,7 @@ class ModexViewModel(application: Application, internal val storageName: String 
     internal val hostUpdateState: HostUpdateUiState get() = hostOps.hostUpdateState
     internal val hostDoctorState: HostDoctorUiState get() = hostOps.hostDoctorState
     internal val hostExtensionsState: HostExtensionsUiState get() = hostOps.hostExtensionsState
+    internal val computerUiState: ComputerUseUiState get() = computerState.uiState
     val orchestratorError: String get() = orchestratorState.orchestratorError
     internal val orchestratorRuns: List<OrchestratorRun> get() = orchestratorState.orchestratorRuns
     val activeOrchestratorRunId: String get() = orchestratorState.activeOrchestratorRunId
@@ -862,6 +868,19 @@ class ModexViewModel(application: Application, internal val storageName: String 
     fun refreshHostExtensions() = hostOps.refreshHostExtensions(selectedWorkspace)
     fun toggleHostMcp(id: String, enabled: Boolean) = hostOps.toggleHostMcp(id, enabled, selectedWorkspace)
     fun toggleHostSkill(id: String, enabled: Boolean) = hostOps.toggleHostSkill(id, enabled, selectedWorkspace)
+    fun refreshComputerStatus() = computerState.refreshStatus()
+    fun updateComputerConfig(patch: JSONObject) = computerState.updateConfig(patch)
+    fun startComputerSandbox() = computerState.startSandbox()
+    fun stopComputerSandbox(reason: String = "") = computerState.stopSandbox(reason)
+    fun launchComputerApp(preset: String, url: String = "") = computerState.launchApp(preset, url)
+    fun fetchComputerFrame(force: Boolean = false) = computerState.fetchFrame(force)
+    fun setComputerWatching(watching: Boolean, paused: Boolean = !watching) = computerState.setWatching(watching, paused)
+    fun sendComputerInput(params: JSONObject) = computerState.sendInput(params)
+    fun setComputerTakeover(active: Boolean, reason: String = "") = computerState.setTakeover(active, reason)
+    fun panicStopComputer(terminate: Boolean = false) = computerState.panicStop(terminate)
+    fun getComputerClipboard() = computerState.clipboardGet()
+    fun setComputerClipboard(text: String) = computerState.clipboardSet(text)
+    fun dismissComputerTakeoverAlert() = computerState.dismissTakeoverAlert()
 
     fun refreshAgentAccounts(refresh: Boolean = false) = orchestratorState.refreshAgentAccounts(refresh)
     fun createAgentAccount(agent: String, label: String) = orchestratorState.createAgentAccount(agent, label)
@@ -963,6 +982,7 @@ class ModexViewModel(application: Application, internal val storageName: String 
         rpcQueue = null
         attachments.cancelActiveOperations()
         hostOps.resetHostReloadState()
+        computerState.resetOnDisconnect()
         previewState.clearJobs()
         failPendingNotificationCallbacksImpl("ViewModel cleared")
         transport?.close()

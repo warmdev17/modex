@@ -194,6 +194,7 @@ internal fun runtimeCapabilities(host: BackendCapabilities, agents: List<ChatAge
         checkpoints = "checkpoints" in keys || host.checkpoints,
         workspaceGit = "workspace_git" in keys || host.workspaceGit,
         previewTunnel = "preview_tunnel" in keys || host.previewTunnel,
+        computerUse = "computer_use" in keys || host.computerUse,
         agentAccounts = host.agentAccounts,
         orchestratorConfig = host.orchestratorConfig,
         orchestratorRuns = host.orchestratorRuns,

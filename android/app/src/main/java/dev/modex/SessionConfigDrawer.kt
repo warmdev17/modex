@@ -174,6 +174,9 @@ internal fun SessionConfigDrawer(
     showPreview: Boolean = false,
     previewBadge: String? = null,
     onOpenPreview: () -> Unit = {},
+    showComputerUse: Boolean = false,
+    computerBadge: String? = null,
+    onOpenComputerUse: () -> Unit = {},
     showHandoffOrchestrator: Boolean = false,
     handoffEnabled: Boolean = false,
     handoffActiveRun: OrchestratorRun? = null,
@@ -407,6 +410,18 @@ internal fun SessionConfigDrawer(
                                     enabled = selected.isNotBlank(),
                                     showChevron = true,
                                     onClick = { onDismiss(); onOpenPreview() },
+                                )
+                            }
+                            if (showComputerUse) {
+                                HorizontalDivider(thickness = 0.5.dp, color = hairline)
+                                SheetActionRow(
+                                    icon = ChatIcon.Computer,
+                                    title = tr("Computer View", "Màn hình máy ảo"),
+                                    subtitle = tr("Isolated Linux Xvfb sandbox & Take Over", "Sandbox Xvfb biệt lập & tiếp quản"),
+                                    value = computerBadge,
+                                    enabled = true,
+                                    showChevron = true,
+                                    onClick = { onDismiss(); onOpenComputerUse() },
                                 )
                             }
                             if (showExportTranscript && selected.isNotBlank() && onShareTranscript != null) {

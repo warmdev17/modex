@@ -41,6 +41,7 @@ internal data class BackendCapabilities(
     val checkpoints: Boolean = false,
     val workspaceGit: Boolean = false,
     val previewTunnel: Boolean = false,
+    val computerUse: Boolean = false,
     val agentAccounts: Boolean = false,
     val orchestratorConfig: Boolean = false,
     val orchestratorRuns: Boolean = false,
@@ -73,6 +74,10 @@ internal data class BackendCapabilities(
         "git/checkout", "git/stash", "git/commit", "git/push" -> workspaceGit
         "snippets/list", "snippets/upsert", "snippets/delete" -> true
         "preview/list", "preview/register", "preview/unregister" -> previewTunnel
+        "computer/status", "computer/config/set", "computer/session/start",
+        "computer/session/stop", "computer/session/launch", "computer/frame",
+        "computer/stream/set", "computer/input", "computer/takeover/set",
+        "computer/panic_stop", "computer/clipboard/get", "computer/clipboard/set" -> computerUse
         "accounts/list", "accounts/create", "accounts/switch", "accounts/delete",
         "accounts/login/start", "accounts/login/cancel" -> agentAccounts
         "orchestrator/config/get", "orchestrator/config/set" -> orchestratorConfig
@@ -164,6 +169,7 @@ internal data class BackendCapabilities(
                 checkpoints = "checkpoints" in keys,
                 workspaceGit = "workspace_git" in keys,
                 previewTunnel = "preview_tunnel" in keys,
+                computerUse = "computer_use" in keys,
                 agentAccounts = "agent_accounts" in keys,
                 orchestratorConfig = "orchestrator_config" in keys,
                 orchestratorRuns = "orchestrator_runs" in keys,

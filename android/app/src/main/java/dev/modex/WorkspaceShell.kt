@@ -99,6 +99,7 @@ internal fun ChatWorkspace(
     checkpoints: WorkspaceCheckpointsBindings = WorkspaceCheckpointsBindings(),
     git: WorkspaceGitBindings = WorkspaceGitBindings(),
     previewBindings: PreviewWorkspaceBindings = PreviewWorkspaceBindings(),
+    computerBindings: ComputerUseBindings = ComputerUseBindings(),
     agentOrchestratorBindings: AgentOrchestratorBindings = AgentOrchestratorBindings(),
     hostReloadBindings: HostReloadBindings = HostReloadBindings(),
     orchestratorWorkspace: OrchestratorWorkspaceState = OrchestratorWorkspaceState(),
@@ -444,6 +445,7 @@ internal fun ChatWorkspace(
         chat = chat,
         runtime = runtime,
         previewBindings = previewBindings,
+        computerBindings = computerBindings,
         orchestratorWorkspace = orchestratorWorkspace,
         activeOrchRunNow = activeOrchRunNow,
         onDismissFocus = { dismissComposerFocus() },
@@ -646,7 +648,7 @@ internal fun ChatWorkspace(
                                             latestSessionMenuOpen -> WorkspaceDrawer.SESSION_MENU
                                             else -> WorkspaceDrawer.NONE
                                         }
-                                        if (activeDrawer == WorkspaceDrawer.NONE && (latestCurrentPane == WorkspacePane.PREVIEW || latestAgentConvOpen)) break
+                                        if (activeDrawer == WorkspaceDrawer.NONE && (latestCurrentPane == WorkspacePane.PREVIEW || latestCurrentPane == WorkspacePane.COMPUTER || latestAgentConvOpen)) break
                                         if (activeDrawer != WorkspaceDrawer.SESSION_MENU && swipeGuard.shouldYield(totalDx)) break
                                         val resolved = resolveWorkspaceSwipeDrawer(
                                             activeDrawer = activeDrawer, totalDx = totalDx, totalDy = totalDy, touchSlop = touchSlop,
@@ -719,6 +721,7 @@ internal fun ChatWorkspace(
                 checkpoints = checkpoints,
                 git = git,
                 previewBindings = previewBindings,
+                computerBindings = computerBindings,
                 agentOrchestratorBindings = agentOrchestratorBindings,
                 hostReloadBindings = hostReloadBindings,
                 orchestratorWorkspace = orchestratorWorkspace,
@@ -827,6 +830,7 @@ internal fun ChatWorkspace(
                 checkpoints = checkpoints,
                 git = git,
                 previewBindings = previewBindings,
+                computerBindings = computerBindings,
                 agentOrchestratorBindings = agentOrchestratorBindings,
                 orchestratorWorkspace = orchestratorWorkspace,
                 agentLabel = agentLabel,
@@ -936,6 +940,7 @@ private fun WorkspaceNavigationEffects(
     chat: WorkspaceChatFeedBindings,
     runtime: WorkspaceRuntimeControlsBindings,
     previewBindings: PreviewWorkspaceBindings,
+    computerBindings: ComputerUseBindings = ComputerUseBindings(),
     orchestratorWorkspace: OrchestratorWorkspaceState,
     activeOrchRunNow: OrchestratorRun?,
     onDismissFocus: () -> Unit,
@@ -947,16 +952,28 @@ private fun WorkspaceNavigationEffects(
     var lastHandledPreviewSentNonce by remember(host) { mutableIntStateOf(previewBindings.annotationSentNonce) }
     var lastHandledPreviewOpenNonce by remember(host) { mutableIntStateOf(previewBindings.openPaneNonce) }
     var lastHandledOrchOpenNonce by remember(host) { mutableIntStateOf(orchestratorWorkspace.openPaneNonce) }
+    var lastHandledComputerOpenNonce by remember(host) { mutableIntStateOf(computerBindings.openPaneNonce) }
     val previewAllowedNow = (selected.isNotBlank() && sessionCapabilities.previewTunnel) ||
         (ui.previewOriginPane == WorkspacePane.ORCHESTRATOR && backendCapabilities.previewTunnel && activeOrchRunNow != null)
 
-    LaunchedEffect(selected, sessionCapabilities.previewTunnel, ui.previewOriginPane, backendCapabilities.previewTunnel, activeOrchRunNow?.id) {
+    LaunchedEffect(computerBindings.openPaneNonce, backendCapabilities.computerUse) {
+        if (computerBindings.openPaneNonce != lastHandledComputerOpenNonce) {
+            lastHandledComputerOpenNonce = computerBindings.openPaneNonce
+            if (backendCapabilities.computerUse) {
+                onDismissFocus()
+                ui.currentPane = WorkspacePane.COMPUTER
+            }
+        }
+    }
+    LaunchedEffect(selected, sessionCapabilities.previewTunnel, ui.previewOriginPane, backendCapabilities.previewTunnel, activeOrchRunNow?.id, backendCapabilities.computerUse) {
         if (ui.currentPane == WorkspacePane.PREVIEW && !previewAllowedNow) ui.currentPane = WorkspacePane.CHAT
+        if (ui.currentPane == WorkspacePane.COMPUTER && !backendCapabilities.computerUse) ui.currentPane = WorkspacePane.CHAT
     }
     LaunchedEffect(ui.currentPane, activeOrchRunNow?.id, ui.previewOriginPane, connection.connected, orchestratorWorkspace.pendingOpenPane) {
         when (ui.currentPane) {
             WorkspacePane.ORCHESTRATOR -> if (activeOrchRunNow != null) orchestratorWorkspace.onBindRunScope(activeOrchRunNow.id)
             WorkspacePane.PREVIEW -> if (ui.previewOriginPane == WorkspacePane.ORCHESTRATOR && activeOrchRunNow != null) orchestratorWorkspace.onBindRunScope(activeOrchRunNow.id)
+            WorkspacePane.COMPUTER -> Unit
             WorkspacePane.CHAT -> if (!orchestratorWorkspace.pendingOpenPane) {
                 ui.previewOriginPane = WorkspacePane.CHAT
                 orchestratorWorkspace.onClearScopes()
@@ -1145,6 +1162,7 @@ private fun WorkspaceMainScaffold(
     onToggleBookmark: ((ChatEntry) -> Unit)? = null,
     pendingMessageJump: Triple<String, String, String>? = null,
     onClearPendingMessageJump: () -> Unit = {},
+    computerBindings: ComputerUseBindings = ComputerUseBindings(),
 ) {
     LaunchedEffect(checkpoints.restoredBanner) {
         val banner = checkpoints.restoredBanner
@@ -1208,6 +1226,13 @@ private fun WorkspaceMainScaffold(
                     onSendAnnotation = previewBindings.onSendAnnotation, onBackToChat = { ui.currentPane = ui.previewOriginPane },
                 )
             }
+            return@Box
+        }
+        if (ui.currentPane == WorkspacePane.COMPUTER && backendCapabilities.computerUse) {
+            ComputerViewPane(
+                bindings = computerBindings,
+                onBack = { ui.currentPane = WorkspacePane.CHAT },
+            )
             return@Box
         }
         if (ui.currentPane == WorkspacePane.ORCHESTRATOR && backendCapabilities.orchestratorRuns) {
@@ -1358,9 +1383,23 @@ private fun WorkspaceMainScaffold(
         val hasPreviewBar = previewBindings.activeTunnel != null && sessionCapabilities.previewTunnel && selected.isNotBlank()
         val hasPreviewSuggestion = previewBindings.autoSuggest && !hasPreviewBar && previewSuggestion != null &&
             sessionCapabilities.previewTunnel && selected.isNotBlank() && connected
-        val effectiveCheckpointSlot: (@Composable () -> Unit)? = if (hasCheckpointBanner || hasPreviewBar || hasPreviewSuggestion) {
+        val hasComputerBanner = computerBindings.supported && (
+            computerBindings.state.takeoverAlert != null ||
+                (computerBindings.state.session?.isLive == true && computerBindings.state.recentActions.isNotEmpty())
+            )
+        val effectiveCheckpointSlot: (@Composable () -> Unit)? = if (hasCheckpointBanner || hasPreviewBar || hasPreviewSuggestion || hasComputerBanner) {
             {
                 Column(Modifier.fillMaxWidth()) {
+                    if (hasComputerBanner) {
+                        ComputerInlineBanner(
+                            bindings = computerBindings.copy(
+                                onOpenComputerView = {
+                                    onDismissFocus()
+                                    ui.currentPane = WorkspacePane.COMPUTER
+                                },
+                            ),
+                        )
+                    }
                     if (hasPreviewBar) {
                         PreviewActiveBar(
                             tunnel = previewBindings.activeTunnel!!,

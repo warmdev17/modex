@@ -615,6 +615,7 @@ internal fun WorkspaceSessionDrawerOverlay(
     composerModelLoading: Boolean = false,
     savedMessagesCount: Int = 0,
     onOpenSavedMessages: (() -> Unit)? = null,
+    computerBindings: ComputerUseBindings = ComputerUseBindings(),
 ) {
     val currentDraggingSessionDrawer by rememberUpdatedState(draggingSessionDrawer)
     val currentSessionDrawerProgress by rememberUpdatedState(sessionDrawerProgressValue)
@@ -729,6 +730,15 @@ internal fun WorkspaceSessionDrawerOverlay(
                     } else {
                         previewBindings.onRefreshTargets()
                     }
+                }
+            },
+            showComputerUse = computerBindings.supported,
+            computerBadge = computerBindings.state.session?.takeIf { it.isLive }?.state,
+            onOpenComputerUse = {
+                onDismissFocus()
+                ui.currentPane = WorkspacePane.COMPUTER
+                if (computerBindings.connected && !computerBindings.state.hasLoadedStatus) {
+                    computerBindings.onRefreshStatus()
                 }
             },
             showHandoffOrchestrator = connection.connected && runtime.backendCapabilities.orchestratorRuns && sessions.selected.isNotBlank(),

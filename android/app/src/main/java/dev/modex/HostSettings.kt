@@ -128,6 +128,12 @@ internal fun HostSettings(
     onRefreshHostExtensions: (() -> Unit)? = null,
     onToggleHostMcp: ((String, Boolean) -> Unit)? = null,
     onToggleHostSkill: ((String, Boolean) -> Unit)? = null,
+    computerSupported: Boolean = false,
+    computerState: ComputerUseUiState = ComputerUseUiState(),
+    onRefreshComputer: (() -> Unit)? = null,
+    onUpdateComputerConfig: ((org.json.JSONObject) -> Unit)? = null,
+    onOpenComputerView: (() -> Unit)? = null,
+    onPanicStopComputer: ((Boolean) -> Unit)? = null,
     onPairComplete: ((String, Connection, ByteArray, Boolean) -> String?)? = null,
 ) {
     val context = LocalContext.current
@@ -639,6 +645,24 @@ internal fun HostSettings(
                     onRefresh = onRefreshHostExtensions,
                     onToggleMcp = onToggleHostMcp,
                     onToggleSkill = onToggleHostSkill,
+                )
+            }
+            if (
+                !newHost &&
+                computerSupported &&
+                onRefreshComputer != null &&
+                onUpdateComputerConfig != null &&
+                onOpenComputerView != null &&
+                onPanicStopComputer != null
+            ) {
+                HostComputerCard(
+                    connected = connected,
+                    supported = computerSupported,
+                    state = computerState,
+                    onRefresh = onRefreshComputer,
+                    onUpdateConfig = onUpdateComputerConfig,
+                    onOpenComputerView = onOpenComputerView,
+                    onPanicStop = onPanicStopComputer,
                 )
             }
             OutlinedTextField(displayName, { displayName = it.take(80); nameError = "" }, label = { Text(if (newHost) tr("Display name (optional)", "Tên hiển thị (tùy chọn)") else tr("Host name", "Tên máy chủ")) },

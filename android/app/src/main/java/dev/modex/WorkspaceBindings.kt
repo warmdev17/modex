@@ -13,6 +13,7 @@ import org.json.JSONObject
 internal enum class WorkspacePane {
     CHAT,
     PREVIEW,
+    COMPUTER,
     ORCHESTRATOR,
 }
 

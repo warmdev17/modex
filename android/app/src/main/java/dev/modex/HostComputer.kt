@@ -1,0 +1,355 @@
+package dev.modex
+
+import androidx.compose.runtime.Immutable
+import org.json.JSONArray
+import org.json.JSONObject
+import kotlin.math.roundToInt
+
+internal val COMPUTER_RPC_METHODS: Set<String> = setOf(
+    "computer/status",
+    "computer/config/set",
+    "computer/session/start",
+    "computer/session/stop",
+    "computer/session/launch",
+    "computer/frame",
+    "computer/stream/set",
+    "computer/input",
+    "computer/takeover/set",
+    "computer/panic_stop",
+    "computer/clipboard/get",
+    "computer/clipboard/set",
+)
+
+internal const val MAX_COMPUTER_ACTIONS = 30
+
+@Immutable
+internal data class ComputerConfig(
+    val enabled: Boolean = false,
+    val width: Int = 1280,
+    val height: Int = 720,
+    val idleTimeoutSec: Int = 900,
+    val maxStepsPerTurn: Int = 60,
+    val rateLimitPerSec: Int = 6,
+    val useWindowManager: Boolean = true,
+    val streamMaxFps: Int = 6,
+    val streamIdleFps: Int = 1,
+    val streamJpegQuality: Int = 68,
+    val maxFrameBytes: Int = 153600,
+)
+
+@Immutable
+internal data class ComputerToolCheck(
+    val name: String,
+    val available: Boolean,
+    val path: String = "",
+    val required: Boolean = false,
+    val installHint: String = "",
+)
+
+@Immutable
+internal data class ComputerDiagnostics(
+    val os: String = "",
+    val ready: Boolean = false,
+    val reason: String = "",
+    val tools: List<ComputerToolCheck> = emptyList(),
+)
+
+@Immutable
+internal data class ComputerAppInfo(
+    val id: String,
+    val preset: String,
+    val executable: String,
+    val label: String,
+    val pid: Int = 0,
+    val url: String = "",
+)
+
+@Immutable
+internal data class ComputerSessionInfo(
+    val id: String,
+    val mode: String = "virtual_sandbox",
+    val state: String = "stopped",
+    val display: String = "",
+    val width: Int = 1280,
+    val height: Int = 720,
+    val leaseOwner: String = "none",
+    val windowManager: String = "",
+    val actionCount: Int = 0,
+    val stepCount: Int = 0,
+    val viewerCount: Int = 0,
+    val streamPaused: Boolean = true,
+    val takeoverReason: String = "",
+    val apps: List<ComputerAppInfo> = emptyList(),
+) {
+    val isLive: Boolean get() = state.isNotBlank() && state != "stopped"
+    val isTakeover: Boolean get() = state == "takeover"
+    val isFrozen: Boolean get() = state == "frozen"
+}
+
+@Immutable
+internal data class ComputerFrame(
+    val seq: Long,
+    val sessionId: String,
+    val mimeType: String = "image/jpeg",
+    val width: Int = 1280,
+    val height: Int = 720,
+    val dataBase64: String,
+    val byteSize: Int = 0,
+    val timestampMs: Long = 0L,
+)
+
+@Immutable
+internal data class ComputerActionEvent(
+    val seq: Long,
+    val sessionId: String,
+    val actor: String,
+    val kind: String,
+    val x: Int = -1,
+    val y: Int = -1,
+    val summary: String,
+    val thumbnailBase64: String = "",
+    val timestampMs: Long = 0L,
+)
+
+@Immutable
+internal data class ComputerTakeoverAlert(
+    val sessionId: String,
+    val reason: String,
+    val timestampMs: Long = 0L,
+)
+
+@Immutable
+internal data class ComputerUseUiState(
+    val loading: Boolean = false,
+    val busy: Boolean = false,
+    val error: String = "",
+    val configWarning: String = "",
+    val config: ComputerConfig = ComputerConfig(),
+    val diagnostics: ComputerDiagnostics = ComputerDiagnostics(),
+    val session: ComputerSessionInfo? = null,
+    val mcpCommand: String = "",
+    val frame: ComputerFrame? = null,
+    val recentActions: List<ComputerActionEvent> = emptyList(),
+    val takeoverAlert: ComputerTakeoverAlert? = null,
+    val watching: Boolean = false,
+    val lastClipboardText: String = "",
+    val hasLoadedStatus: Boolean = false,
+)
+
+@Immutable
+internal data class ComputerUseBindings(
+    val supported: Boolean = false,
+    val connected: Boolean = false,
+    val state: ComputerUseUiState = ComputerUseUiState(),
+    val onRefreshStatus: () -> Unit = {},
+    val onUpdateConfig: (JSONObject) -> Unit = {},
+    val onStartSandbox: () -> Unit = {},
+    val onStopSandbox: (String) -> Unit = {},
+    val onLaunchApp: (String, String) -> Unit = { _, _ -> },
+    val onFetchFrame: (Boolean) -> Unit = {},
+    val onSetWatching: (Boolean, Boolean) -> Unit = { _, _ -> },
+    val onSendInput: (JSONObject) -> Unit = {},
+    val onSetTakeover: (Boolean, String) -> Unit = { _, _ -> },
+    val onPanicStop: (Boolean) -> Unit = {},
+    val onClipboardGet: () -> Unit = {},
+    val onClipboardSet: (String) -> Unit = {},
+    val onDismissTakeoverAlert: () -> Unit = {},
+    val onOpenComputerView: () -> Unit = {},
+    val onOpenHostSettings: () -> Unit = {},
+    val openPaneNonce: Int = 0,
+)
+
+internal fun parseComputerConfig(obj: JSONObject?): ComputerConfig {
+    if (obj == null) return ComputerConfig()
+    return ComputerConfig(
+        enabled = obj.optBoolean("enabled", false),
+        width = obj.optInt("width", 1280),
+        height = obj.optInt("height", 720),
+        idleTimeoutSec = obj.optInt("idle_timeout_sec", 900),
+        maxStepsPerTurn = obj.optInt("max_steps_per_turn", 60),
+        rateLimitPerSec = obj.optInt("rate_limit_per_sec", 6),
+        useWindowManager = obj.optBoolean("use_window_manager", true),
+        streamMaxFps = obj.optInt("stream_max_fps", 6),
+        streamIdleFps = obj.optInt("stream_idle_fps", 1),
+        streamJpegQuality = obj.optInt("stream_jpeg_quality", 68),
+        maxFrameBytes = obj.optInt("max_frame_bytes", 153600),
+    )
+}
+
+internal fun parseComputerDiagnostics(obj: JSONObject?): ComputerDiagnostics {
+    if (obj == null) return ComputerDiagnostics()
+    val arr = obj.optJSONArray("tools") ?: JSONArray()
+    val tools = buildList {
+        for (i in 0 until arr.length()) {
+            val t = arr.optJSONObject(i) ?: continue
+            val name = t.optString("name").trim()
+            if (name.isEmpty()) continue
+            add(
+                ComputerToolCheck(
+                    name = name,
+                    available = t.optBoolean("available", false),
+                    path = t.optString("path").trim(),
+                    required = t.optBoolean("required", false),
+                    installHint = t.optString("install_hint").trim(),
+                ),
+            )
+        }
+    }
+    return ComputerDiagnostics(
+        os = obj.optString("os").trim(),
+        ready = obj.optBoolean("ready", false),
+        reason = obj.optString("reason").trim(),
+        tools = tools,
+    )
+}
+
+internal fun parseComputerSession(obj: JSONObject?): ComputerSessionInfo? {
+    if (obj == null) return null
+    val id = obj.optString("id").trim()
+    if (id.isEmpty()) return null
+    val state = obj.optString("state").trim().ifEmpty { "stopped" }
+    val appsArr = obj.optJSONArray("apps") ?: JSONArray()
+    val apps = buildList {
+        for (i in 0 until appsArr.length()) {
+            val a = appsArr.optJSONObject(i) ?: continue
+            val aid = a.optString("id").trim()
+            if (aid.isEmpty()) continue
+            add(
+                ComputerAppInfo(
+                    id = aid,
+                    preset = a.optString("preset").trim(),
+                    executable = a.optString("executable").trim(),
+                    label = a.optString("label").trim(),
+                    pid = a.optInt("pid", 0),
+                    url = a.optString("url").trim(),
+                ),
+            )
+        }
+    }
+    return ComputerSessionInfo(
+        id = id,
+        mode = obj.optString("mode", "virtual_sandbox").trim(),
+        state = state,
+        display = obj.optString("display").trim(),
+        width = obj.optInt("width", 1280),
+        height = obj.optInt("height", 720),
+        leaseOwner = obj.optString("lease_owner", "none").trim(),
+        windowManager = obj.optString("window_manager").trim(),
+        actionCount = obj.optInt("action_count", 0),
+        stepCount = obj.optInt("step_count", 0),
+        viewerCount = obj.optInt("viewer_count", 0),
+        streamPaused = obj.optBoolean("stream_paused", true),
+        takeoverReason = obj.optString("takeover_reason").trim(),
+        apps = apps,
+    )
+}
+
+internal fun parseComputerFrame(obj: JSONObject?): ComputerFrame? {
+    if (obj == null) return null
+    val b64 = obj.optString("data_base64").trim()
+    if (b64.isEmpty()) return null
+    return ComputerFrame(
+        seq = obj.optLong("seq", 0L),
+        sessionId = obj.optString("session_id").trim(),
+        mimeType = obj.optString("mime_type", "image/jpeg").trim().ifEmpty { "image/jpeg" },
+        width = obj.optInt("width", 1280),
+        height = obj.optInt("height", 720),
+        dataBase64 = b64,
+        byteSize = obj.optInt("byte_size", 0),
+        timestampMs = obj.optLong("timestamp_ms", 0L),
+    )
+}
+
+internal fun parseComputerActionEvent(obj: JSONObject?): ComputerActionEvent? {
+    if (obj == null) return null
+    val seq = obj.optLong("seq", -1L)
+    if (seq < 0L) return null
+    return ComputerActionEvent(
+        seq = seq,
+        sessionId = obj.optString("session_id").trim(),
+        actor = obj.optString("actor", "agent").trim(),
+        kind = obj.optString("kind").trim(),
+        x = obj.optInt("x", -1),
+        y = obj.optInt("y", -1),
+        summary = obj.optString("summary").trim(),
+        thumbnailBase64 = obj.optString("thumbnail_base64").trim(),
+        timestampMs = obj.optLong("timestamp_ms", 0L),
+    )
+}
+
+internal fun parseComputerTakeoverAlert(obj: JSONObject?): ComputerTakeoverAlert? {
+    if (obj == null) return null
+    val reason = obj.optString("reason").trim().ifEmpty { "Human assistance requested" }
+    return ComputerTakeoverAlert(
+        sessionId = obj.optString("session_id").trim(),
+        reason = reason,
+        timestampMs = obj.optLong("timestamp_ms", 0L),
+    )
+}
+
+internal fun parseComputerStatus(obj: JSONObject?): ComputerUseUiState? {
+    if (obj == null) return null
+    val cfgObj = obj.optJSONObject("config") ?: return null
+    val diagObj = obj.optJSONObject("diagnostics") ?: return null
+    val actionsArr = obj.optJSONArray("recent_actions") ?: JSONArray()
+    val actions = buildList {
+        for (i in 0 until actionsArr.length()) {
+            parseComputerActionEvent(actionsArr.optJSONObject(i))?.let(::add)
+        }
+    }.takeLast(MAX_COMPUTER_ACTIONS)
+    val mcpObj = obj.optJSONObject("mcp_command")
+    val mcpCmd = if (mcpObj != null) {
+        val cmd = mcpObj.optString("command").trim()
+        val argsArr = mcpObj.optJSONArray("args") ?: JSONArray()
+        val args = (0 until argsArr.length()).mapNotNull { argsArr.optString(it).takeIf(String::isNotBlank) }
+        if (cmd.isNotEmpty()) (listOf(cmd) + args).joinToString(" ") else ""
+    } else ""
+    val sess = parseComputerSession(obj.optJSONObject("session"))?.takeIf { it.isLive }
+    return ComputerUseUiState(
+        config = parseComputerConfig(cfgObj),
+        configWarning = obj.optString("config_warning").trim(),
+        diagnostics = parseComputerDiagnostics(diagObj),
+        session = sess,
+        mcpCommand = mcpCmd,
+        recentActions = actions,
+        hasLoadedStatus = true,
+    )
+}
+
+/**
+ * Maps a raw tap coordinate inside a [ContentScale.Fit] viewport into normalized 0..1000
+ * coordinates of the underlying frame. Returns null if the tap lands on letterbox bars.
+ */
+internal fun mapViewportTapToNorm(
+    tapX: Float,
+    tapY: Float,
+    viewWidth: Float,
+    viewHeight: Float,
+    frameWidth: Int,
+    frameHeight: Int,
+): Pair<Int, Int>? {
+    if (viewWidth <= 0f || viewHeight <= 0f || frameWidth <= 0 || frameHeight <= 0) return null
+    val viewAspect = viewWidth / viewHeight
+    val frameAspect = frameWidth.toFloat() / frameHeight.toFloat()
+    val drawW: Float
+    val drawH: Float
+    val offsetX: Float
+    val offsetY: Float
+    if (viewAspect > frameAspect) {
+        drawH = viewHeight
+        drawW = viewHeight * frameAspect
+        offsetX = (viewWidth - drawW) * 0.5f
+        offsetY = 0f
+    } else {
+        drawW = viewWidth
+        drawH = viewWidth / frameAspect
+        offsetX = 0f
+        offsetY = (viewHeight - drawH) * 0.5f
+    }
+    if (tapX < offsetX || tapX > offsetX + drawW || tapY < offsetY || tapY > offsetY + drawH) {
+        return null
+    }
+    val nx = (((tapX - offsetX) / drawW) * 1000f).roundToInt().coerceIn(0, 1000)
+    val ny = (((tapY - offsetY) / drawH) * 1000f).roundToInt().coerceIn(0, 1000)
+    return nx to ny
+}
