@@ -117,6 +117,13 @@ export function useModexStore() {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const toastSeqRef = useRef(1);
   const toastTimersRef = useRef<Map<number, number>>(new Map());
+  const computerListenersRef = useRef<Set<(ev: HubEventMsg) => void>>(new Set());
+  const subscribeComputerEvents = useCallback((listener: (ev: HubEventMsg) => void) => {
+    computerListenersRef.current.add(listener);
+    return () => {
+      computerListenersRef.current.delete(listener);
+    };
+  }, []);
 
   const dismissToast = useCallback((id: number) => {
     const timer = toastTimersRef.current.get(id);
@@ -945,6 +952,12 @@ export function useModexStore() {
 
   const handleHubEvent = useCallback(
     (ev: HubEventMsg, wsClient: ModexWSClient) => {
+      if (ev.event.startsWith('computer/')) {
+        for (const fn of computerListenersRef.current) {
+          fn(ev);
+        }
+        return;
+      }
       dispatchHubEvent(ev, wsClient, {
         activeThreadRef,
         loadingThreadRef,
@@ -1791,6 +1804,10 @@ export function useModexStore() {
       (Array.isArray(hubStatus.ready?.capabilities) &&
         hubStatus.ready.capabilities.includes('preview_tunnel')) ||
       agents.some((a) => a.capabilities.includes('preview_tunnel')),
+    computerSupported:
+      Array.isArray(hubStatus.ready?.capabilities) &&
+      hubStatus.ready.capabilities.includes('computer_use'),
+    subscribeComputerEvents,
     previewCodeUpdatedNonce,
     previewTurnCompletedNonce,
     interruptTurn: threadActions.interruptTurn,

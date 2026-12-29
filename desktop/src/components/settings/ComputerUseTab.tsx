@@ -1,0 +1,294 @@
+import { useEffect, useState } from 'react';
+import { Copy, ExternalLink, Monitor, OctagonX, RefreshCw } from 'lucide-react';
+import type { Dict } from '../../i18n/strings';
+import {
+  formatComputerMcpCommand,
+  parseComputerStatus,
+  type ComputerUseConfigPatch,
+  type ComputerUseStatus,
+} from '../../lib/computerUse';
+import type { ModexWSClient } from '../../lib/wsClient';
+
+interface ComputerUseTabProps {
+  t: Dict;
+  connected: boolean;
+  client: ModexWSClient | null;
+  computerSupported: boolean;
+  onOpenComputerView?: () => void;
+  onConfigUpdated?: () => void;
+  onToast: (msg: string, isError?: boolean) => void;
+}
+
+export function ComputerUseTab({
+  t,
+  connected,
+  client,
+  computerSupported,
+  onOpenComputerView,
+  onConfigUpdated,
+  onToast,
+}: ComputerUseTabProps) {
+  const [status, setStatus] = useState<ComputerUseStatus | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+
+  const load = async () => {
+    if (!client || !connected || !computerSupported) return;
+    setLoading(true);
+    try {
+      const res = await client.call<unknown>('computer/status', {});
+      setStatus(parseComputerStatus(res));
+      setError('');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    void load();
+  }, [client, computerSupported, connected]);
+
+  const applyPatch = async (patch: ComputerUseConfigPatch) => {
+    if (!client || !connected || !computerSupported) return;
+    setSaving(true);
+    try {
+      await client.call('computer/config/set', { ...patch });
+      await load();
+      onConfigUpdated?.();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setError(msg);
+      onToast(msg, true);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handlePanicStop = async () => {
+    if (!client || !connected) return;
+    setSaving(true);
+    try {
+      await client.call('computer/panic_stop', { terminate: true });
+      await load();
+      onConfigUpdated?.();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), true);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  if (!computerSupported) {
+    return (
+      <div className="mx-settings-pane">
+        <div className="mx-settings-card">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <Monitor size={18} style={{ color: 'var(--mx-subtext)' }} />
+            <div>
+              <div style={{ fontWeight: 600 }}>{t.computerViewTitle}</div>
+              <div style={{ fontSize: 12.5, color: 'var(--mx-subtext)', marginTop: 2 }}>
+                {t.computerUseUnsupportedHost}
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const cfg = status?.config;
+  const diag = status?.diagnostics;
+  const sess = status?.session;
+  const mcpCmd = formatComputerMcpCommand(status?.mcp_command);
+
+  return (
+    <div className="mx-settings-pane" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+      <div className="mx-settings-card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+            <Monitor size={18} style={{ color: cfg?.enabled ? 'var(--mx-accent)' : 'var(--mx-subtext)', flexShrink: 0 }} />
+            <div style={{ minWidth: 0 }}>
+              <div style={{ fontWeight: 600 }}>{t.computerUseEnableLabel}</div>
+              <div style={{ fontSize: 12, color: 'var(--mx-subtext)', marginTop: 2 }}>
+                {t.computerUseEnableHint}
+              </div>
+            </div>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+            <button
+              type="button"
+              className="mx-btn mx-btn-icon"
+              onClick={() => void load()}
+              disabled={loading || !connected}
+              aria-label={t.refresh}
+              title={t.refresh}
+            >
+              <RefreshCw size={15} className={loading ? 'mx-spin' : ''} />
+            </button>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={Boolean(cfg?.enabled)}
+              aria-label={t.computerUseEnableLabel}
+              className={`mx-switch${cfg?.enabled ? ' on' : ''}`}
+              disabled={!cfg || saving || !connected}
+              onClick={() => void applyPatch({ enabled: !cfg?.enabled })}
+            >
+              <span className="mx-switch-thumb" />
+            </button>
+          </div>
+        </div>
+
+        {status?.config_warning && (
+          <div className="mx-callout warn" style={{ fontSize: 12 }}>
+            {status.config_warning}
+          </div>
+        )}
+        {error && (
+          <div className="mx-callout err" style={{ fontSize: 12 }}>
+            {error}
+          </div>
+        )}
+
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+          <div>
+            <div style={{ fontSize: 13, fontWeight: 500 }}>{t.computerUseWmLabel}</div>
+            <div style={{ fontSize: 12, color: 'var(--mx-subtext)' }}>{t.computerUseWmHint}</div>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={Boolean(cfg?.use_window_manager)}
+            aria-label={t.computerUseWmLabel}
+            className={`mx-switch${cfg?.use_window_manager ? ' on' : ''}`}
+            disabled={!cfg || saving || !connected}
+            onClick={() => void applyPatch({ use_window_manager: !cfg?.use_window_manager })}
+          >
+            <span className="mx-switch-thumb" />
+          </button>
+        </div>
+
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12 }}>
+          <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12, color: 'var(--mx-subtext)' }}>
+            {t.computerUseIdleTimeout}
+            <select
+              className="mx-input"
+              aria-label={t.computerUseIdleTimeout}
+              value={cfg?.idle_timeout_sec ?? 900}
+              disabled={!cfg || saving}
+              onChange={(e) => void applyPatch({ idle_timeout_sec: Number(e.target.value) })}
+            >
+              <option value={300}>5m</option>
+              <option value={900}>15m</option>
+              <option value={1800}>30m</option>
+              <option value={3600}>60m</option>
+            </select>
+          </label>
+
+          <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12, color: 'var(--mx-subtext)' }}>
+            {t.computerUseStreamFps}
+            <select
+              className="mx-input"
+              aria-label={t.computerUseStreamFps}
+              value={cfg?.stream_max_fps ?? 6}
+              disabled={!cfg || saving}
+              onChange={(e) => void applyPatch({ stream_max_fps: Number(e.target.value) })}
+            >
+              <option value={2}>2 FPS</option>
+              <option value={4}>4 FPS</option>
+              <option value={6}>6 FPS</option>
+              <option value={8}>8 FPS</option>
+            </select>
+          </label>
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+          <span style={{ fontSize: 12, color: 'var(--mx-subtext)' }}>
+            {sess
+              ? `${sess.display || 'sandbox'} · ${sess.width}×${sess.height} · ${sess.state}`
+              : t.computerStateStopped}
+          </span>
+          <div style={{ display: 'flex', gap: 8 }}>
+            {onOpenComputerView && (
+              <button type="button" className="mx-btn mx-btn-sm mx-btn-primary" onClick={onOpenComputerView}>
+                <ExternalLink size={13} />
+                <span>{t.computerViewOpen}</span>
+              </button>
+            )}
+            {sess && (
+              <button
+                type="button"
+                className="mx-btn mx-btn-sm mx-btn-danger"
+                disabled={saving}
+                onClick={() => void handlePanicStop()}
+              >
+                <OctagonX size={13} />
+                <span>{t.computerPanicStop}</span>
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+
+      <div className="mx-settings-card" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+        <div style={{ fontSize: 13, fontWeight: 600 }}>{t.computerUseDiagnostics}</div>
+        {diag?.reason && <div style={{ fontSize: 12, color: 'var(--mx-warn)' }}>{diag.reason}</div>}
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))', gap: 8 }}>
+          {(diag?.tools ?? []).map((tool) => (
+            <div
+              key={tool.name}
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 2,
+                padding: '8px 10px',
+                borderRadius: 12,
+                background: 'var(--mx-surface-soft)',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12.5, fontWeight: 600 }}>
+                <span className={`mx-dot ${tool.available ? 'ok' : tool.required ? 'err' : 'warn'}`} />
+                <span>{tool.name}</span>
+                {tool.required && (
+                  <span style={{ marginLeft: 'auto', fontSize: 10.5, color: 'var(--mx-subtext)' }}>req</span>
+                )}
+              </div>
+              <div
+                className="mono"
+                style={{ fontSize: 11, color: 'var(--mx-subtext)', overflow: 'hidden', textOverflow: 'ellipsis' }}
+                title={tool.available ? tool.path : tool.install_hint}
+              >
+                {tool.available ? tool.path || 'ok' : tool.install_hint || t.unavailable}
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {mcpCmd && (
+        <div className="mx-settings-card" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+            <span style={{ fontSize: 13, fontWeight: 600 }}>{t.computerUseMcpCmd}</span>
+            <button
+              type="button"
+              className="mx-btn mx-btn-sm"
+              onClick={() => {
+                void navigator.clipboard?.writeText(mcpCmd);
+                onToast(t.copied);
+              }}
+            >
+              <Copy size={13} />
+              <span>{t.copy}</span>
+            </button>
+          </div>
+          <code className="mono" style={{ fontSize: 11.5, wordBreak: 'break-all', color: 'var(--mx-subtext)' }}>
+            {mcpCmd}
+          </code>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -1,5 +1,5 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Loader2, ShieldAlert, WifiOff } from 'lucide-react';
+import { Loader2, Monitor, ShieldAlert, WifiOff } from 'lucide-react';
 import { AgentIcon } from './components/icons/BrandIcons';
 import { ChatGlyph } from './components/icons/ChatGlyph';
 import { TopBar } from './components/TopBar';
@@ -15,6 +15,7 @@ import type { GlobalSearchHit } from './lib/globalSearch';
 import type { SettingsTab } from './components/SettingsModal';
 import { useDesktopShortcuts } from './hooks/useDesktopShortcuts';
 import { usePreviewAutoSuggest } from './hooks/usePreviewAutoSuggest';
+import { useComputerUse } from './hooks/useComputerUse';
 import { resolveWorkspaceForFileLink, type ParsedFileLink } from './lib/fileLinks';
 import { matchesKeySpec } from './lib/keybindings';
 import { ANTIGRAVITY_START_MODES, isOrchestratorRunTerminal } from './lib/parsers';
@@ -45,6 +46,9 @@ const appendQuoteInline = (currentDraft: string, quote: string): string => {
 
 const PreviewStudioPane = lazy(() =>
   import('./components/PreviewStudioPane').then((m) => ({ default: m.PreviewStudioPane })),
+);
+const ComputerViewPane = lazy(() =>
+  import('./components/ComputerViewPane').then((m) => ({ default: m.ComputerViewPane })),
 );
 const FileViewerModal = lazy(() =>
   import('./components/FileViewerModal').then((m) => ({ default: m.FileViewerModal })),
@@ -221,6 +225,22 @@ export function App() {
   const [fileViewerSplitPct, setFileViewerSplitPct] = useState(48);
   const [fileViewerMaximized, setFileViewerMaximized] = useState(false);
   const [previewModeReq, setPreviewModeReq] = useState<{ mode: PreviewStudioMode; nonce: number } | null>(null);
+  const [computerOpen, setComputerOpen] = useState(false);
+  const [computerSplitPct, setComputerSplitPct] = useState(46);
+  const [computerMaximized, setComputerMaximized] = useState(false);
+  const computerUse = useComputerUse({
+    client: store.client,
+    connected: store.hubStatus.connected,
+    computerSupported: store.computerSupported,
+    activeHostId: store.activeHostId,
+    panelOpen: computerOpen,
+    subscribeComputerEvents: store.subscribeComputerEvents,
+    onToast: store.pushToast,
+  });
+  const latestComputerAction =
+    computerUse.recentActions.length > 0
+      ? computerUse.recentActions[computerUse.recentActions.length - 1]
+      : null;
   const bodyWrapRef = useRef<HTMLDivElement | null>(null);
   const splitStageRef = useRef<HTMLDivElement | null>(null);
   const splitterDragCleanupRef = useRef<(() => void) | null>(null);
@@ -1068,6 +1088,11 @@ export function App() {
         previewOpen={previewCtrl.previewOpen}
         previewPort={previewCtrl.livePreview?.target.port ?? null}
         onTogglePreview={() => previewCtrl.setPreviewOpen((v) => !v)}
+        computerSupported={store.computerSupported}
+        computerOpen={computerOpen}
+        computerState={computerUse.status?.session?.state ?? null}
+        computerNeedsTakeover={Boolean(computerUse.takeoverAlert)}
+        onToggleComputer={() => setComputerOpen((v) => !v)}
         terminalOpen={store.prefs.terminalOpen}
         onToggleTerminal={toggleTerminal}
         splitPaneOpen={splitOpen}
@@ -1204,6 +1229,86 @@ export function App() {
                 </div>
               )
             )}
+
+            {computerUse.takeoverAlert && (
+              <div
+                className="mx-status-banner warning"
+                style={{
+                  padding: '8px 14px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 10,
+                  fontSize: 12.5,
+                }}
+                role="status"
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                  <Monitor size={14} style={{ flexShrink: 0 }} />
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {store.t.computerTakeoverAlertTitle}: {computerUse.takeoverAlert.reason}
+                  </span>
+                </span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                  <button
+                    type="button"
+                    className="mx-btn mx-btn-sm mx-btn-primary"
+                    onClick={() => {
+                      setComputerOpen(true);
+                      computerUse.dismissTakeoverAlert();
+                    }}
+                  >
+                    <span>{store.t.computerTakeoverOpenBtn}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="mx-btn mx-btn-sm"
+                    onClick={computerUse.dismissTakeoverAlert}
+                  >
+                    <span>{store.t.close}</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {!computerOpen &&
+              computerUse.status?.session &&
+              computerUse.status.session.state !== 'stopped' &&
+              latestComputerAction && (
+                <div className="mx-computer-inline-card" role="status">
+                  {latestComputerAction.thumbnail_base64 && (
+                    <img
+                      src={`data:image/jpeg;base64,${latestComputerAction.thumbnail_base64}`}
+                      alt={latestComputerAction.summary}
+                      className="mx-computer-action-thumb"
+                    />
+                  )}
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ fontSize: 11.5, fontWeight: 600 }}>
+                      {store.t.computerViewTitle} · {computerUse.status.session.state}
+                    </div>
+                    <div style={{ fontSize: 11.5, color: 'var(--mx-subtext)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {latestComputerAction.summary}
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
+                    <button
+                      type="button"
+                      className="mx-btn mx-btn-sm mx-btn-primary"
+                      onClick={() => setComputerOpen(true)}
+                    >
+                      <span>{store.t.computerWatching}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="mx-btn mx-btn-sm mx-btn-danger"
+                      onClick={() => void computerUse.panicStop(false)}
+                    >
+                      <span>{store.t.computerPanicStop}</span>
+                    </button>
+                  </div>
+                </div>
+              )}
 
             {store.takeoverPrompt && (
               <div
@@ -1697,6 +1802,51 @@ export function App() {
           </Suspense>
         )}
 
+        {computerOpen && !computerMaximized && (
+          <div
+            className="mx-preview-splitter"
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize computer view panel"
+            onPointerDown={(e) =>
+              startSplitterDrag(e, bodyWrapRef.current, (ev, rect) =>
+                setComputerSplitPct(Math.max(32, Math.min(72, ((rect.right - ev.clientX) / rect.width) * 100))),
+              )
+            }
+          />
+        )}
+
+        {computerOpen && (
+          <Suspense fallback={null}>
+            <ComputerViewPane
+              t={store.t}
+              open={computerOpen}
+              connected={store.hubStatus.connected}
+              widthPct={computerSplitPct}
+              maximized={computerMaximized}
+              status={computerUse.status}
+              frame={computerUse.frame}
+              recentActions={computerUse.recentActions}
+              busy={computerUse.busy}
+              error={computerUse.error}
+              onStartSandbox={computerUse.startSandbox}
+              onStopSandbox={computerUse.stopSandbox}
+              onLaunchApp={computerUse.launchApp}
+              onSetTakeover={computerUse.setTakeover}
+              onPanicStop={computerUse.panicStop}
+              onSendInput={computerUse.sendInput}
+              onClipboardGet={computerUse.clipboardGet}
+              onClipboardSet={computerUse.clipboardSet}
+              onOpenSettings={() => openSettingsModal('computer')}
+              onToggleMaximize={() => setComputerMaximized((v) => !v)}
+              onClosePane={() => {
+                setComputerOpen(false);
+                setComputerMaximized(false);
+              }}
+            />
+          </Suspense>
+        )}
+
         {store.prefs.inspectorOpen && (
           <Suspense fallback={<InspectorSuspenseFallback label={store.t.inspector} />}>
             <InspectorPane
@@ -1769,6 +1919,11 @@ export function App() {
         }}
         previewSupported={store.previewSupported}
         onTogglePreview={() => previewCtrl.setPreviewOpen((v) => !v)}
+        onOpenComputerView={() => {
+          setSettingsOpen(false);
+          setComputerOpen(true);
+        }}
+        onComputerConfigUpdated={() => void computerUse.refreshStatus()}
         onToggleTerminal={toggleTerminal}
         cycleModeListLength={cycleModeList.length}
         onCycleMode={cycleMode}

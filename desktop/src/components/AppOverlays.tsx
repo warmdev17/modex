@@ -60,6 +60,8 @@ interface AppOverlaysProps {
   onDesktopUpdateChecked: (info: DesktopUpdateCheck | null) => void;
   previewSupported: boolean;
   onTogglePreview: () => void;
+  onOpenComputerView?: () => void;
+  onComputerConfigUpdated?: () => void;
   onToggleTerminal: () => void;
   cycleModeListLength: number;
   onCycleMode: () => void;
@@ -100,6 +102,8 @@ export function AppOverlays({
   onDesktopUpdateChecked,
   previewSupported,
   onTogglePreview,
+  onOpenComputerView,
+  onComputerConfigUpdated,
   onToggleTerminal,
   cycleModeListLength,
   onCycleMode,
@@ -345,6 +349,10 @@ export function AppOverlays({
             }}
             desktopUpdate={desktopUpdate}
             onDesktopUpdateChecked={onDesktopUpdateChecked}
+            connected={store.hubStatus.connected}
+            computerSupported={store.computerSupported}
+            onOpenComputerView={onOpenComputerView}
+            onComputerConfigUpdated={onComputerConfigUpdated}
             onReplayOnboarding={onReplayOnboarding ?? (setReplayOnboarding ? () => setReplayOnboarding(true) : undefined)}
             onClose={() => setSettingsOpen(false)}
             onToast={store.pushToast}
