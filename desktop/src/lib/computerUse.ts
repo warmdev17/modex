@@ -135,6 +135,9 @@ export interface BrowserStatus {
   extension_install_cmd?: string;
   installed_browsers?: InstalledBrowser[];
   chrome_web_store_url?: string;
+  extension_version?: string;
+  expected_extension_version?: string;
+  extension_version_mismatch?: boolean;
 }
 
 export function browserBrandLabel(brand?: string, source?: BrowserSource): string {
@@ -175,6 +178,9 @@ export interface ComputerUseConfig {
   max_frame_bytes: number;
   persistent_browser_profile?: boolean;
   browser_extension_enabled?: boolean;
+  domain_denylist?: string[];
+  domain_allowlist?: string[];
+  auto_takeover_sensitive?: boolean;
 }
 
 export interface ComputerUseConfigPatch {
@@ -191,6 +197,9 @@ export interface ComputerUseConfigPatch {
   max_frame_bytes?: number;
   persistent_browser_profile?: boolean;
   browser_extension_enabled?: boolean;
+  domain_denylist?: string[];
+  domain_allowlist?: string[];
+  auto_takeover_sensitive?: boolean;
 }
 
 export interface ComputerUseToolCheck {
@@ -560,6 +569,15 @@ export function parseBrowserStatus(raw: unknown): BrowserStatus | undefined {
       typeof obj.chrome_web_store_url === 'string' && obj.chrome_web_store_url.trim()
         ? obj.chrome_web_store_url.trim()
         : undefined,
+    extension_version:
+      typeof obj.extension_version === 'string' && obj.extension_version.trim()
+        ? obj.extension_version.trim()
+        : undefined,
+    expected_extension_version:
+      typeof obj.expected_extension_version === 'string' && obj.expected_extension_version.trim()
+        ? obj.expected_extension_version.trim()
+        : undefined,
+    extension_version_mismatch: Boolean(obj.extension_version_mismatch),
   };
 }
 

@@ -87,6 +87,19 @@ export function ComputerUseTab({
 
   const [connectingBrowserId, setConnectingBrowserId] = useState('');
   const [registeringAgent, setRegisteringAgent] = useState('');
+  const [denyDraft, setDenyDraft] = useState('');
+  const [allowDraft, setAllowDraft] = useState('');
+
+  useEffect(() => {
+    setDenyDraft((status?.config?.domain_denylist ?? []).join(', '));
+    setAllowDraft((status?.config?.domain_allowlist ?? []).join(', '));
+  }, [status?.config?.domain_denylist, status?.config?.domain_allowlist]);
+
+  const parseDomainListInput = (raw: string): string[] =>
+    raw
+      .split(/[,\n;]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
 
   const handleRegisterMcp = async (agent: string, enabled: boolean) => {
     if (!client || !connected || !computerSupported) return;
@@ -433,6 +446,73 @@ export function ComputerUseTab({
           >
             <Copy size={13} />
             <span>{t.copy}</span>
+          </button>
+        </div>
+        {status?.browser?.extension_version_mismatch && (
+          <div className="mx-callout warn" role="alert" style={{ fontSize: 12 }}>
+            {t.computerExtVersionMismatch
+              .replace('{got}', status.browser.extension_version || '?')
+              .replace('{want}', status.browser.expected_extension_version || '?')}
+          </div>
+        )}
+      </div>
+
+      <div className="mx-settings-card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+        <div style={{ fontSize: 13, fontWeight: 600 }}>{t.computerGuardTitle}</div>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+          <div>
+            <div style={{ fontSize: 13, fontWeight: 500 }}>{t.computerAutoTakeoverLabel}</div>
+            <div style={{ fontSize: 12, color: 'var(--mx-subtext)' }}>{t.computerAutoTakeoverHint}</div>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={cfg?.auto_takeover_sensitive !== false}
+            aria-label={t.computerAutoTakeoverLabel}
+            className={`mx-switch${cfg?.auto_takeover_sensitive !== false ? ' on' : ''}`}
+            disabled={!cfg || saving || !connected}
+            onClick={() => void applyPatch({ auto_takeover_sensitive: cfg?.auto_takeover_sensitive === false })}
+          >
+            <span className="mx-switch-thumb" />
+          </button>
+        </div>
+        <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
+          <span style={{ color: 'var(--mx-subtext)' }}>{t.computerDenylistLabel}</span>
+          <input
+            type="text"
+            className="mx-input"
+            aria-label={t.computerDenylistLabel}
+            placeholder="*.bank.com, vault.bitwarden.com"
+            value={denyDraft}
+            disabled={!cfg || saving || !connected}
+            onChange={(e) => setDenyDraft(e.target.value)}
+          />
+        </label>
+        <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
+          <span style={{ color: 'var(--mx-subtext)' }}>{t.computerAllowlistLabel}</span>
+          <input
+            type="text"
+            className="mx-input"
+            aria-label={t.computerAllowlistLabel}
+            placeholder="localhost, github.com"
+            value={allowDraft}
+            disabled={!cfg || saving || !connected}
+            onChange={(e) => setAllowDraft(e.target.value)}
+          />
+        </label>
+        <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+          <button
+            type="button"
+            className="mx-btn mx-btn-sm mx-btn-primary"
+            disabled={!cfg || saving || !connected}
+            onClick={() =>
+              void applyPatch({
+                domain_denylist: parseDomainListInput(denyDraft),
+                domain_allowlist: parseDomainListInput(allowDraft),
+              })
+            }
+          >
+            <span>{t.computerGuardSaveBtn}</span>
           </button>
         </div>
       </div>

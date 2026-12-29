@@ -696,4 +696,74 @@ describe('Computer Use desktop helpers & UI', () => {
     expect(screen.getByText(t.computerPreviewSnapshots)).toBeTruthy();
     expect(container.querySelectorAll('.mx-browser-filmstrip-item')).toHaveLength(4);
   });
+
+  it('shows extension version mismatch alert and saves domain guard policy', async () => {
+    const calls: Array<{ method: string; params: unknown }> = [];
+    const mockClient = {
+      call: vi.fn(async (method: string, params: unknown) => {
+        calls.push({ method, params });
+        if (method === 'computer/status') {
+          return {
+            ...baseStatus,
+            config: {
+              ...baseStatus.config,
+              enabled: true,
+              auto_takeover_sensitive: true,
+              domain_denylist: ['*.chase.com'],
+              domain_allowlist: ['github.com'],
+            },
+            browser: {
+              internal_running: false,
+              extension_connected: true,
+              extension_clients: 1,
+              view_source: 'browser',
+              tabs: [],
+              persistent_profile: true,
+              profile_exists: false,
+              extension_version: '0.1.0',
+              expected_extension_version: '0.2.0',
+              extension_version_mismatch: true,
+            },
+          };
+        }
+        return { ok: true };
+      }),
+    } as unknown as ModexWSClient;
+
+    render(
+      <ComputerUseTab
+        t={t}
+        connected={true}
+        client={mockClient}
+        computerSupported={true}
+        onToast={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert').textContent).toContain('0.1.0');
+      expect(screen.getByRole('alert').textContent).toContain('0.2.0');
+    });
+
+    const denyInput = screen.getByLabelText(t.computerDenylistLabel) as HTMLInputElement;
+    fireEvent.change(denyInput, { target: { value: '*.chase.com, *.paypal.com' } });
+    fireEvent.click(screen.getByRole('button', { name: t.computerGuardSaveBtn }));
+    await waitFor(() => {
+      expect(calls).toContainEqual({
+        method: 'computer/config/set',
+        params: {
+          domain_denylist: ['*.chase.com', '*.paypal.com'],
+          domain_allowlist: ['github.com'],
+        },
+      });
+    });
+
+    fireEvent.click(screen.getByRole('switch', { name: t.computerAutoTakeoverLabel }));
+    await waitFor(() => {
+      expect(calls).toContainEqual({
+        method: 'computer/config/set',
+        params: { auto_takeover_sensitive: false },
+      });
+    });
+  });
 });
