@@ -281,6 +281,23 @@ internal fun browserTabsToPromptReferences(tabs: List<BrowserTab>): List<PromptR
         )
     }
 
+internal fun matchesPromptReferenceQuery(ref: PromptReference, query: String): Boolean {
+    if (query.isBlank()) return true
+    if (ref.kind == "browser_tab") {
+        val trimmed = query.trim()
+        if (trimmed.equals("tab", ignoreCase = true) || trimmed.equals("tab:", ignoreCase = true)) {
+            return true
+        }
+        val clean = if (trimmed.startsWith("tab:", ignoreCase = true)) trimmed.substring(4) else trimmed
+        return clean.isEmpty() ||
+            listOf(ref.name, ref.title, ref.description, ref.scope, ref.marker).any { it.contains(clean, ignoreCase = true) } ||
+            ref.marker.contains(trimmed, ignoreCase = true)
+    }
+    return listOf(ref.name, ref.title, ref.description, ref.scope, ref.pluginId, ref.marker).any {
+        it.contains(query, ignoreCase = true)
+    }
+}
+
 internal fun parseComputerDiagnostics(obj: JSONObject?): ComputerDiagnostics {
     if (obj == null) return ComputerDiagnostics()
     val arr = obj.optJSONArray("tools") ?: JSONArray()

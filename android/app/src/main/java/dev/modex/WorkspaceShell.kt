@@ -1712,10 +1712,19 @@ private fun WorkspaceMainScaffold(
             referencesAvailable = sessionCapabilities.references || computerBindings.state.browser.tabs.isNotEmpty(),
             referenceEnabled = (sessionCapabilities.references || computerBindings.state.browser.tabs.isNotEmpty()) && connected && !chat.historyLoading && (selected.isNotBlank() || computerBindings.state.browser.tabs.isNotEmpty()),
             chosenReferences = if (sessionCapabilities.references || computerBindings.state.browser.tabs.isNotEmpty()) chosenReferences else emptyList(),
-            onRefreshReferences = composer.onRefreshReferences,
+            onRefreshReferences = {
+                composer.onRefreshReferences()
+                computerBindings.onRefreshStatus()
+            },
             workspaceFilesAvailable = sessionCapabilities.workspaceFiles && activeWorkspace.isNotBlank() && attachmentsEnabled,
             workspaceFiles = composer.workspaceFiles, workspaceFilesLoading = composer.workspaceFilesLoading,
-            workspaceFilesStatus = composer.workspaceFilesStatus, onQueryWorkspaceFiles = composer.onQueryWorkspaceFiles,
+            workspaceFilesStatus = composer.workspaceFilesStatus,
+            onQueryWorkspaceFiles = { q ->
+                if (q.isEmpty() && computerBindings.state.browser.tabs.isEmpty()) {
+                    computerBindings.onRefreshStatus()
+                }
+                composer.onQueryWorkspaceFiles(q)
+            },
             onAttachWorkspaceFile = composer.onAttachWorkspaceFile, suggestionsEnabled = !ui.sessionsOpen,
             mode = when {
                 isEmptyChat -> if (ui.emptyChatPlanMode) "plan" else "default"

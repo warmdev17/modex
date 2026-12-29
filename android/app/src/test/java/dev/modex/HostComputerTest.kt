@@ -139,4 +139,38 @@ class HostComputerTest {
         val (inserted, _) = insertReference("Check @tab", q!!, refs[0])
         assertEquals("Check @tab:ext-42-github-com ", inserted)
     }
+
+    @Test
+    fun matchesPromptReferenceQueryHandlesTabPrefixesAndTitles() {
+        val tabRef = PromptReference(
+            kind = "browser_tab",
+            name = "ext-7-watch",
+            path = "tab://ext:7",
+            title = "YouTube Music",
+            description = "https://music.youtube.com/watch?v=123",
+            scope = "Chrome",
+            enabled = true,
+            marker = "@tab:ext-7-watch",
+        )
+        val skillRef = PromptReference(
+            kind = "skill",
+            name = "deploy",
+            path = "skill://deploy",
+            title = "Deploy App",
+            description = "Runs release pipeline",
+            scope = "project",
+            enabled = true,
+            marker = "@deploy",
+        )
+
+        assertTrue(matchesPromptReferenceQuery(tabRef, ""))
+        assertTrue(matchesPromptReferenceQuery(tabRef, "tab"))
+        assertTrue(matchesPromptReferenceQuery(tabRef, "tab:"))
+        assertTrue(matchesPromptReferenceQuery(tabRef, "tab:youtube"))
+        assertTrue(matchesPromptReferenceQuery(tabRef, "youtube"))
+        assertTrue(!matchesPromptReferenceQuery(tabRef, "tab:github"))
+
+        assertTrue(matchesPromptReferenceQuery(skillRef, "deploy"))
+        assertTrue(!matchesPromptReferenceQuery(skillRef, "tab:youtube"))
+    }
 }

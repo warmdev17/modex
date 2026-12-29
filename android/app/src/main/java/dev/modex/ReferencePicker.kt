@@ -20,11 +20,9 @@ internal fun ReferencePicker(
     selected: List<PromptReference>, onRefresh: () -> Unit, onDismiss: () -> Unit,
     onSelect: (PromptReference) -> Unit
 ) {
-    val matches = catalog.entries.filter { entry ->
-        query.isBlank() ||
-            (entry.kind == "browser_tab" && (query.equals("tab", true) || query.startsWith("tab:", true) && entry.marker.contains(query, true))) ||
-            listOf(entry.name, entry.title, entry.description, entry.scope, entry.pluginId, entry.marker).any { it.contains(query, true) }
-    }
+    val matches = catalog.entries
+        .filter { matchesPromptReferenceQuery(it, query) }
+        .sortedBy { if (it.kind == "browser_tab") 0 else 1 }
     val palette = LocalModexPalette.current
     val uiStyle = LocalModexUiStyle.current
     val refsDesc = tr("Prompt references", "Tham chiếu prompt")

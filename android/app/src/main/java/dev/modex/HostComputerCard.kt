@@ -41,8 +41,8 @@ internal fun HostComputerCard(
     onUpdateConfig: (JSONObject) -> Unit,
     onOpenComputerView: () -> Unit,
     onPanicStop: (Boolean) -> Unit,
-    onClearBrowserProfile: () -> Unit = {},
     modifier: Modifier = Modifier,
+    onClearBrowserProfile: () -> Unit = {},
 ) {
     if (!supported) return
     val palette = LocalModexPalette.current
