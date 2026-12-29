@@ -45,10 +45,54 @@ func NewDefaultBackend() Backend {
 }
 
 type sessionMeta struct {
-	SessionID string `json:"session_id"`
-	Display   string `json:"display"`
-	PGID      int    `json:"pgid"`
-	CreatedAt int64  `json:"created_at"`
+	SessionID     string `json:"session_id"`
+	Display       string `json:"display"`
+	PGID          int    `json:"pgid"`
+	RuntimeTmpDir string `json:"runtime_tmp_dir,omitempty"`
+	CreatedAt     int64  `json:"created_at"`
+}
+
+func isSafeRuntimeTmpDir(dir string) bool {
+	trimmed := strings.TrimSpace(dir)
+	if trimmed == "" || !filepath.IsAbs(trimmed) {
+		return false
+	}
+	clean := filepath.Clean(trimmed)
+	base := filepath.Base(clean)
+	return filepath.Dir(clean) == filepath.Clean(os.TempDir()) &&
+		strings.HasPrefix(base, "mcu-") &&
+		len(base) > len("mcu-")
+}
+
+type limitedBuffer struct {
+	mu    sync.Mutex
+	limit int
+	buf   []byte
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.limit <= 0 {
+		return len(p), nil
+	}
+	if len(p) >= b.limit {
+		b.buf = append(b.buf[:0], p[len(p)-b.limit:]...)
+		return len(p), nil
+	}
+	overflow := len(b.buf) + len(p) - b.limit
+	if overflow > 0 {
+		copy(b.buf, b.buf[overflow:])
+		b.buf = b.buf[:len(b.buf)-overflow]
+	}
+	b.buf = append(b.buf, p...)
+	return len(p), nil
+}
+
+func (b *limitedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return string(b.buf)
 }
 
 func (linuxBackend) Diagnose(ctx context.Context) Diagnostics {
@@ -127,9 +171,12 @@ func (linuxBackend) CleanupStale(stateDir string) {
 		metaPath := filepath.Join(dir, metaFileName)
 		if data, err := os.ReadFile(metaPath); err == nil {
 			var meta sessionMeta
-			if json.Unmarshal(data, &meta) == nil && meta.PGID > 0 {
-				if pidCmdlineContains(meta.PGID, "Xvfb") {
+			if json.Unmarshal(data, &meta) == nil {
+				if meta.PGID > 0 && pidCmdlineContains(meta.PGID, "Xvfb") {
 					procgroup.TerminateRemaining(meta.PGID, 500*time.Millisecond)
+				}
+				if isSafeRuntimeTmpDir(meta.RuntimeTmpDir) {
+					_ = os.RemoveAll(meta.RuntimeTmpDir)
 				}
 			}
 		}
@@ -180,48 +227,59 @@ func (linuxBackend) StartVirtual(ctx context.Context, opts VirtualStartOptions) 
 	display := fmt.Sprintf(":%d", dispNum)
 
 	sessionDir := filepath.Join(opts.StateDir, sessionSubdirName, opts.SessionID)
+	runtimeTmpDir, err := os.MkdirTemp(os.TempDir(), "mcu-")
+	if err != nil {
+		return nil, fmt.Errorf("create runtime tmp dir: %w", err)
+	}
+	cleanupDirs := func() {
+		_ = os.RemoveAll(sessionDir)
+		if isSafeRuntimeTmpDir(runtimeTmpDir) {
+			_ = os.RemoveAll(runtimeTmpDir)
+		}
+	}
 	for _, sub := range []string{"", "home", "config", "cache", "tmp", "browser-profile"} {
 		target := filepath.Join(sessionDir, sub)
 		if err := os.MkdirAll(target, 0o700); err != nil {
-			_ = os.RemoveAll(sessionDir)
+			cleanupDirs()
 			return nil, fmt.Errorf("create sandbox dir: %w", err)
 		}
 	}
 
 	xauthPath := filepath.Join(sessionDir, "Xauthority")
 	if err := writeXAuthorityCookie(xauthPath, strconv.Itoa(dispNum)); err != nil {
-		_ = os.RemoveAll(sessionDir)
+		cleanupDirs()
 		return nil, fmt.Errorf("create Xauthority: %w", err)
 	}
 
 	geom := fmt.Sprintf("%dx%dx24", opts.Width, opts.Height)
 	xvfbCmd := exec.Command(xvfbBin, display, "-screen", "0", geom, "-nolisten", "tcp", "-noreset", "-auth", xauthPath)
-	xvfbCmd.Env = minimalBaseEnv(sessionDir)
+	xvfbCmd.Env = minimalBaseEnv(sessionDir, runtimeTmpDir)
 	xvfbCmd.Stdout = io.Discard
 	xvfbCmd.Stderr = io.Discard
 	procgroup.Configure(xvfbCmd)
 	if err := xvfbCmd.Start(); err != nil {
-		_ = os.RemoveAll(sessionDir)
+		cleanupDirs()
 		return nil, fmt.Errorf("start Xvfb: %w", err)
 	}
 	xvfbPGID := procgroup.PGID(xvfbCmd)
 
 	h := &linuxVirtualHandle{
-		sessionID:   opts.SessionID,
-		sessionDir:  sessionDir,
-		workspace:   opts.Workspace,
-		display:     display,
-		dispNum:     dispNum,
-		xauthPath:   xauthPath,
-		width:       opts.Width,
-		height:      opts.Height,
-		captureTool: captureTool,
-		captureKind: filepath.Base(captureTool),
-		xclipBin:    xclipBin,
-		xvfbCmd:     xvfbCmd,
-		xvfbPGID:    xvfbPGID,
-		xvfbDone:    make(chan struct{}),
-		wmName:      "frameless",
+		sessionID:     opts.SessionID,
+		sessionDir:    sessionDir,
+		runtimeTmpDir: runtimeTmpDir,
+		workspace:     opts.Workspace,
+		display:       display,
+		dispNum:       dispNum,
+		xauthPath:     xauthPath,
+		width:         opts.Width,
+		height:        opts.Height,
+		captureTool:   captureTool,
+		captureKind:   filepath.Base(captureTool),
+		xclipBin:      xclipBin,
+		xvfbCmd:       xvfbCmd,
+		xvfbPGID:      xvfbPGID,
+		xvfbDone:      make(chan struct{}),
+		wmName:        "frameless",
 	}
 	go func() {
 		_ = xvfbCmd.Wait()
@@ -232,10 +290,11 @@ func (linuxBackend) StartVirtual(ctx context.Context, opts VirtualStartOptions) 
 	}()
 
 	meta := sessionMeta{
-		SessionID: opts.SessionID,
-		Display:   display,
-		PGID:      xvfbPGID,
-		CreatedAt: time.Now().Unix(),
+		SessionID:     opts.SessionID,
+		Display:       display,
+		PGID:          xvfbPGID,
+		RuntimeTmpDir: runtimeTmpDir,
+		CreatedAt:     time.Now().Unix(),
 	}
 	if raw, err := json.Marshal(meta); err == nil {
 		_ = os.WriteFile(filepath.Join(sessionDir, metaFileName), raw, 0o600)
@@ -280,7 +339,6 @@ func (linuxBackend) StartVirtual(ctx context.Context, opts VirtualStartOptions) 
 			confLines = append(confLines,
 				"bar {",
 				"  position bottom",
-				"  status_command true",
 				"  colors {",
 				"    background #181825",
 				"    statusline #cdd6f4",
@@ -429,9 +487,10 @@ func waitDisplayReady(ctx context.Context, h *linuxVirtualHandle, timeout time.D
 }
 
 type linuxVirtualHandle struct {
-	sessionID   string
-	sessionDir  string
-	workspace   string
+	sessionID     string
+	sessionDir    string
+	runtimeTmpDir string
+	workspace     string
 	display     string
 	dispNum     int
 	xauthPath   string
@@ -454,17 +513,22 @@ type linuxVirtualHandle struct {
 	appSeq     int
 }
 
-func minimalBaseEnv(sessionDir string) []string {
+func minimalBaseEnv(sessionDir, runtimeTmpDir string) []string {
 	pathEnv := os.Getenv("PATH")
 	if pathEnv == "" {
 		pathEnv = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+	}
+	tmpDir := filepath.Join(sessionDir, "tmp")
+	if runtimeTmpDir != "" {
+		tmpDir = runtimeTmpDir
 	}
 	return []string{
 		"PATH=" + pathEnv,
 		"HOME=" + filepath.Join(sessionDir, "home"),
 		"XDG_CONFIG_HOME=" + filepath.Join(sessionDir, "config"),
 		"XDG_CACHE_HOME=" + filepath.Join(sessionDir, "cache"),
-		"TMPDIR=" + filepath.Join(sessionDir, "tmp"),
+		"XDG_RUNTIME_DIR=" + tmpDir,
+		"TMPDIR=" + tmpDir,
 		"LANG=C.UTF-8",
 		"TERM=xterm-256color",
 	}
@@ -473,7 +537,7 @@ func minimalBaseEnv(sessionDir string) []string {
 func (h *linuxVirtualHandle) sandboxEnv() []string {
 	// Strictly omit host WAYLAND_DISPLAY, NIRI_SOCKET, SWAYSOCK, I3SOCK, DBUS_SESSION_BUS_ADDRESS,
 	// and host XAUTHORITY so sandboxed apps cannot leak or touch the real desktop session.
-	env := minimalBaseEnv(h.sessionDir)
+	env := minimalBaseEnv(h.sessionDir, h.runtimeTmpDir)
 	return append(env,
 		"DISPLAY="+h.display,
 		"XAUTHORITY="+h.xauthPath,
@@ -484,14 +548,22 @@ func (h *linuxVirtualHandle) sandboxEnv() []string {
 }
 
 func (h *linuxVirtualHandle) trackCmd(cmd *exec.Cmd) {
+	_ = h.trackCmdWait(cmd)
+}
+
+func (h *linuxVirtualHandle) trackCmdWait(cmd *exec.Cmd) <-chan error {
+	done := make(chan error, 1)
 	pgid := procgroup.PGID(cmd)
-	if pgid <= 0 {
-		return
+	if pgid > 0 {
+		h.mu.Lock()
+		h.pgids = append(h.pgids, pgid)
+		h.mu.Unlock()
 	}
-	h.mu.Lock()
-	h.pgids = append(h.pgids, pgid)
-	h.mu.Unlock()
-	go func() { _ = cmd.Wait() }()
+	go func() {
+		done <- cmd.Wait()
+		close(done)
+	}()
+	return done
 }
 
 func (h *linuxVirtualHandle) Display() string       { return h.display }
@@ -533,10 +605,13 @@ func (h *linuxVirtualHandle) Close() error {
 	case <-time.After(1 * time.Second):
 	}
 	_ = os.RemoveAll(h.sessionDir)
+	if isSafeRuntimeTmpDir(h.runtimeTmpDir) {
+		_ = os.RemoveAll(h.runtimeTmpDir)
+	}
 	return nil
 }
 
-func (h *linuxVirtualHandle) LaunchApp(_ context.Context, req LaunchAppRequest) (AppInfo, error) {
+func (h *linuxVirtualHandle) LaunchApp(ctx context.Context, req LaunchAppRequest) (AppInfo, error) {
 	if !h.Alive() {
 		return AppInfo{}, ErrNoSession
 	}
@@ -654,13 +729,34 @@ func (h *linuxVirtualHandle) LaunchApp(_ context.Context, req LaunchAppRequest) 
 	} else if h.workspace != "" && filepath.IsAbs(h.workspace) {
 		cmd.Dir = h.workspace
 	}
+	stderrBuf := &limitedBuffer{limit: 4096}
 	cmd.Stdout = io.Discard
-	cmd.Stderr = io.Discard
+	cmd.Stderr = stderrBuf
 	procgroup.Configure(cmd)
 	if err := cmd.Start(); err != nil {
 		return AppInfo{}, fmt.Errorf("launch %s: %w", label, err)
 	}
-	h.trackCmd(cmd)
+	waitCh := h.trackCmdWait(cmd)
+
+	// Surface immediate startup crashes (e.g. AF_UNIX path overflow, missing libs) instead of
+	// falsely reporting success while discarding stderr.
+	launchTimer := time.NewTimer(400 * time.Millisecond)
+	select {
+	case err, ok := <-waitCh:
+		launchTimer.Stop()
+		if ok && err != nil {
+			detail := strings.TrimSpace(stderrBuf.String())
+			if detail == "" {
+				detail = err.Error()
+			} else if len(detail) > 360 {
+				detail = detail[len(detail)-360:]
+			}
+			return AppInfo{}, fmt.Errorf("launch %s exited immediately: %s", label, detail)
+		}
+	case <-ctx.Done():
+		launchTimer.Stop()
+	case <-launchTimer.C:
+	}
 
 	h.mu.Lock()
 	h.appSeq++
