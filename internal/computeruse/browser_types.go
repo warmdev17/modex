@@ -67,6 +67,7 @@ type BrowserElementRef struct {
 	Role    string `json:"role"`
 	Name    string `json:"name"`
 	Value   string `json:"value,omitempty"`
+	NewTab  bool   `json:"new_tab,omitempty"`
 	X       int    `json:"x"`        // pixel left
 	Y       int    `json:"y"`        // pixel top
 	Width   int    `json:"width"`    // pixel width

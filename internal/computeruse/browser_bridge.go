@@ -29,20 +29,25 @@ type extBridgeEnvelope struct {
 	Error       string          `json:"error,omitempty"`
 	Tabs        []extTabPayload `json:"tabs,omitempty"`
 	TabID       int             `json:"tab_id,omitempty"`
+	OpenerTabID int             `json:"opener_tab_id,omitempty"`
+	Title       string          `json:"title,omitempty"`
 	Level       string          `json:"level,omitempty"`
 	Text        string          `json:"text,omitempty"`
 	URL         string          `json:"url,omitempty"`
+	WasShared   bool            `json:"was_shared,omitempty"`
+	WasAttached bool            `json:"was_attached,omitempty"`
 	TimestampMs int64           `json:"timestamp_ms,omitempty"`
 }
 
 type extTabPayload struct {
-	TabID    int    `json:"tab_id"`
-	Brand    string `json:"brand,omitempty"`
-	Title    string `json:"title"`
-	URL      string `json:"url"`
-	Shared   bool   `json:"shared"`
-	Attached bool   `json:"attached"`
-	Active   bool   `json:"active"`
+	TabID       int    `json:"tab_id"`
+	OpenerTabID int    `json:"opener_tab_id,omitempty"`
+	Brand       string `json:"brand,omitempty"`
+	Title       string `json:"title"`
+	URL         string `json:"url"`
+	Shared      bool   `json:"shared"`
+	Attached    bool   `json:"attached"`
+	Active      bool   `json:"active"`
 }
 
 type bridgeReply struct {
@@ -86,7 +91,9 @@ func (c *bridgeClient) failPending(err error) {
 }
 
 type browserBridge struct {
-	onChange func()
+	onChange    func()
+	onTabOpened func(childID, openerID, title, url string)
+	onTabClosed func(tabID string)
 
 	nextClientID atomic.Int64
 	nextReqID    atomic.Int64
@@ -232,6 +239,10 @@ func (bb *browserBridge) callClient(ctx context.Context, cl *bridgeClient, metho
 }
 
 func (bb *browserBridge) CallCDP(ctx context.Context, tabID, method string, params any) (json.RawMessage, error) {
+	return bb.CallCDPWithOptions(ctx, tabID, method, params, false)
+}
+
+func (bb *browserBridge) CallCDPWithOptions(ctx context.Context, tabID, method string, params any, hideOverlay bool) (json.RawMessage, error) {
 	_, rawID, ok := ParseBrowserTabID(tabID)
 	if !ok {
 		rawID = tabID
@@ -241,11 +252,15 @@ func (bb *browserBridge) CallCDP(ctx context.Context, tabID, method string, para
 		return nil, fmt.Errorf("invalid extension tab_id: %s", tabID)
 	}
 	cl := bb.clientForTab(rawID)
-	return bb.callClient(ctx, cl, "cdp", map[string]any{
+	payload := map[string]any{
 		"tab_id": numID,
 		"method": method,
 		"params": params,
-	})
+	}
+	if hideOverlay {
+		payload["hide_overlay"] = true
+	}
+	return bb.callClient(ctx, cl, "cdp", payload)
 }
 
 func (bb *browserBridge) OpenTab(ctx context.Context, rawURL string) (BrowserTab, error) {
@@ -428,6 +443,62 @@ func (bb *browserBridge) serveStream(r io.Reader, w io.Writer, closeFn func() er
 					bb.console = append([]BrowserConsoleEntry(nil), bb.console[len(bb.console)-MaxBrowserConsoleEntries:]...)
 				}
 				bb.mu.Unlock()
+			}
+		case "tab_opened":
+			if env.TabID > 0 {
+				childID := "ext:" + strconv.Itoa(env.TabID)
+				cl.mu.Lock()
+				clientBrand := cl.brand
+				if clientBrand == "" {
+					clientBrand = "chrome"
+				}
+				found := false
+				for i := range cl.tabs {
+					if cl.tabs[i].ID == childID {
+						if env.Title != "" {
+							cl.tabs[i].Title = env.Title
+						}
+						if env.URL != "" {
+							cl.tabs[i].URL = env.URL
+						}
+						cl.tabs[i].Shared = true
+						found = true
+						break
+					}
+				}
+				if !found {
+					cl.tabs = append(cl.tabs, extPayloadToTab(extTabPayload{
+						TabID:       env.TabID,
+						OpenerTabID: env.OpenerTabID,
+						Title:       env.Title,
+						URL:         env.URL,
+						Shared:      true,
+					}, clientBrand))
+				}
+				cl.mu.Unlock()
+				if env.OpenerTabID > 0 && bb.onTabOpened != nil {
+					bb.onTabOpened(childID, "ext:"+strconv.Itoa(env.OpenerTabID), env.Title, env.URL)
+				} else if bb.onChange != nil {
+					bb.onChange()
+				}
+			}
+		case "tab_closed":
+			if env.TabID > 0 {
+				closedID := "ext:" + strconv.Itoa(env.TabID)
+				cl.mu.Lock()
+				kept := make([]BrowserTab, 0, len(cl.tabs))
+				for _, t := range cl.tabs {
+					if t.ID != closedID {
+						kept = append(kept, t)
+					}
+				}
+				cl.tabs = kept
+				cl.mu.Unlock()
+				if bb.onTabClosed != nil {
+					bb.onTabClosed(closedID)
+				} else if bb.onChange != nil {
+					bb.onChange()
+				}
 			}
 		case "detached":
 			if bb.onChange != nil {

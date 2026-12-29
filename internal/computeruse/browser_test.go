@@ -348,3 +348,175 @@ func TestBrowserSnapshotPrioritizesActiveDialogAndInputs(t *testing.T) {
 	}
 	_ = mgr.StopInternalBrowser(ctx, "test done")
 }
+
+func TestExtensionChildTabFollowClosedTabAndHideOverlay(t *testing.T) {
+	dir := t.TempDir()
+	mgr := NewManager(ManagerOptions{StateDir: dir, Backend: &fakeBackend{ready: true}})
+	defer mgr.Close()
+
+	en := true
+	_, _ = mgr.UpdateConfig(context.Background(), ConfigPatch{Enabled: &en})
+
+	sock, err := mgr.StartBrowserBridge()
+	if err != nil {
+		t.Fatalf("StartBrowserBridge: %v", err)
+	}
+	cExt, err := net.Dial("unix", sock)
+	if err != nil {
+		t.Fatalf("dial browser bridge: %v", err)
+	}
+	defer cExt.Close()
+
+	enc := json.NewEncoder(cExt)
+	var sawHideOverlay atomic.Bool
+	var sawFrameHideOverlay atomic.Bool
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = enc.Encode(map[string]any{"type": "hello", "version": "0.1.0", "brand": "chrome"})
+		_ = enc.Encode(map[string]any{
+			"type":  "tabs_snapshot",
+			"brand": "chrome",
+			"tabs": []map[string]any{
+				{"tab_id": 10, "title": "Home", "url": "https://modex.io.vn/", "shared": true, "attached": true, "active": true},
+			},
+		})
+		sc := bufio.NewScanner(cExt)
+		for sc.Scan() {
+			var req map[string]any
+			if json.Unmarshal(sc.Bytes(), &req) != nil {
+				continue
+			}
+			id, _ := req["id"].(float64)
+			if id == 0 {
+				continue
+			}
+			params, _ := req["params"].(map[string]any)
+			cdpMethod, _ := params["method"].(string)
+			hideFlag, _ := params["hide_overlay"].(bool)
+			switch cdpMethod {
+			case "Page.captureScreenshot":
+				if hideFlag {
+					sawHideOverlay.Store(true)
+				} else {
+					sawFrameHideOverlay.Store(true)
+				}
+				// Minimal valid 1x1 JPEG base64.
+				_ = enc.Encode(map[string]any{"id": id, "result": map[string]any{"data": "/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA="}})
+			case "Input.dispatchMouseEvent":
+				kind, _ := params["params"].(map[string]any)["type"].(string)
+				if kind == "mousePressed" {
+					// Simulate target="_blank" spawning tab 20 from tab 10.
+					go func() {
+						time.Sleep(25 * time.Millisecond)
+						_ = enc.Encode(map[string]any{
+							"type":          "tab_opened",
+							"tab_id":        20,
+							"opener_tab_id": 10,
+							"title":         "Docs",
+							"url":           "https://modex.io.vn/docs",
+							"timestamp_ms":  time.Now().UnixMilli(),
+						})
+					}()
+				}
+				_ = enc.Encode(map[string]any{"id": id, "result": map[string]any{}})
+			case "Runtime.evaluate":
+				_ = enc.Encode(map[string]any{
+					"id": id,
+					"result": map[string]any{
+						"result": map[string]any{
+							"value": map[string]any{
+								"title":  "Home",
+								"url":    "https://modex.io.vn/",
+								"width":  1280,
+								"height": 720,
+								"text":   "Modex Home",
+								"elements": []map[string]any{
+									{"ref": "@e1", "role": "a", "name": "Docs", "new_tab": true, "x": 100, "y": 100, "width": 80, "height": 30, "center_x": 109, "center_y": 160},
+								},
+							},
+						},
+					},
+				})
+			default:
+				_ = enc.Encode(map[string]any{"id": id, "result": map[string]any{}})
+			}
+		}
+	}()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if len(mgr.BrowserStatus(context.Background()).Tabs) == 1 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	ctx := context.Background()
+	obs, err := mgr.ObserveBrowserTab(ctx, "ext:10", true)
+	if err != nil {
+		t.Fatalf("ObserveBrowserTab: %v", err)
+	}
+	if !sawHideOverlay.Load() {
+		t.Fatal("expected ObserveBrowserTab screenshot to send hide_overlay=true")
+	}
+	if !strings.Contains(obs.Snapshot, "[opens new tab]") {
+		t.Fatalf("expected [opens new tab] marker in snapshot:\n%s", obs.Snapshot)
+	}
+
+	// Stream frame capture must NOT set hide_overlay.
+	if _, _, err := mgr.captureActiveBrowserFrame(ctx, false); err != nil {
+		t.Fatalf("captureActiveBrowserFrame: %v", err)
+	}
+	if !sawFrameHideOverlay.Load() {
+		t.Fatal("expected captureActiveBrowserFrame to send hide_overlay=false")
+	}
+
+	// Click @e1 -> spawns ext:20 and auto-switches active tab.
+	evt, err := mgr.ClickBrowserTab(ctx, "agent", "ext:10", "@e1", 0, 0, "left", 1)
+	if err != nil {
+		t.Fatalf("ClickBrowserTab: %v", err)
+	}
+	if evt.OpenedTabID != "ext:20" || evt.OpenedTabURL != "https://modex.io.vn/docs" || evt.OpenedTabTitle != "Docs" {
+		t.Fatalf("expected OpenedTab ext:20 Docs, got %+v", evt)
+	}
+	if st := mgr.BrowserStatus(ctx); st.ActiveTabID != "ext:20" {
+		t.Fatalf("expected activeTabID switched to ext:20, got %q", st.ActiveTabID)
+	}
+
+	// Re-observing parent tab surfaces the recent child tab hint.
+	obsParent, err := mgr.ObserveBrowserTab(ctx, "ext:10", false)
+	if err != nil {
+		t.Fatalf("ObserveBrowserTab parent: %v", err)
+	}
+	if !strings.Contains(obsParent.Snapshot, "recently opened child tab ext:20") {
+		t.Fatalf("expected child-tab hint on parent observe, got:\n%s", obsParent.Snapshot)
+	}
+
+	// Cache a frame on ext:20, then simulate user closing ext:20.
+	_, _ = mgr.ObserveBrowserTab(ctx, "ext:20", true)
+	_ = enc.Encode(map[string]any{"type": "tab_closed", "tab_id": 20, "was_shared": true, "was_attached": true, "timestamp_ms": time.Now().UnixMilli()})
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if len(mgr.BrowserStatus(ctx).Tabs) == 1 && mgr.BrowserStatus(ctx).ActiveTabID == "ext:10" {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	mgr.mu.Lock()
+	_, hasClosedRefs := mgr.browserRefs["ext:20"]
+	lastFr := mgr.lastFrame
+	mgr.mu.Unlock()
+	if hasClosedRefs {
+		t.Fatal("expected browserRefs pruned for closed tab ext:20")
+	}
+	if lastFr != nil && lastFr.SessionID == "ext:20" {
+		t.Fatalf("expected stale lastFrame cleared for closed tab ext:20, got %+v", lastFr)
+	}
+
+	if _, err := mgr.ObserveBrowserTab(ctx, "ext:20", false); err == nil || !strings.Contains(err.Error(), "tab_closed:") {
+		t.Fatalf("expected tab_closed error targeting closed ext:20, got %v", err)
+	}
+	_ = cExt.Close()
+	<-done
+}

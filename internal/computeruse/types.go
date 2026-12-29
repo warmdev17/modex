@@ -263,6 +263,9 @@ type ActionEvent struct {
 	Summary         string `json:"summary"`
 	ThumbnailBase64 string `json:"thumbnail_base64,omitempty"`
 	TimestampMs     int64  `json:"timestamp_ms"`
+	OpenedTabID     string `json:"opened_tab_id,omitempty"`
+	OpenedTabURL    string `json:"opened_tab_url,omitempty"`
+	OpenedTabTitle  string `json:"opened_tab_title,omitempty"`
 }
 
 // Observation combines window metadata, optional AT-SPI summary, and optional JPEG frame.

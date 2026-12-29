@@ -21,6 +21,14 @@ const (
 	toolActionTimeout   = 5 * time.Second
 )
 
+type spawnedChildTab struct {
+	TabID     string
+	ParentID  string
+	Title     string
+	URL       string
+	CreatedAt time.Time
+}
+
 // Manager owns the Computer Use config, single virtual sandbox session,
 // Zero-Trust lease/panic-stop state machine, frame broadcaster, and action log.
 type Manager struct {
@@ -33,19 +41,22 @@ type Manager struct {
 	mcpRegisterFn func(agent string, enabled bool, cmd *MCPCommandInfo) (MCPRegisterResult, error)
 	onChange      func()
 
-	mu            sync.Mutex
-	cfg           Config
-	cfgWarning    string
-	handle        VirtualHandle
-	session       *SessionInfo
-	browser       *internalBrowser
-	bridge        *browserBridge
-	viewSource    string
-	activeTabID   string
-	browserLease  string
-	browserFrozen bool
-	browserRefs   map[string]map[string]BrowserElementRef
-	lastFrame     *Frame
+	mu              sync.Mutex
+	cfg             Config
+	cfgWarning      string
+	handle          VirtualHandle
+	session         *SessionInfo
+	browser         *internalBrowser
+	bridge          *browserBridge
+	viewSource      string
+	activeTabID     string
+	browserLease    string
+	browserFrozen   bool
+	browserRefs     map[string]map[string]BrowserElementRef
+	recentChildTabs map[string]spawnedChildTab
+	tabWaiters      map[string][]chan spawnedChildTab
+	closedTabs      map[string]time.Time
+	lastFrame       *Frame
 	lastFrameHash [32]byte
 	hasLastHash   bool
 	frameSeq      uint64
@@ -104,14 +115,20 @@ func NewManager(opts ManagerOptions) *Manager {
 		wakeCh:       make(chan struct{}, 1),
 		stopCh:       make(chan struct{}),
 		nowFn:        time.Now,
-		viewSource:   ViewSourceSandbox,
-		browserLease: LeaseAgent,
-		browserRefs:  make(map[string]map[string]BrowserElementRef),
+		viewSource:      ViewSourceSandbox,
+		browserLease:    LeaseAgent,
+		browserRefs:     make(map[string]map[string]BrowserElementRef),
+		recentChildTabs: make(map[string]spawnedChildTab),
+		tabWaiters:      make(map[string][]chan spawnedChildTab),
+		closedTabs:      make(map[string]time.Time),
 	}
 	m.bridge = newBrowserBridge(func() {
+		m.reconcileBrowserTabs()
 		m.emitTabsUpdated()
 		m.signalWake()
 	})
+	m.bridge.onTabOpened = m.handleBrowserTabOpened
+	m.bridge.onTabClosed = m.handleBrowserTabClosed
 	m.wg.Add(3)
 	go m.frameLoop()
 	go m.frameEmitLoop()

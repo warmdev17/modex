@@ -23,6 +23,10 @@ type CDPCaller interface {
 	CallCDP(ctx context.Context, tabID, method string, params any) (json.RawMessage, error)
 }
 
+type overlayAwareCDPCaller interface {
+	CallCDPWithOptions(ctx context.Context, tabID, method string, params any, hideOverlay bool) (json.RawMessage, error)
+}
+
 type cdpWireMessage struct {
 	ID        int64           `json:"id,omitempty"`
 	Method    string          `json:"method,omitempty"`
@@ -177,13 +181,30 @@ func (c *cdpConn) Close() error {
 }
 
 func cdpCaptureTabJPEG(ctx context.Context, caller CDPCaller, tabID string, quality, maxBytes int) ([]byte, int, int, error) {
+	return cdpCaptureTabJPEGWithOptions(ctx, caller, tabID, quality, maxBytes, false)
+}
+
+func cdpCaptureTabJPEGWithOptions(ctx context.Context, caller CDPCaller, tabID string, quality, maxBytes int, hideOverlay bool) ([]byte, int, int, error) {
 	if quality <= 0 {
 		quality = DefaultStreamJPEGQuality
 	}
-	raw, err := caller.CallCDP(ctx, tabID, "Page.captureScreenshot", map[string]any{
+	params := map[string]any{
 		"format":  "jpeg",
 		"quality": quality,
-	})
+	}
+	var (
+		raw json.RawMessage
+		err error
+	)
+	if hideOverlay {
+		if oc, ok := caller.(overlayAwareCDPCaller); ok {
+			raw, err = oc.CallCDPWithOptions(ctx, tabID, "Page.captureScreenshot", params, true)
+		} else {
+			raw, err = caller.CallCDP(ctx, tabID, "Page.captureScreenshot", params)
+		}
+	} else {
+		raw, err = caller.CallCDP(ctx, tabID, "Page.captureScreenshot", params)
+	}
 	if err != nil {
 		return nil, 0, 0, err
 	}
@@ -276,12 +297,15 @@ const browserSnapshotJS = `(() => {
     const tier = inModal ? (isEditable ? 0 : 1) : (isEditable ? 2 : 3);
     const isPassword = el.tagName === 'INPUT' && el.type === 'password';
     const val = isPassword ? '' : (typeof el.value === 'string' ? el.value.slice(0, 60) : '');
+    const targetAttr = (el.getAttribute && el.getAttribute('target')) || '';
+    const newTab = Boolean(targetAttr.toLowerCase() === '_blank' || (el.closest && el.closest('a[target="_blank"]')));
     candidates.push({
       tier,
       order: i,
       role,
       name,
       value: val,
+      new_tab: newTab,
       x: rx,
       y: ry,
       width: rw,
@@ -296,6 +320,7 @@ const browserSnapshotJS = `(() => {
     role: c.role,
     name: c.name,
     value: c.value,
+    new_tab: Boolean(c.new_tab),
     x: c.x,
     y: c.y,
     width: c.width,
@@ -365,7 +390,11 @@ func cdpSnapshotTab(ctx context.Context, caller CDPCaller, tabID string) (Browse
 			if el.Value != "" {
 				line += fmt.Sprintf(" value=%q", el.Value)
 			}
-			fmt.Fprintf(&b, "%s (%d,%d)\n", line, el.CenterX, el.CenterY)
+			extra := ""
+			if el.NewTab {
+				extra = " [opens new tab]"
+			}
+			fmt.Fprintf(&b, "%s (%d,%d)%s\n", line, el.CenterX, el.CenterY, extra)
 		}
 	}
 	if v.Text != "" {

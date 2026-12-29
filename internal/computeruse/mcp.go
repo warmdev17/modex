@@ -531,6 +531,16 @@ func callMCPTool(ctx context.Context, client IPCClient, name string, rawArgs jso
 		if err := client.Call(ctx, "browser_click", args, &evt); err != nil {
 			return errResult(err.Error())
 		}
+		if evt.OpenedTabID != "" {
+			return textResult(map[string]any{
+				"event":            evt,
+				"opened_tab_id":    evt.OpenedTabID,
+				"opened_tab_url":   evt.OpenedTabURL,
+				"opened_tab_title": evt.OpenedTabTitle,
+				"active_tab":       evt.OpenedTabID,
+				"next_action":      fmt.Sprintf("Click opened a new tab (%s). Active tab switched to %s — call browser_observe with tab_id=%q next instead of re-clicking the previous tab.", evt.OpenedTabID, evt.OpenedTabID, evt.OpenedTabID),
+			})
+		}
 		return textResult(evt)
 
 	case "browser_type":
@@ -544,6 +554,16 @@ func callMCPTool(ctx context.Context, client IPCClient, name string, rawArgs jso
 		var evt ActionEvent
 		if err := client.Call(ctx, "browser_key", args, &evt); err != nil {
 			return errResult(err.Error())
+		}
+		if evt.OpenedTabID != "" {
+			return textResult(map[string]any{
+				"event":            evt,
+				"opened_tab_id":    evt.OpenedTabID,
+				"opened_tab_url":   evt.OpenedTabURL,
+				"opened_tab_title": evt.OpenedTabTitle,
+				"active_tab":       evt.OpenedTabID,
+				"next_action":      fmt.Sprintf("Key press opened a new tab (%s). Active tab switched to %s — call browser_observe with tab_id=%q next.", evt.OpenedTabID, evt.OpenedTabID, evt.OpenedTabID),
+			})
 		}
 		return textResult(evt)
 

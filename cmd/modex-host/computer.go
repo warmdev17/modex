@@ -82,6 +82,7 @@ func injectBrowserTabReferences(mgr *computeruse.Manager, raw json.RawMessage) j
 		}
 		b.WriteString("[Modex Browser Target]\n")
 		b.WriteString("The user tagged these live browser tab(s). Use Modex browser MCP tools (browser_observe, browser_click, browser_type, browser_key, browser_scroll, browser_navigate, browser_console) targeting the exact tab_id below:\n")
+		b.WriteString("If a click opens a new tab, follow the returned opened_tab_id (or call browser_tabs).\n")
 		for _, t := range tabs {
 			brand := computeruse.NormalizeBrowserBrand(t.Brand)
 			if brand == "" {
@@ -93,6 +94,18 @@ func injectBrowserTabReferences(mgr *computeruse.Manager, raw json.RawMessage) j
 			}
 			fmt.Fprintf(&b, "- %s -> tab_id=%s source=%s brand=%s title=%q url=%s\n", t.Marker, t.ID, t.Source, brand, t.Title, t.URL)
 		}
+		if tb, err := json.Marshal(b.String()); err == nil {
+			p["text"] = tb
+		}
+	} else if len(tokens) > 0 {
+		var b strings.Builder
+		trimmed := strings.TrimRight(text, "\n")
+		if trimmed != "" {
+			b.WriteString(trimmed)
+			b.WriteString("\n\n")
+		}
+		b.WriteString("[Modex Browser Target]\n")
+		b.WriteString("The tagged browser tab(s) were closed by the user or are no longer available. Call browser_tabs to list currently open tabs.\n")
 		if tb, err := json.Marshal(b.String()); err == nil {
 			p["text"] = tb
 		}

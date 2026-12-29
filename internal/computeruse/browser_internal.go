@@ -67,6 +67,8 @@ type internalBrowser struct {
 	width         int
 	height        int
 	onChange      func()
+	onTabOpened   func(childID, openerID, title, url string)
+	onTabClosed   func(tabID string)
 
 	cmd    *exec.Cmd
 	pgid   int
@@ -83,7 +85,7 @@ type internalBrowser struct {
 	refreshOnce sync.Once
 }
 
-func startInternalBrowser(ctx context.Context, stateDir string, persistent bool, width, height int, initialURL string, onChange func()) (*internalBrowser, error) {
+func startInternalBrowser(ctx context.Context, stateDir string, persistent bool, width, height int, initialURL string, onChange func(), onTabOpened func(childID, openerID, title, url string), onTabClosed func(tabID string)) (*internalBrowser, error) {
 	if strings.TrimSpace(initialURL) != "" {
 		if err := ValidateAppURL(initialURL); err != nil {
 			return nil, err
@@ -177,6 +179,8 @@ func startInternalBrowser(ctx context.Context, stateDir string, persistent bool,
 		width:         width,
 		height:        height,
 		onChange:      onChange,
+		onTabOpened:   onTabOpened,
+		onTabClosed:   onTabClosed,
 		cmd:           cmd,
 		pgid:          pgid,
 		exited:        exited,
@@ -295,7 +299,55 @@ func internalBrowserEnv(runtimeTmpDir string) []string {
 
 func (b *internalBrowser) handleCDPEvent(sessionID, method string, params json.RawMessage) {
 	switch method {
-	case "Target.targetCreated", "Target.targetDestroyed", "Target.targetInfoChanged":
+	case "Target.targetCreated":
+		var p struct {
+			TargetInfo struct {
+				TargetID string `json:"targetId"`
+				Type     string `json:"type"`
+				Title    string `json:"title"`
+				URL      string `json:"url"`
+				OpenerID string `json:"openerId"`
+			} `json:"targetInfo"`
+		}
+		_ = json.Unmarshal(params, &p)
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			_ = b.RefreshTabs(ctx)
+			ti := p.TargetInfo
+			if ti.Type == "page" && ti.TargetID != "" {
+				_, _ = b.ensureAttached(ctx, ti.TargetID)
+				if ti.OpenerID != "" && b.onTabOpened != nil {
+					b.onTabOpened("int:"+ti.TargetID, "int:"+ti.OpenerID, ti.Title, ti.URL)
+					return
+				}
+			}
+			if b.onChange != nil {
+				b.onChange()
+			}
+		}()
+	case "Target.targetDestroyed":
+		var p struct {
+			TargetID string `json:"targetId"`
+		}
+		_ = json.Unmarshal(params, &p)
+		if p.TargetID != "" {
+			b.mu.Lock()
+			if sid := b.sessions[p.TargetID]; sid != "" {
+				delete(b.sessToTab, sid)
+			}
+			delete(b.sessions, p.TargetID)
+			delete(b.tabs, p.TargetID)
+			b.mu.Unlock()
+			if b.onTabClosed != nil {
+				go b.onTabClosed("int:" + p.TargetID)
+				return
+			}
+		}
+		if b.onChange != nil {
+			go b.onChange()
+		}
+	case "Target.targetInfoChanged":
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()

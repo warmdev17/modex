@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"sort"
 	"strings"
+	"time"
 )
 
 // BrowserStatus returns the merged internal + extension browser tab catalog and view source.
@@ -203,10 +204,11 @@ func (m *Manager) StartInternalBrowser(ctx context.Context, initialURL string) (
 	m.mu.Unlock()
 
 	br, err := startInternalBrowser(ctx, stateDir, persistent, w, h, initialURL, func() {
+		m.reconcileBrowserTabs()
 		m.emitTabsUpdated()
 		m.signalWake()
 		m.notifyChange()
-	})
+	}, m.handleBrowserTabOpened, m.handleBrowserTabClosed)
 	if err != nil {
 		return BrowserStatus{}, err
 	}
@@ -406,12 +408,20 @@ func (m *Manager) CloseBrowserTab(ctx context.Context, tabID string) error {
 		}
 	}
 	m.mu.Lock()
+	delete(m.browserRefs, tabID)
+	delete(m.recentChildTabs, tabID)
+	for k, v := range m.recentChildTabs {
+		if v.TabID == tabID {
+			delete(m.recentChildTabs, k)
+		}
+	}
 	if m.activeTabID == tabID {
 		m.activeTabID = ""
 		m.hasLastHash = false
 		m.lastFrame = nil
 	}
 	m.mu.Unlock()
+	m.reconcileBrowserTabs()
 	m.emitTabsUpdated()
 	return err
 }
@@ -451,7 +461,7 @@ func (m *Manager) ObserveBrowserTab(ctx context.Context, tabID string, includeSc
 	m.mu.Unlock()
 
 	if includeScreenshot {
-		data, w, h, ferr := cdpCaptureTabJPEG(ctx, caller, resolvedID, q, maxB)
+		data, w, h, ferr := cdpCaptureTabJPEGWithOptions(ctx, caller, resolvedID, q, maxB, true)
 		if ferr == nil {
 			m.mu.Lock()
 			m.frameSeq++
@@ -473,6 +483,30 @@ func (m *Manager) ObserveBrowserTab(ctx context.Context, tabID string, includeSc
 			obs.Frame = &f
 		}
 	}
+	if strings.TrimSpace(tabID) != "" {
+		m.mu.Lock()
+		child, hasChild := m.recentChildTabs[resolvedID]
+		fresh := hasChild && m.nowFn().Sub(child.CreatedAt) <= 20*time.Second
+		m.mu.Unlock()
+		if fresh && child.TabID != "" && child.TabID != resolvedID {
+			st := m.BrowserStatus(ctx)
+			for _, t := range st.Tabs {
+				if t.ID == child.TabID {
+					title := t.Title
+					if title == "" {
+						title = child.Title
+					}
+					url := t.URL
+					if url == "" {
+						url = child.URL
+					}
+					note := fmt.Sprintf("[Note: A click on this tab recently opened child tab %s (title=%q, url=%s), which is now the active tab. Call browser_observe with tab_id=%q instead of re-clicking here.]\n\n", child.TabID, title, url, child.TabID)
+					obs.Snapshot = note + obs.Snapshot
+					break
+				}
+			}
+		}
+	}
 	return obs, nil
 }
 
@@ -482,9 +516,11 @@ func (m *Manager) ClickBrowserTab(ctx context.Context, actor, tabID, ref string,
 	if err != nil {
 		return ActionEvent{}, err
 	}
-	vw, vh := cdpViewportSize(ctx, caller, resolvedID)
-	var px, py int
-	label := ""
+	var (
+		px, py int
+		label  string
+		newTab bool
+	)
 	if r := strings.TrimSpace(ref); r != "" {
 		m.mu.Lock()
 		el, ok := m.browserRefs[resolvedID][r]
@@ -495,26 +531,35 @@ func (m *Manager) ClickBrowserTab(ctx context.Context, actor, tabID, ref string,
 		px = el.X + el.Width/2
 		py = el.Y + el.Height/2
 		nx, ny = el.CenterX, el.CenterY
+		newTab = el.NewTab
 		label = fmt.Sprintf("click %s (%s)", r, sanitizeActionText(el.Name, 32))
 	} else {
+		vw, vh := cdpViewportSize(ctx, caller, resolvedID)
 		px, py, err = NormToPixel(nx, ny, vw, vh)
 		if err != nil {
 			return ActionEvent{}, err
 		}
 		label = fmt.Sprintf("click (%d, %d)", nx, ny)
 	}
-	var preImg image.Image
-	if data, _, _, cerr := cdpCaptureTabJPEG(ctx, caller, resolvedID, 55, m.cfg.MaxFrameBytes); cerr == nil {
-		preImg, _, _ = image.Decode(bytes.NewReader(data))
-	}
+	waitCh := m.registerTabWaiter(resolvedID)
+	defer m.unregisterTabWaiter(resolvedID, waitCh)
 	if err := cdpMouseClick(ctx, caller, resolvedID, px, py, button, count); err != nil {
 		return ActionEvent{}, err
 	}
-	thumb := ""
-	if preImg != nil {
-		thumb, _ = RenderThumbnailWithDot(preImg, px, py)
+	waitDur := 150 * time.Millisecond
+	if newTab {
+		waitDur = 450 * time.Millisecond
 	}
-	evt := m.recordAction(resolvedID, actor, "click", nx, ny, label, thumb)
+	opened := m.awaitSpawnedChildTab(ctx, waitCh, waitDur, resolvedID)
+	if opened != nil {
+		label = fmt.Sprintf("%s -> opened new tab %s", label, opened.TabID)
+	}
+	evt := m.recordAction(resolvedID, actor, "click", nx, ny, label, "")
+	if opened != nil {
+		evt.OpenedTabID = opened.TabID
+		evt.OpenedTabURL = opened.URL
+		evt.OpenedTabTitle = opened.Title
+	}
 	m.bumpBurst()
 	return evt, nil
 }
@@ -554,10 +599,29 @@ func (m *Manager) KeyBrowserTab(ctx context.Context, actor, tabID, keys string) 
 	if err != nil {
 		return ActionEvent{}, err
 	}
+	var waitCh chan spawnedChildTab
+	isEnter := strings.EqualFold(strings.TrimSpace(keys), "Return") || strings.EqualFold(strings.TrimSpace(keys), "Enter")
+	if isEnter {
+		waitCh = m.registerTabWaiter(resolvedID)
+		defer m.unregisterTabWaiter(resolvedID, waitCh)
+	}
 	if err := cdpKeyCombo(ctx, caller, resolvedID, keys); err != nil {
 		return ActionEvent{}, err
 	}
-	evt := m.recordAction(resolvedID, actor, "key", -1, -1, "key "+keys, "")
+	label := "key " + keys
+	var opened *spawnedChildTab
+	if isEnter {
+		opened = m.awaitSpawnedChildTab(ctx, waitCh, 180*time.Millisecond, resolvedID)
+		if opened != nil {
+			label = fmt.Sprintf("%s -> opened new tab %s", label, opened.TabID)
+		}
+	}
+	evt := m.recordAction(resolvedID, actor, "key", -1, -1, label, "")
+	if opened != nil {
+		evt.OpenedTabID = opened.TabID
+		evt.OpenedTabURL = opened.URL
+		evt.OpenedTabTitle = opened.Title
+	}
 	m.bumpBurst()
 	return evt, nil
 }
@@ -630,6 +694,209 @@ func (m *Manager) ResolveTaggedTabs(tokens []string) []BrowserTab {
 	return out
 }
 
+func (m *Manager) handleBrowserTabOpened(childID, openerID, title, url string) {
+	now := m.nowFn()
+	var waiters []chan spawnedChildTab
+	var child spawnedChildTab
+	m.mu.Lock()
+	delete(m.closedTabs, childID)
+	prev, hadPrev := m.recentChildTabs[openerID]
+	resolvedTitle := strings.TrimSpace(title)
+	resolvedURL := strings.TrimSpace(url)
+	if hadPrev && prev.TabID == childID {
+		if resolvedTitle == "" {
+			resolvedTitle = prev.Title
+		}
+		if resolvedURL == "" || resolvedURL == "about:blank" {
+			resolvedURL = prev.URL
+		}
+	}
+	child = spawnedChildTab{
+		TabID:     childID,
+		ParentID:  openerID,
+		Title:     resolvedTitle,
+		URL:       resolvedURL,
+		CreatedAt: now,
+	}
+	if openerID != "" {
+		m.recentChildTabs[openerID] = child
+		if list := m.tabWaiters[openerID]; len(list) > 0 {
+			waiters = append([]chan spawnedChildTab(nil), list...)
+		}
+	}
+	m.activeTabID = childID
+	m.lastFrame = nil
+	m.hasLastHash = false
+	m.mu.Unlock()
+
+	for _, ch := range waiters {
+		select {
+		case ch <- child:
+		default:
+		}
+	}
+	m.emitTabsUpdated()
+	m.bumpBurst()
+}
+
+func (m *Manager) handleBrowserTabClosed(tabID string) {
+	now := m.nowFn()
+	m.mu.Lock()
+	delete(m.browserRefs, tabID)
+	delete(m.recentChildTabs, tabID)
+	for k, v := range m.recentChildTabs {
+		if v.TabID == tabID {
+			delete(m.recentChildTabs, k)
+		}
+	}
+	m.closedTabs[tabID] = now
+	if len(m.closedTabs) > 64 {
+		var oldestKey string
+		var oldestTime time.Time
+		for k, ts := range m.closedTabs {
+			if oldestKey == "" || ts.Before(oldestTime) {
+				oldestKey = k
+				oldestTime = ts
+			}
+		}
+		if oldestKey != "" {
+			delete(m.closedTabs, oldestKey)
+		}
+	}
+	if m.activeTabID == tabID {
+		m.activeTabID = ""
+		m.lastFrame = nil
+		m.hasLastHash = false
+	} else if m.lastFrame != nil && m.lastFrame.SessionID == tabID {
+		m.lastFrame = nil
+		m.hasLastHash = false
+	}
+	m.mu.Unlock()
+
+	m.reconcileBrowserTabs()
+	m.emitTabsUpdated()
+	m.signalWake()
+}
+
+func (m *Manager) reconcileBrowserTabs() {
+	st := m.BrowserStatus(context.Background())
+	liveSet := make(map[string]bool, len(st.Tabs))
+	for _, t := range st.Tabs {
+		liveSet[t.ID] = true
+	}
+	now := m.nowFn()
+	m.mu.Lock()
+	for k := range m.browserRefs {
+		if !liveSet[k] {
+			delete(m.browserRefs, k)
+		}
+	}
+	for k, v := range m.recentChildTabs {
+		if now.Sub(v.CreatedAt) > 30*time.Second || !liveSet[v.TabID] {
+			delete(m.recentChildTabs, k)
+		}
+	}
+	for k, ts := range m.closedTabs {
+		if now.Sub(ts) > 5*time.Minute {
+			delete(m.closedTabs, k)
+		}
+	}
+	if m.activeTabID != "" && !liveSet[m.activeTabID] {
+		m.activeTabID = st.ActiveTabID
+		m.lastFrame = nil
+		m.hasLastHash = false
+	}
+	if m.lastFrame != nil && (strings.HasPrefix(m.lastFrame.SessionID, "ext:") || strings.HasPrefix(m.lastFrame.SessionID, "int:")) && !liveSet[m.lastFrame.SessionID] {
+		m.lastFrame = nil
+		m.hasLastHash = false
+	}
+	if len(st.Tabs) == 0 && !st.InternalRunning {
+		m.browserLease = LeaseAgent
+	}
+	m.mu.Unlock()
+}
+
+func (m *Manager) registerTabWaiter(parentID string) chan spawnedChildTab {
+	ch := make(chan spawnedChildTab, 1)
+	m.mu.Lock()
+	m.tabWaiters[parentID] = append(m.tabWaiters[parentID], ch)
+	m.mu.Unlock()
+	return ch
+}
+
+func (m *Manager) unregisterTabWaiter(parentID string, target chan spawnedChildTab) {
+	m.mu.Lock()
+	list := m.tabWaiters[parentID]
+	if len(list) == 0 {
+		m.mu.Unlock()
+		return
+	}
+	kept := list[:0]
+	for _, ch := range list {
+		if ch != target {
+			kept = append(kept, ch)
+		}
+	}
+	if len(kept) == 0 {
+		delete(m.tabWaiters, parentID)
+	} else {
+		m.tabWaiters[parentID] = kept
+	}
+	m.mu.Unlock()
+}
+
+func (m *Manager) awaitSpawnedChildTab(ctx context.Context, ch chan spawnedChildTab, waitDur time.Duration, parentID string) *spawnedChildTab {
+	if ch == nil {
+		return nil
+	}
+	timer := time.NewTimer(waitDur)
+	defer timer.Stop()
+	var child spawnedChildTab
+	select {
+	case child = <-ch:
+	case <-ctx.Done():
+		return nil
+	case <-timer.C:
+		return nil
+	}
+	if child.TabID == "" || child.TabID == parentID {
+		return nil
+	}
+	// If Chrome sent tab_opened before navigation resolved its URL/title, poll briefly.
+	if child.URL == "" || child.URL == "about:blank" {
+		deadline := time.Now().Add(200 * time.Millisecond)
+		for time.Now().Before(deadline) {
+			st := m.BrowserStatus(ctx)
+			found := false
+			for _, t := range st.Tabs {
+				if t.ID == child.TabID {
+					found = true
+					if t.URL != "" && t.URL != "about:blank" {
+						child.URL = t.URL
+						if t.Title != "" {
+							child.Title = t.Title
+						}
+						return &child
+					}
+					if child.Title == "" && t.Title != "" {
+						child.Title = t.Title
+					}
+					break
+				}
+			}
+			if !found {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				return &child
+			case <-time.After(40 * time.Millisecond):
+			}
+		}
+	}
+	return &child
+}
+
 func (m *Manager) requireBrowserCaller(actor, tabID string, mutating bool) (CDPCaller, string, error) {
 	m.mu.Lock()
 	enabled := m.cfg.Enabled
@@ -637,7 +904,6 @@ func (m *Manager) requireBrowserCaller(actor, tabID string, mutating bool) (CDPC
 	frozen := m.browserFrozen
 	lease := m.browserLease
 	br := m.browser
-	activeTab := m.activeTabID
 	m.mu.Unlock()
 
 	if !enabled {
@@ -668,15 +934,11 @@ func (m *Manager) requireBrowserCaller(actor, tabID string, mutating bool) (CDPC
 		}
 	}
 
-	resolved := strings.TrimSpace(tabID)
+	st := m.BrowserStatus(context.Background())
+	explicitTab := strings.TrimSpace(tabID)
+	resolved := explicitTab
 	if resolved == "" {
-		resolved = activeTab
-	}
-	if resolved == "" {
-		st := m.BrowserStatus(context.Background())
-		if len(st.Tabs) > 0 {
-			resolved = st.Tabs[0].ID
-		}
+		resolved = st.ActiveTabID
 	}
 	if resolved == "" {
 		return nil, "", errors.New("no_browser_tab: start the internal browser or share a Chrome tab first")
@@ -693,10 +955,30 @@ func (m *Manager) requireBrowserCaller(actor, tabID string, mutating bool) (CDPC
 		if m.bridge == nil || m.bridge.ClientCount() == 0 {
 			return nil, "", errors.New("browser_extension_offline: Chrome Companion extension is not connected")
 		}
-		return m.bridge, resolved, nil
-	}
-	if br == nil || !br.Alive() {
+	} else if br == nil || !br.Alive() {
 		return nil, "", errors.New("internal_browser_stopped: internal browser is not running")
+	}
+
+	if explicitTab != "" {
+		live := false
+		for _, t := range st.Tabs {
+			if t.ID == resolved {
+				live = true
+				break
+			}
+		}
+		if !live {
+			m.mu.Lock()
+			_, wasClosed := m.closedTabs[resolved]
+			m.mu.Unlock()
+			if wasClosed {
+				return nil, "", fmt.Errorf("tab_closed: tab %s was closed by the user (active tab: %s). Call browser_tabs to list currently open tabs.", resolved, st.ActiveTabID)
+			}
+			return nil, "", fmt.Errorf("tab_not_found: tab %s is not open (active tab: %s). Call browser_tabs to list currently open tabs.", resolved, st.ActiveTabID)
+		}
+	}
+	if src == BrowserSourceExtension {
+		return m.bridge, resolved, nil
 	}
 	return br, resolved, nil
 }
