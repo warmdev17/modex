@@ -684,3 +684,359 @@ func mapX11KeyToCDP(k string) (key, code string, vk int, text string) {
 		return k, k, 0, ""
 	}
 }
+
+func cdpReadPageState(ctx context.Context, caller CDPCaller, tabID string) (state, url, title string, ok bool) {
+	raw, err := caller.CallCDP(ctx, tabID, "Runtime.evaluate", map[string]any{
+		"expression":    `({state: String(document.readyState || ''), url: String(location.href || ''), title: String(document.title || '').slice(0, 160)})`,
+		"returnByValue": true,
+		"awaitPromise":  false,
+	})
+	if err != nil {
+		return "", "", "", false
+	}
+	var env struct {
+		Result struct {
+			Value struct {
+				State string `json:"state"`
+				URL   string `json:"url"`
+				Title string `json:"title"`
+			} `json:"value"`
+		} `json:"result"`
+	}
+	if json.Unmarshal(raw, &env) != nil || env.Result.Value.State == "" {
+		return "", "", "", false
+	}
+	return env.Result.Value.State, env.Result.Value.URL, env.Result.Value.Title, true
+}
+
+func cdpSettleAfterAction(ctx context.Context, caller CDPCaller, tabID, prevURL string, maxWait time.Duration, waitURLChange bool) {
+	if maxWait <= 0 {
+		return
+	}
+	deadline := time.Now().Add(maxWait)
+	for {
+		checkCtx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+		state, curURL, _, ok := cdpReadPageState(checkCtx, caller, tabID)
+		cancel()
+		if !ok {
+			// Fake/unresponsive caller or tab without readyState: avoid blocking unnecessarily.
+			return
+		}
+		if state == "complete" && (!waitURLChange || prevURL == "" || curURL != prevURL) {
+			return
+		}
+		if time.Now().After(deadline) {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(80 * time.Millisecond):
+		}
+	}
+}
+
+func cdpWaitForCondition(ctx context.Context, caller CDPCaller, tabID, text, selector, urlContains, readyState string, timeoutMs int) (BrowserWaitResult, error) {
+	text = strings.TrimSpace(text)
+	selector = strings.TrimSpace(selector)
+	urlContains = strings.TrimSpace(urlContains)
+	readyState = strings.ToLower(strings.TrimSpace(readyState))
+	if text == "" && selector == "" && urlContains == "" && readyState == "" {
+		readyState = "complete"
+	}
+	if timeoutMs <= 0 {
+		timeoutMs = 5000
+	}
+	if timeoutMs < 100 {
+		timeoutMs = 100
+	}
+	if timeoutMs > 15000 {
+		timeoutMs = 15000
+	}
+
+	var parts []string
+	if text != "" {
+		parts = append(parts, "text="+truncateUTF8(text, 48))
+	}
+	if selector != "" {
+		parts = append(parts, "selector="+truncateUTF8(selector, 48))
+	}
+	if urlContains != "" {
+		parts = append(parts, "url="+truncateUTF8(urlContains, 48))
+	}
+	if readyState != "" {
+		parts = append(parts, "ready="+readyState)
+	}
+	condDesc := strings.Join(parts, " && ")
+
+	textJSON, _ := json.Marshal(strings.ToLower(text))
+	selJSON, _ := json.Marshal(selector)
+	urlJSON, _ := json.Marshal(strings.ToLower(urlContains))
+	rsJSON, _ := json.Marshal(readyState)
+
+	expr := fmt.Sprintf(`(() => {
+  const wantText = %s;
+  const wantSel = %s;
+  const wantURL = %s;
+  const wantRS = %s;
+  const rs = String(document.readyState || '').toLowerCase();
+  const curURL = String(location.href || '');
+  const curTitle = String(document.title || '').slice(0, 160);
+  let matched = true;
+  if (matched && wantRS) {
+    if (wantRS === 'interactive') matched = (rs === 'interactive' || rs === 'complete');
+    else matched = (rs === wantRS);
+  }
+  if (matched && wantURL) {
+    matched = curURL.toLowerCase().includes(wantURL);
+  }
+  if (matched && wantText) {
+    const body = (document.body && document.body.innerText) ? document.body.innerText.toLowerCase() : '';
+    matched = body.includes(wantText);
+  }
+  if (matched && wantSel) {
+    try { matched = Boolean(document.querySelector(wantSel)); } catch (e) { return { matched: false, error: 'invalid_selector: ' + String(e && e.message || e), url: curURL, title: curTitle }; }
+  }
+  return { matched, url: curURL, title: curTitle };
+})()`, string(textJSON), string(selJSON), string(urlJSON), string(rsJSON))
+
+	start := time.Now()
+	deadline := start.Add(time.Duration(timeoutMs) * time.Millisecond)
+	var lastURL, lastTitle string
+	for {
+		raw, err := caller.CallCDP(ctx, tabID, "Runtime.evaluate", map[string]any{
+			"expression":    expr,
+			"returnByValue": true,
+			"awaitPromise":  false,
+		})
+		if err != nil {
+			return BrowserWaitResult{}, err
+		}
+		var env struct {
+			Result struct {
+				Value struct {
+					Matched bool   `json:"matched"`
+					Error   string `json:"error"`
+					URL     string `json:"url"`
+					Title   string `json:"title"`
+				} `json:"value"`
+			} `json:"result"`
+		}
+		if err := json.Unmarshal(raw, &env); err != nil {
+			return BrowserWaitResult{}, fmt.Errorf("decode wait result: %w", err)
+		}
+		if env.Result.Value.Error != "" {
+			return BrowserWaitResult{}, errors.New(env.Result.Value.Error)
+		}
+		lastURL = env.Result.Value.URL
+		lastTitle = env.Result.Value.Title
+		if env.Result.Value.Matched {
+			return BrowserWaitResult{
+				Matched:   true,
+				Condition: condDesc,
+				ElapsedMs: time.Since(start).Milliseconds(),
+				URL:       lastURL,
+				Title:     lastTitle,
+			}, nil
+		}
+		if time.Now().After(deadline) {
+			return BrowserWaitResult{
+				Matched:   false,
+				Condition: condDesc,
+				ElapsedMs: time.Since(start).Milliseconds(),
+				URL:       lastURL,
+				Title:     lastTitle,
+				TimedOut:  true,
+			}, nil
+		}
+		select {
+		case <-ctx.Done():
+			return BrowserWaitResult{}, ctx.Err()
+		case <-time.After(150 * time.Millisecond):
+		}
+	}
+}
+
+func cdpSelectOption(ctx context.Context, caller CDPCaller, tabID string, px, py int, values, labels []string) ([]string, error) {
+	if values == nil {
+		values = []string{}
+	}
+	if labels == nil {
+		labels = []string{}
+	}
+	valsJSON, _ := json.Marshal(values)
+	lblsJSON, _ := json.Marshal(labels)
+	expr := fmt.Sprintf(`(() => {
+  const vw = Math.max(1, window.innerWidth || document.documentElement.clientWidth || 1280);
+  const vh = Math.max(1, window.innerHeight || document.documentElement.clientHeight || 720);
+  const x = Math.max(0, Math.min(vw - 1, %d));
+  const y = Math.max(0, Math.min(vh - 1, %d));
+  const hit = document.elementFromPoint(x, y);
+  const sel = hit && hit.closest ? hit.closest('select') : null;
+  if (!sel || sel.tagName !== 'SELECT') {
+    return { error: 'element is not a <select> dropdown' };
+  }
+  const wantValues = %s;
+  const wantLabels = %s;
+  const opts = Array.from(sel.options || []);
+  const norm = (s) => String(s || '').trim();
+  const matchOpt = (opt) => {
+    const ov = norm(opt.value);
+    const ol = norm(opt.textContent || opt.label || '');
+    for (const w of wantValues) { if (ov === norm(w)) return true; }
+    for (const w of wantLabels) { if (ol === norm(w)) return true; }
+    const ovl = ov.toLowerCase();
+    const oll = ol.toLowerCase();
+    for (const w of wantValues) { if (ovl === norm(w).toLowerCase()) return true; }
+    for (const w of wantLabels) { if (oll === norm(w).toLowerCase()) return true; }
+    return false;
+  };
+  let matched = [];
+  if (sel.multiple) {
+    for (const opt of opts) {
+      const m = matchOpt(opt);
+      opt.selected = m;
+      if (m) matched.push(norm(opt.value) || norm(opt.textContent || ''));
+    }
+  } else {
+    const found = opts.find(matchOpt);
+    if (found) {
+      sel.value = found.value;
+      found.selected = true;
+      matched.push(norm(found.value) || norm(found.textContent || ''));
+    }
+  }
+  if (matched.length === 0) {
+    return { error: 'no matching option found in <select>' };
+  }
+  sel.dispatchEvent(new Event('input', { bubbles: true }));
+  sel.dispatchEvent(new Event('change', { bubbles: true }));
+  return { selected: matched };
+})()`, px, py, string(valsJSON), string(lblsJSON))
+
+	raw, err := caller.CallCDP(ctx, tabID, "Runtime.evaluate", map[string]any{
+		"expression":    expr,
+		"returnByValue": true,
+		"awaitPromise":  false,
+	})
+	if err != nil {
+		return nil, err
+	}
+	var env struct {
+		Result struct {
+			Value struct {
+				Error    string   `json:"error"`
+				Selected []string `json:"selected"`
+			} `json:"value"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return nil, fmt.Errorf("decode select result: %w", err)
+	}
+	if env.Result.Value.Error != "" {
+		return nil, errors.New(env.Result.Value.Error)
+	}
+	return env.Result.Value.Selected, nil
+}
+
+func cdpReadCheckedAt(ctx context.Context, caller CDPCaller, tabID string, px, py int) (bool, bool) {
+	expr := fmt.Sprintf(`(() => {
+  const vw = Math.max(1, window.innerWidth || document.documentElement.clientWidth || 1280);
+  const vh = Math.max(1, window.innerHeight || document.documentElement.clientHeight || 720);
+  const hit = document.elementFromPoint(Math.max(0, Math.min(vw - 1, %d)), Math.max(0, Math.min(vh - 1, %d)));
+  if (!hit) return { ok: false };
+  const inp = (hit.tagName === 'INPUT') ? hit : (hit.closest && hit.closest('input[type="checkbox"],input[type="radio"]'));
+  if (inp && typeof inp.checked === 'boolean') return { ok: true, checked: inp.checked };
+  const aria = hit.getAttribute && hit.getAttribute('aria-checked');
+  if (aria === 'true' || aria === 'false') return { ok: true, checked: aria === 'true' };
+  return { ok: false };
+})()`, px, py)
+	raw, err := caller.CallCDP(ctx, tabID, "Runtime.evaluate", map[string]any{
+		"expression":    expr,
+		"returnByValue": true,
+		"awaitPromise":  false,
+	})
+	if err != nil {
+		return false, false
+	}
+	var env struct {
+		Result struct {
+			Value struct {
+				OK      bool `json:"ok"`
+				Checked bool `json:"checked"`
+			} `json:"value"`
+		} `json:"result"`
+	}
+	if json.Unmarshal(raw, &env) != nil || !env.Result.Value.OK {
+		return false, false
+	}
+	return env.Result.Value.Checked, true
+}
+
+func cdpUploadFiles(ctx context.Context, caller CDPCaller, tabID string, px, py int, files []string) error {
+	_, _ = caller.CallCDP(ctx, tabID, "DOM.enable", nil)
+	_, _ = caller.CallCDP(ctx, tabID, "DOM.getDocument", map[string]any{"depth": 1})
+
+	expr := fmt.Sprintf(`(() => {
+  const vw = Math.max(1, window.innerWidth || document.documentElement.clientWidth || 1280);
+  const vh = Math.max(1, window.innerHeight || document.documentElement.clientHeight || 720);
+  const hit = document.elementFromPoint(Math.max(0, Math.min(vw - 1, %d)), Math.max(0, Math.min(vh - 1, %d)));
+  if (!hit) return null;
+  if (hit.tagName === 'INPUT' && String(hit.type || '').toLowerCase() === 'file') return hit;
+  if (hit.closest) {
+    const direct = hit.closest('input[type="file"]');
+    if (direct) return direct;
+    const lbl = hit.closest('label');
+    if (lbl) {
+      if (lbl.htmlFor) {
+        const byId = document.getElementById(lbl.htmlFor);
+        if (byId && byId.tagName === 'INPUT' && String(byId.type || '').toLowerCase() === 'file') return byId;
+      }
+      const nested = lbl.querySelector('input[type="file"]');
+      if (nested) return nested;
+    }
+  }
+  return hit.querySelector ? hit.querySelector('input[type="file"]') : null;
+})()`, px, py)
+
+	evalRaw, err := caller.CallCDP(ctx, tabID, "Runtime.evaluate", map[string]any{
+		"expression":    expr,
+		"returnByValue": false,
+		"awaitPromise":  false,
+	})
+	if err != nil {
+		return err
+	}
+	var evalEnv struct {
+		Result struct {
+			ObjectID string `json:"objectId"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(evalRaw, &evalEnv); err != nil {
+		return fmt.Errorf("decode upload target: %w", err)
+	}
+	if evalEnv.Result.ObjectID == "" {
+		return errors.New("no <input type=\"file\"> found at target ref")
+	}
+
+	reqRaw, err := caller.CallCDP(ctx, tabID, "DOM.requestNode", map[string]any{
+		"objectId": evalEnv.Result.ObjectID,
+	})
+	if err != nil {
+		return err
+	}
+	var reqEnv struct {
+		NodeID int `json:"nodeId"`
+	}
+	if err := json.Unmarshal(reqRaw, &reqEnv); err != nil {
+		return fmt.Errorf("decode DOM.requestNode: %w", err)
+	}
+	if reqEnv.NodeID <= 0 {
+		return errors.New("could not resolve DOM node for file input")
+	}
+	_, err = caller.CallCDP(ctx, tabID, "DOM.setFileInputFiles", map[string]any{
+		"nodeId": reqEnv.NodeID,
+		"files":  files,
+	})
+	return err
+}

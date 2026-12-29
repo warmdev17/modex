@@ -222,6 +222,50 @@ func (m *Manager) dispatchIPC(ctx context.Context, req IPCRequest) (any, error) 
 			return nil, err
 		}
 		return map[string]any{"entries": m.BrowserConsole(ctx, p.TabID)}, nil
+	case "browser_wait":
+		var p struct {
+			TabID       string `json:"tab_id"`
+			Text        string `json:"text"`
+			Selector    string `json:"selector"`
+			URLContains string `json:"url_contains"`
+			ReadyState  string `json:"ready_state"`
+			TimeoutMs   int    `json:"timeout_ms"`
+		}
+		if err := decodeIPCParams(req.Params, &p); err != nil {
+			return nil, err
+		}
+		return m.WaitBrowserTab(ctx, p.TabID, p.Text, p.Selector, p.URLContains, p.ReadyState, p.TimeoutMs)
+	case "browser_select":
+		var p struct {
+			TabID  string   `json:"tab_id"`
+			Ref    string   `json:"ref"`
+			Values []string `json:"values"`
+			Labels []string `json:"labels"`
+		}
+		if err := decodeIPCParams(req.Params, &p); err != nil {
+			return nil, err
+		}
+		return m.SelectBrowserOption(ctx, "agent", p.TabID, p.Ref, p.Values, p.Labels)
+	case "browser_fill_form":
+		var p struct {
+			TabID     string             `json:"tab_id"`
+			Fields    []BrowserFormField `json:"fields"`
+			SubmitRef string             `json:"submit_ref"`
+		}
+		if err := decodeIPCParams(req.Params, &p); err != nil {
+			return nil, err
+		}
+		return m.FillBrowserForm(ctx, "agent", p.TabID, p.Fields, p.SubmitRef)
+	case "browser_upload":
+		var p struct {
+			TabID string   `json:"tab_id"`
+			Ref   string   `json:"ref"`
+			Files []string `json:"files"`
+		}
+		if err := decodeIPCParams(req.Params, &p); err != nil {
+			return nil, err
+		}
+		return m.UploadBrowserFiles(ctx, "agent", p.TabID, p.Ref, p.Files)
 	default:
 		return nil, errors.New("unsupported computeruse IPC method")
 	}

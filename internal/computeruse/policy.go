@@ -482,6 +482,75 @@ func RenderThumbnailWithDot(src image.Image, px, py int) (string, error) {
 	return base64.StdEncoding.EncodeToString(buf.Bytes()), nil
 }
 
+// RenderOverviewThumbnail resizes src down to <= maxWidth (preserving aspect ratio),
+// optionally overlays a target dot at normalized coordinates (nx, ny in 0..1000),
+// and adaptively compresses to JPEG <= MaxOverviewThumbnailBytes as base64.
+func RenderOverviewThumbnail(src image.Image, maxWidth, nx, ny int) (string, error) {
+	if src == nil {
+		return "", errors.New("nil image")
+	}
+	if maxWidth <= 0 {
+		maxWidth = OverviewThumbnailWidth
+	}
+	widths := []int{maxWidth, 280, 220}
+	qualities := []int{68, 55, 42, 32}
+	var last []byte
+	for _, w := range widths {
+		if w > maxWidth {
+			continue
+		}
+		sb := src.Bounds()
+		sw, sh := sb.Dx(), sb.Dy()
+		if sw <= 0 || sh <= 0 {
+			return "", errors.New("empty image")
+		}
+		dw, dh := sw, sh
+		if sw > w {
+			dw = w
+			dh = (sh * w) / sw
+			if dh < 1 {
+				dh = 1
+			}
+		}
+		dst := image.NewRGBA(image.Rect(0, 0, dw, dh))
+		for y := 0; y < dh; y++ {
+			sy := sb.Min.Y + (y*sh)/dh
+			for x := 0; x < dw; x++ {
+				sx := sb.Min.X + (x*sw)/dw
+				dst.Set(x, y, src.At(sx, sy))
+			}
+		}
+		if nx >= 0 && ny >= 0 && nx <= NormCoordMax && ny <= NormCoordMax {
+			if cx, cy, err := NormToPixel(nx, ny, dw, dh); err == nil {
+				drawTargetDot(dst, cx, cy)
+			}
+		}
+		for _, q := range qualities {
+			var buf bytes.Buffer
+			if err := jpeg.Encode(&buf, dst, &jpeg.Options{Quality: q}); err != nil {
+				return "", err
+			}
+			last = buf.Bytes()
+			if len(last) <= MaxOverviewThumbnailBytes {
+				return base64.StdEncoding.EncodeToString(last), nil
+			}
+		}
+	}
+	return base64.StdEncoding.EncodeToString(last), nil
+}
+
+// RenderOverviewThumbnailFromJPEG decodes a cached JPEG frame and delegates to RenderOverviewThumbnail.
+func RenderOverviewThumbnailFromJPEG(jpegBytes []byte, maxWidth, nx, ny int) (string, error) {
+	if len(jpegBytes) == 0 {
+		return "", errors.New("empty jpeg bytes")
+	}
+	img, _, err := image.Decode(bytes.NewReader(jpegBytes))
+	if err != nil {
+		return "", err
+	}
+	return RenderOverviewThumbnail(img, maxWidth, nx, ny)
+}
+
 func drawTargetDot(img *image.RGBA, cx, cy int) {
 	b := img.Bounds()
 	ringWhite := color.RGBA{R: 255, G: 255, B: 255, A: 235}

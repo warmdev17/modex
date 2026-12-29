@@ -99,6 +99,53 @@ type BrowserObservation struct {
 	Frame     *Frame              `json:"frame,omitempty"`
 }
 
+// BrowserWaitResult reports the outcome of waiting for a DOM/URL/load condition on a tab.
+type BrowserWaitResult struct {
+	Matched   bool   `json:"matched"`
+	Condition string `json:"condition"`
+	ElapsedMs int64  `json:"elapsed_ms"`
+	URL       string `json:"url"`
+	Title     string `json:"title"`
+	TimedOut  bool   `json:"timed_out,omitempty"`
+}
+
+// BrowserSelectResult reports the selected <option> values after browser_select.
+type BrowserSelectResult struct {
+	TabID    string      `json:"tab_id"`
+	Ref      string      `json:"ref"`
+	Selected []string    `json:"selected"`
+	Event    ActionEvent `json:"event"`
+}
+
+// BrowserFormField describes one field update in a batched browser_fill_form call.
+type BrowserFormField struct {
+	Ref   string `json:"ref"`
+	Text  string `json:"text,omitempty"`
+	Value string `json:"value,omitempty"`
+	Clear bool   `json:"clear,omitempty"`
+	Check *bool  `json:"check,omitempty"`
+}
+
+// BrowserFillFormResult summarizes a batched browser_fill_form execution.
+type BrowserFillFormResult struct {
+	TabID          string      `json:"tab_id"`
+	FilledCount    int         `json:"filled_count"`
+	Submitted      bool        `json:"submitted,omitempty"`
+	OpenedTabID    string      `json:"opened_tab_id,omitempty"`
+	OpenedTabURL   string      `json:"opened_tab_url,omitempty"`
+	OpenedTabTitle string      `json:"opened_tab_title,omitempty"`
+	Event          ActionEvent `json:"event"`
+}
+
+// BrowserUploadResult summarizes a workspace-confined browser_upload execution.
+type BrowserUploadResult struct {
+	TabID     string      `json:"tab_id"`
+	Ref       string      `json:"ref"`
+	FileCount int         `json:"file_count"`
+	Files     []string    `json:"files"`
+	Event     ActionEvent `json:"event"`
+}
+
 // BrowserStatus summarizes both unified browser sources for clients and MCP tools.
 type BrowserStatus struct {
 	InternalRunning     bool               `json:"internal_running"`

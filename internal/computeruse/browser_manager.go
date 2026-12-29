@@ -10,6 +10,7 @@ import (
 	"image"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -432,10 +433,13 @@ func (m *Manager) NavigateBrowserTab(ctx context.Context, actor, tabID, rawURL s
 	if err != nil {
 		return err
 	}
+	prevURL, _, _ := m.lookupBrowserTabMeta(resolvedID)
 	if err := cdpNavigateTab(ctx, caller, resolvedID, rawURL); err != nil {
 		return err
 	}
-	m.recordAction(resolvedID, actor, "navigate", -1, -1, "navigate "+sanitizeActionText(rawURL, 72), "")
+	cdpSettleAfterAction(ctx, caller, resolvedID, prevURL, 1200*time.Millisecond, true)
+	thumb := m.cachedTabOverviewThumbnail(resolvedID, -1, -1)
+	m.recordBrowserAction(resolvedID, actor, "navigate", -1, -1, "navigate "+sanitizeActionText(rawURL, 72), thumb)
 	m.emitTabsUpdated()
 	m.bumpBurstFor(launchBurstDuration)
 	return nil
@@ -460,6 +464,7 @@ func (m *Manager) ObserveBrowserTab(ctx context.Context, tabID string, includeSc
 	maxB := m.cfg.MaxFrameBytes
 	m.mu.Unlock()
 
+	overviewThumb := ""
 	if includeScreenshot {
 		data, w, h, ferr := cdpCaptureTabJPEGWithOptions(ctx, caller, resolvedID, q, maxB, true)
 		if ferr == nil {
@@ -481,8 +486,17 @@ func (m *Manager) ObserveBrowserTab(ctx context.Context, tabID string, includeSc
 			m.hasLastHash = true
 			m.mu.Unlock()
 			obs.Frame = &f
+			overviewThumb, _ = RenderOverviewThumbnailFromJPEG(data, OverviewThumbnailWidth, -1, -1)
 		}
 	}
+	if overviewThumb == "" {
+		overviewThumb = m.cachedTabOverviewThumbnail(resolvedID, -1, -1)
+	}
+	obsSummary := "observe"
+	if strings.TrimSpace(obs.Title) != "" {
+		obsSummary = "observe " + sanitizeActionText(obs.Title, 48)
+	}
+	m.recordBrowserActionWithMeta(resolvedID, "agent", "observe", -1, -1, obsSummary, overviewThumb, obs.URL, obs.Title, "", nil)
 	if strings.TrimSpace(tabID) != "" {
 		m.mu.Lock()
 		child, hasChild := m.recentChildTabs[resolvedID]
@@ -553,13 +567,11 @@ func (m *Manager) ClickBrowserTab(ctx context.Context, actor, tabID, ref string,
 	opened := m.awaitSpawnedChildTab(ctx, waitCh, waitDur, resolvedID)
 	if opened != nil {
 		label = fmt.Sprintf("%s -> opened new tab %s", label, opened.TabID)
+	} else {
+		cdpSettleAfterAction(ctx, caller, resolvedID, "", 800*time.Millisecond, false)
 	}
-	evt := m.recordAction(resolvedID, actor, "click", nx, ny, label, "")
-	if opened != nil {
-		evt.OpenedTabID = opened.TabID
-		evt.OpenedTabURL = opened.URL
-		evt.OpenedTabTitle = opened.Title
-	}
+	thumb := m.cachedTabOverviewThumbnail(resolvedID, nx, ny)
+	evt := m.recordBrowserActionWithMeta(resolvedID, actor, "click", nx, ny, label, thumb, "", "", "", opened)
 	m.bumpBurst()
 	return evt, nil
 }
@@ -588,7 +600,8 @@ func (m *Manager) TypeBrowserTab(ctx context.Context, actor, tabID, ref, text st
 	if err := cdpInsertText(ctx, caller, resolvedID, text); err != nil {
 		return ActionEvent{}, err
 	}
-	evt := m.recordAction(resolvedID, actor, "type", -1, -1, fmt.Sprintf("type %d chars", len([]rune(text))), "")
+	thumb := m.cachedTabOverviewThumbnail(resolvedID, -1, -1)
+	evt := m.recordBrowserAction(resolvedID, actor, "type", -1, -1, fmt.Sprintf("type %d chars", len([]rune(text))), thumb)
 	m.bumpBurst()
 	return evt, nil
 }
@@ -616,12 +629,8 @@ func (m *Manager) KeyBrowserTab(ctx context.Context, actor, tabID, keys string) 
 			label = fmt.Sprintf("%s -> opened new tab %s", label, opened.TabID)
 		}
 	}
-	evt := m.recordAction(resolvedID, actor, "key", -1, -1, label, "")
-	if opened != nil {
-		evt.OpenedTabID = opened.TabID
-		evt.OpenedTabURL = opened.URL
-		evt.OpenedTabTitle = opened.Title
-	}
+	thumb := m.cachedTabOverviewThumbnail(resolvedID, -1, -1)
+	evt := m.recordBrowserActionWithMeta(resolvedID, actor, "key", -1, -1, label, thumb, "", "", "", opened)
 	m.bumpBurst()
 	return evt, nil
 }
@@ -640,9 +649,333 @@ func (m *Manager) ScrollBrowserTab(ctx context.Context, actor, tabID string, nx,
 	if err := cdpMouseWheel(ctx, caller, resolvedID, px, py, dx, dy); err != nil {
 		return ActionEvent{}, err
 	}
-	evt := m.recordAction(resolvedID, actor, "scroll", nx, ny, fmt.Sprintf("scroll (%d,%d) dx=%d dy=%d", nx, ny, dx, dy), "")
+	thumb := m.cachedTabOverviewThumbnail(resolvedID, nx, ny)
+	evt := m.recordBrowserAction(resolvedID, actor, "scroll", nx, ny, fmt.Sprintf("scroll (%d,%d) dx=%d dy=%d", nx, ny, dx, dy), thumb)
 	m.bumpBurst()
 	return evt, nil
+}
+
+// WaitBrowserTab polls a browser tab until text, CSS selector, URL substring, and/or readyState matches.
+func (m *Manager) WaitBrowserTab(ctx context.Context, tabID, text, selector, urlContains, readyState string, timeoutMs int) (BrowserWaitResult, error) {
+	caller, resolvedID, err := m.requireBrowserCaller("agent", tabID, false)
+	if err != nil {
+		return BrowserWaitResult{}, err
+	}
+	return cdpWaitForCondition(ctx, caller, resolvedID, text, selector, urlContains, readyState, timeoutMs)
+}
+
+// SelectBrowserOption chooses one or more <option> entries in a <select> identified by @eN ref.
+func (m *Manager) SelectBrowserOption(ctx context.Context, actor, tabID, ref string, values, labels []string) (BrowserSelectResult, error) {
+	caller, resolvedID, err := m.requireBrowserCaller(actor, tabID, true)
+	if err != nil {
+		return BrowserSelectResult{}, err
+	}
+	r := strings.TrimSpace(ref)
+	if r == "" {
+		return BrowserSelectResult{}, errors.New("ref is required for browser_select")
+	}
+	if len(values) == 0 && len(labels) == 0 {
+		return BrowserSelectResult{}, errors.New("values or labels is required for browser_select")
+	}
+	m.mu.Lock()
+	el, ok := m.browserRefs[resolvedID][r]
+	m.mu.Unlock()
+	if !ok {
+		return BrowserSelectResult{}, fmt.Errorf("unknown element ref %q; call browser_observe first", r)
+	}
+	px := el.X + el.Width/2
+	py := el.Y + el.Height/2
+	selected, err := cdpSelectOption(ctx, caller, resolvedID, px, py, values, labels)
+	if err != nil {
+		return BrowserSelectResult{}, err
+	}
+	thumb := m.cachedTabOverviewThumbnail(resolvedID, el.CenterX, el.CenterY)
+	evt := m.recordBrowserAction(resolvedID, actor, "select", el.CenterX, el.CenterY, fmt.Sprintf("select %s -> %s", r, sanitizeActionText(strings.Join(selected, ", "), 48)), thumb)
+	m.bumpBurst()
+	return BrowserSelectResult{TabID: resolvedID, Ref: r, Selected: selected, Event: evt}, nil
+}
+
+// FillBrowserForm updates 1..20 form fields in one call and optionally clicks submitRef.
+func (m *Manager) FillBrowserForm(ctx context.Context, actor, tabID string, fields []BrowserFormField, submitRef string) (BrowserFillFormResult, error) {
+	if len(fields) == 0 || len(fields) > 20 {
+		return BrowserFillFormResult{}, errors.New("fields must contain between 1 and 20 items")
+	}
+	caller, resolvedID, err := m.requireBrowserCaller(actor, tabID, true)
+	if err != nil {
+		return BrowserFillFormResult{}, err
+	}
+	// Validate every ref upfront so partial mutations are avoided on stale snapshots.
+	m.mu.Lock()
+	refMap := m.browserRefs[resolvedID]
+	resolvedFields := make([]BrowserElementRef, len(fields))
+	for i, f := range fields {
+		r := strings.TrimSpace(f.Ref)
+		if r == "" {
+			m.mu.Unlock()
+			return BrowserFillFormResult{}, fmt.Errorf("fields[%d].ref is required", i)
+		}
+		el, ok := refMap[r]
+		if !ok {
+			m.mu.Unlock()
+			return BrowserFillFormResult{}, fmt.Errorf("unknown element ref %q; call browser_observe first", r)
+		}
+		resolvedFields[i] = el
+	}
+	submitKey := strings.TrimSpace(submitRef)
+	var submitEl BrowserElementRef
+	hasSubmit := false
+	if submitKey != "" {
+		el, ok := refMap[submitKey]
+		if !ok {
+			m.mu.Unlock()
+			return BrowserFillFormResult{}, fmt.Errorf("unknown submit_ref %q; call browser_observe first", submitKey)
+		}
+		submitEl = el
+		hasSubmit = true
+	}
+	m.mu.Unlock()
+
+	filled := 0
+	lastNX, lastNY := -1, -1
+	for i, f := range fields {
+		el := resolvedFields[i]
+		px := el.X + el.Width/2
+		py := el.Y + el.Height/2
+		lastNX, lastNY = el.CenterX, el.CenterY
+		if f.Check != nil {
+			cur, ok := cdpReadCheckedAt(ctx, caller, resolvedID, px, py)
+			if !ok || cur != *f.Check {
+				if err := cdpMouseClick(ctx, caller, resolvedID, px, py, "left", 1); err != nil {
+					return BrowserFillFormResult{}, err
+				}
+			}
+			filled++
+			continue
+		}
+		if err := cdpMouseClick(ctx, caller, resolvedID, px, py, "left", 1); err != nil {
+			return BrowserFillFormResult{}, err
+		}
+		if f.Clear {
+			_ = cdpKeyCombo(ctx, caller, resolvedID, "ctrl+a")
+			_ = cdpKeyCombo(ctx, caller, resolvedID, "BackSpace")
+		}
+		txt := f.Text
+		if txt == "" {
+			txt = f.Value
+		}
+		if err := cdpInsertText(ctx, caller, resolvedID, txt); err != nil {
+			return BrowserFillFormResult{}, err
+		}
+		filled++
+	}
+
+	var opened *spawnedChildTab
+	if hasSubmit {
+		lastNX, lastNY = submitEl.CenterX, submitEl.CenterY
+		waitCh := m.registerTabWaiter(resolvedID)
+		defer m.unregisterTabWaiter(resolvedID, waitCh)
+		if err := cdpMouseClick(ctx, caller, resolvedID, submitEl.X+submitEl.Width/2, submitEl.Y+submitEl.Height/2, "left", 1); err != nil {
+			return BrowserFillFormResult{}, err
+		}
+		waitDur := 150 * time.Millisecond
+		if submitEl.NewTab {
+			waitDur = 450 * time.Millisecond
+		}
+		opened = m.awaitSpawnedChildTab(ctx, waitCh, waitDur, resolvedID)
+		if opened == nil {
+			cdpSettleAfterAction(ctx, caller, resolvedID, "", 800*time.Millisecond, false)
+		}
+	}
+
+	label := fmt.Sprintf("fill %d fields", filled)
+	if hasSubmit {
+		label += " + submit " + submitKey
+	}
+	if opened != nil {
+		label = fmt.Sprintf("%s -> opened new tab %s", label, opened.TabID)
+	}
+	thumb := m.cachedTabOverviewThumbnail(resolvedID, lastNX, lastNY)
+	evt := m.recordBrowserActionWithMeta(resolvedID, actor, "fill_form", lastNX, lastNY, label, thumb, "", "", "", opened)
+	res := BrowserFillFormResult{
+		TabID:       resolvedID,
+		FilledCount: filled,
+		Submitted:   hasSubmit,
+		Event:       evt,
+	}
+	if opened != nil {
+		res.OpenedTabID = opened.TabID
+		res.OpenedTabURL = opened.URL
+		res.OpenedTabTitle = opened.Title
+	}
+	m.bumpBurst()
+	return res, nil
+}
+
+// UploadBrowserFiles attaches 1..10 regular workspace-confined files to an <input type="file"> ref.
+func (m *Manager) UploadBrowserFiles(ctx context.Context, actor, tabID, ref string, files []string) (BrowserUploadResult, error) {
+	r := strings.TrimSpace(ref)
+	if r == "" {
+		return BrowserUploadResult{}, errors.New("ref is required for browser_upload")
+	}
+	if len(files) == 0 || len(files) > 10 {
+		return BrowserUploadResult{}, errors.New("files must contain between 1 and 10 paths")
+	}
+	m.mu.Lock()
+	ws := m.workspace
+	m.mu.Unlock()
+	if strings.TrimSpace(ws) == "" {
+		return BrowserUploadResult{}, errors.New("forbidden_path: workspace root is not configured for file upload")
+	}
+	wsReal, err := filepath.EvalSymlinks(ws)
+	if err != nil {
+		return BrowserUploadResult{}, fmt.Errorf("forbidden_path: workspace root unavailable: %w", err)
+	}
+	wsReal = filepath.Clean(wsReal)
+
+	safeFiles := make([]string, 0, len(files))
+	relNames := make([]string, 0, len(files))
+	for _, raw := range files {
+		candidate := strings.TrimSpace(raw)
+		if candidate == "" || strings.ContainsRune(candidate, 0) {
+			return BrowserUploadResult{}, errors.New("forbidden_path: invalid file path")
+		}
+		if !filepath.IsAbs(candidate) {
+			candidate = filepath.Join(wsReal, candidate)
+		}
+		realPath, err := filepath.EvalSymlinks(candidate)
+		if err != nil {
+			return BrowserUploadResult{}, fmt.Errorf("forbidden_path: cannot resolve %q: %w", raw, err)
+		}
+		realPath = filepath.Clean(realPath)
+		rel, err := filepath.Rel(wsReal, realPath)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+			return BrowserUploadResult{}, fmt.Errorf("forbidden_path: %q escapes workspace root", raw)
+		}
+		info, err := os.Stat(realPath)
+		if err != nil || !info.Mode().IsRegular() {
+			return BrowserUploadResult{}, fmt.Errorf("forbidden_path: %q is not a regular file", raw)
+		}
+		safeFiles = append(safeFiles, realPath)
+		relNames = append(relNames, filepath.ToSlash(rel))
+	}
+
+	caller, resolvedID, err := m.requireBrowserCaller(actor, tabID, true)
+	if err != nil {
+		return BrowserUploadResult{}, err
+	}
+	m.mu.Lock()
+	el, ok := m.browserRefs[resolvedID][r]
+	m.mu.Unlock()
+	if !ok {
+		return BrowserUploadResult{}, fmt.Errorf("unknown element ref %q; call browser_observe first", r)
+	}
+	if err := cdpUploadFiles(ctx, caller, resolvedID, el.X+el.Width/2, el.Y+el.Height/2, safeFiles); err != nil {
+		return BrowserUploadResult{}, err
+	}
+	thumb := m.cachedTabOverviewThumbnail(resolvedID, el.CenterX, el.CenterY)
+	evt := m.recordBrowserAction(resolvedID, actor, "upload", el.CenterX, el.CenterY, fmt.Sprintf("upload %d file(s) to %s", len(safeFiles), r), thumb)
+	m.bumpBurst()
+	return BrowserUploadResult{
+		TabID:     resolvedID,
+		Ref:       r,
+		FileCount: len(safeFiles),
+		Files:     relNames,
+		Event:     evt,
+	}, nil
+}
+
+func (m *Manager) lookupBrowserTabMeta(tabID string) (tabURL, tabTitle, brand string) {
+	st := m.BrowserStatus(context.Background())
+	for _, t := range st.Tabs {
+		if t.ID == tabID {
+			brand = NormalizeBrowserBrand(t.Brand)
+			if brand == "" {
+				if t.Source == BrowserSourceExtension {
+					brand = "chrome"
+				} else {
+					brand = BrowserSourceInternal
+				}
+			}
+			return t.URL, t.Title, brand
+		}
+	}
+	if src, _, ok := ParseBrowserTabID(tabID); ok {
+		if src == BrowserSourceExtension {
+			return "", "", "chrome"
+		}
+		return "", "", BrowserSourceInternal
+	}
+	return "", "", ""
+}
+
+func (m *Manager) cachedTabOverviewThumbnail(tabID string, nx, ny int) string {
+	m.mu.Lock()
+	fr := m.lastFrame
+	var b64 string
+	if fr != nil && fr.SessionID == tabID && fr.DataBase64 != "" {
+		b64 = fr.DataBase64
+	}
+	m.mu.Unlock()
+	if b64 == "" {
+		return ""
+	}
+	raw, err := base64.StdEncoding.DecodeString(b64)
+	if err != nil {
+		return ""
+	}
+	thumb, err := RenderOverviewThumbnailFromJPEG(raw, OverviewThumbnailWidth, nx, ny)
+	if err != nil {
+		return ""
+	}
+	return thumb
+}
+
+func (m *Manager) recordBrowserAction(tabID, actor, kind string, nx, ny int, summary, thumb string) ActionEvent {
+	tabURL, tabTitle, brand := m.lookupBrowserTabMeta(tabID)
+	return m.recordBrowserActionWithMeta(tabID, actor, kind, nx, ny, summary, thumb, tabURL, tabTitle, brand, nil)
+}
+
+func (m *Manager) recordBrowserActionWithMeta(tabID, actor, kind string, nx, ny int, summary, thumb, tabURL, tabTitle, brand string, opened *spawnedChildTab) ActionEvent {
+	if (tabURL == "" && tabTitle == "") || brand == "" {
+		lu, lt, lb := m.lookupBrowserTabMeta(tabID)
+		if tabURL == "" {
+			tabURL = lu
+		}
+		if tabTitle == "" {
+			tabTitle = lt
+		}
+		if brand == "" {
+			brand = lb
+		}
+	}
+	m.mu.Lock()
+	m.actionSeq++
+	evt := ActionEvent{
+		Seq:             m.actionSeq,
+		SessionID:       tabID,
+		Actor:           actor,
+		Kind:            kind,
+		X:               nx,
+		Y:               ny,
+		Summary:         summary,
+		ThumbnailBase64: thumb,
+		TimestampMs:     m.nowFn().UnixMilli(),
+		TabURL:          tabURL,
+		TabTitle:        tabTitle,
+		Brand:           brand,
+	}
+	if opened != nil {
+		evt.OpenedTabID = opened.TabID
+		evt.OpenedTabURL = opened.URL
+		evt.OpenedTabTitle = opened.Title
+	}
+	m.actionLog = append(m.actionLog, evt)
+	if len(m.actionLog) > MaxActionLogEntries {
+		m.actionLog = append([]ActionEvent(nil), m.actionLog[len(m.actionLog)-MaxActionLogEntries:]...)
+	}
+	m.mu.Unlock()
+	m.emit("computer/action", evt)
+	return evt
 }
 
 // BrowserConsole returns bounded console/log entries captured for tabID (or all tabs if empty).

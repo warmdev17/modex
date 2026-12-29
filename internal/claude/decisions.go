@@ -37,6 +37,7 @@ func isReadOnlyModexComputerTool(toolName string) bool {
 	case "mcp__modex-computer__computer_status",
 		"mcp__modex-computer__browser_tabs",
 		"mcp__modex-computer__browser_observe",
+		"mcp__modex-computer__browser_wait",
 		"mcp__modex-computer__browser_console",
 		"mcp__modex-computer__computer_observe",
 		"mcp__modex-computer__computer_request_takeover":

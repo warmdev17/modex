@@ -189,4 +189,42 @@ func TestRenderThumbnailWithDotAndBoundedJPEG(t *testing.T) {
 	if r <= g || r <= b {
 		t.Fatalf("expected red target dot at center, got RGBA=(%d,%d,%d)", r, g, b)
 	}
+
+	// Overview thumbnail without dot preserves aspect ratio and stays within budget.
+	ovB64, err := RenderOverviewThumbnailFromJPEG(data, OverviewThumbnailWidth, -1, -1)
+	if err != nil {
+		t.Fatalf("RenderOverviewThumbnailFromJPEG: %v", err)
+	}
+	ovRaw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(ovB64))
+	if err != nil {
+		t.Fatalf("overview base64 decode: %v", err)
+	}
+	if len(ovRaw) == 0 || len(ovRaw) > MaxOverviewThumbnailBytes {
+		t.Fatalf("unexpected overview JPEG size: %d bytes (max %d)", len(ovRaw), MaxOverviewThumbnailBytes)
+	}
+	ovImg, err := jpeg.Decode(bytes.NewReader(ovRaw))
+	if err != nil {
+		t.Fatalf("overview jpeg decode: %v", err)
+	}
+	if ovImg.Bounds().Dx() != OverviewThumbnailWidth || ovImg.Bounds().Dy() != 202 {
+		t.Fatalf("unexpected overview dimensions: %v", ovImg.Bounds())
+	}
+
+	// Overview thumbnail with normalized dot overlays red dot at center.
+	ovDotB64, err := RenderOverviewThumbnail(img, OverviewThumbnailWidth, 500, 500)
+	if err != nil {
+		t.Fatalf("RenderOverviewThumbnail dot: %v", err)
+	}
+	ovDotRaw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(ovDotB64))
+	if err != nil {
+		t.Fatalf("overview dot base64 decode: %v", err)
+	}
+	ovDotImg, err := jpeg.Decode(bytes.NewReader(ovDotRaw))
+	if err != nil {
+		t.Fatalf("overview dot jpeg decode: %v", err)
+	}
+	dr, dg, db, _ := ovDotImg.At(ovDotImg.Bounds().Dx()/2, ovDotImg.Bounds().Dy()/2).RGBA()
+	if dr <= dg || dr <= db {
+		t.Fatalf("expected red target dot at overview center, got RGBA=(%d,%d,%d)", dr, dg, db)
+	}
 }

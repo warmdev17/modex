@@ -2,8 +2,13 @@ package computeruse
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"image"
+	"image/color"
+	"image/jpeg"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -534,4 +539,284 @@ func TestExtensionChildTabFollowClosedTabAndHideOverlay(t *testing.T) {
 	}
 	_ = cExt.Close()
 	<-done
+}
+
+type fakePhase1CDP struct {
+	screenshotB64 string
+	waitMatches   atomic.Bool
+	waitCalls     atomic.Int32
+	checked       atomic.Bool
+	setFiles      []string
+	clicks        atomic.Int32
+	insertTexts   []string
+	onClick       func()
+}
+
+func (f *fakePhase1CDP) CallCDP(_ context.Context, _ string, method string, params any) (json.RawMessage, error) {
+	pBytes, _ := json.Marshal(params)
+	var p map[string]any
+	_ = json.Unmarshal(pBytes, &p)
+	switch method {
+	case "Page.captureScreenshot":
+		return json.Marshal(map[string]any{"data": f.screenshotB64})
+	case "Runtime.evaluate":
+		expr, _ := p["expression"].(string)
+		switch {
+		case strings.Contains(expr, "interactive") && strings.Contains(expr, "wantSel"):
+			n := f.waitCalls.Add(1)
+			matched := f.waitMatches.Load() && n >= 2
+			return json.Marshal(map[string]any{"result": map[string]any{"value": map[string]any{"matched": matched, "url": "https://example.test/form", "title": "Form Page"}}})
+		case strings.Contains(expr, "closest('select')"):
+			return json.Marshal(map[string]any{"result": map[string]any{"value": map[string]any{"selected": []string{"pro"}}}})
+		case strings.Contains(expr, "aria-checked"):
+			return json.Marshal(map[string]any{"result": map[string]any{"value": map[string]any{"ok": true, "checked": f.checked.Load()}}})
+		case strings.Contains(expr, "input[type=\"file\"]"):
+			return json.Marshal(map[string]any{"result": map[string]any{"objectId": "obj-file-1"}})
+		case strings.Contains(expr, "document.readyState"):
+			return json.Marshal(map[string]any{"result": map[string]any{"value": map[string]any{"state": "complete", "url": "https://example.test/form", "title": "Form Page"}}})
+		case strings.Contains(expr, "browserSnapshotJS") || strings.Contains(expr, "Active dialog"):
+			return json.Marshal(map[string]any{"result": map[string]any{"value": map[string]any{
+				"title":  "Form Page",
+				"url":    "https://example.test/form",
+				"width":  1280,
+				"height": 720,
+				"text":   "Form content",
+				"elements": []map[string]any{
+					{"ref": "@e1", "role": "textbox", "name": "Email", "x": 100, "y": 100, "width": 200, "height": 36, "center_x": 156, "center_y": 163},
+					{"ref": "@e2", "role": "checkbox", "name": "Agree", "x": 100, "y": 150, "width": 24, "height": 24, "center_x": 88, "center_y": 225},
+					{"ref": "@e3", "role": "select", "name": "Plan", "x": 100, "y": 200, "width": 200, "height": 36, "center_x": 156, "center_y": 302},
+					{"ref": "@e4", "role": "input", "name": "Avatar", "x": 100, "y": 260, "width": 200, "height": 36, "center_x": 156, "center_y": 386},
+					{"ref": "@e5", "role": "button", "name": "Submit", "x": 100, "y": 320, "width": 120, "height": 40, "center_x": 125, "center_y": 472, "new_tab": true},
+				},
+			}}})
+		default:
+			return json.Marshal(map[string]any{"result": map[string]any{"value": map[string]any{"w": 1280, "h": 720}}})
+		}
+	case "Input.dispatchMouseEvent":
+		if p["type"] == "mouseReleased" {
+			f.clicks.Add(1)
+			if f.onClick != nil {
+				f.onClick()
+			}
+		}
+		return json.RawMessage(`{}`), nil
+	case "Input.insertText":
+		if txt, ok := p["text"].(string); ok {
+			f.insertTexts = append(f.insertTexts, txt)
+		}
+		return json.RawMessage(`{}`), nil
+	case "Input.dispatchKeyEvent":
+		return json.RawMessage(`{}`), nil
+	case "DOM.enable", "DOM.getDocument":
+		return json.RawMessage(`{"root":{"nodeId":1}}`), nil
+	case "DOM.requestNode":
+		return json.RawMessage(`{"nodeId":42}`), nil
+	case "DOM.setFileInputFiles":
+		if rawFiles, ok := p["files"].([]any); ok {
+			f.setFiles = nil
+			for _, rf := range rawFiles {
+				if s, ok := rf.(string); ok {
+					f.setFiles = append(f.setFiles, s)
+				}
+			}
+		}
+		return json.RawMessage(`{}`), nil
+	default:
+		return json.RawMessage(`{}`), nil
+	}
+}
+
+func TestBrowserWaitSelectFillFormAndUpload(t *testing.T) {
+	ws := t.TempDir()
+	outsideDir := t.TempDir()
+	docsDir := filepath.Join(ws, "docs")
+	if err := os.MkdirAll(docsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	inFile := filepath.Join(docsDir, "note.txt")
+	if err := os.WriteFile(inFile, []byte("hello"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	outFile := filepath.Join(outsideDir, "secret.txt")
+	if err := os.WriteFile(outFile, []byte("nope"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	symPath := filepath.Join(ws, "escape.txt")
+	_ = os.Symlink(outFile, symPath)
+
+	// Encode a small valid JPEG for cached overview thumbnails.
+	img := image.NewRGBA(image.Rect(0, 0, 640, 360))
+	for y := 0; y < 360; y++ {
+		for x := 0; x < 640; x++ {
+			img.SetRGBA(x, y, color.RGBA{R: 40, G: 110, B: 200, A: 255})
+		}
+	}
+	var jpgBuf bytes.Buffer
+	if err := jpeg.Encode(&jpgBuf, img, &jpeg.Options{Quality: 70}); err != nil {
+		t.Fatal(err)
+	}
+	fakeCDP := &fakePhase1CDP{screenshotB64: base64.StdEncoding.EncodeToString(jpgBuf.Bytes())}
+
+	mgr := NewManager(ManagerOptions{StateDir: t.TempDir(), Workspace: ws, Backend: &fakeBackend{ready: true}})
+	defer mgr.Close()
+	en := true
+	_, _ = mgr.UpdateConfig(context.Background(), ConfigPatch{Enabled: &en})
+
+	tabID := "int:TAB1"
+	mgr.mu.Lock()
+	mgr.browserRefs[tabID] = map[string]BrowserElementRef{
+		"@e1": {Ref: "@e1", Role: "textbox", Name: "Email", X: 100, Y: 100, Width: 200, Height: 36, CenterX: 156, CenterY: 163},
+		"@e2": {Ref: "@e2", Role: "checkbox", Name: "Agree", X: 100, Y: 150, Width: 24, Height: 24, CenterX: 88, CenterY: 225},
+		"@e3": {Ref: "@e3", Role: "select", Name: "Plan", X: 100, Y: 200, Width: 200, Height: 36, CenterX: 156, CenterY: 302},
+		"@e4": {Ref: "@e4", Role: "input", Name: "Avatar", X: 100, Y: 260, Width: 200, Height: 36, CenterX: 156, CenterY: 386},
+		"@e5": {Ref: "@e5", Role: "button", Name: "Submit", X: 100, Y: 320, Width: 120, Height: 40, CenterX: 125, CenterY: 472, NewTab: true},
+	}
+	mgr.lastFrame = &Frame{
+		Seq:        1,
+		SessionID:  tabID,
+		MimeType:   "image/jpeg",
+		Width:      640,
+		Height:     360,
+		DataBase64: fakeCDP.screenshotB64,
+	}
+	mgr.mu.Unlock()
+
+	ctx := context.Background()
+
+	// 1. Wait: matched on second poll, timeout returns TimedOut=true.
+	fakeCDP.waitMatches.Store(true)
+	fakeCDP.waitCalls.Store(0)
+	wr, err := cdpWaitForCondition(ctx, fakeCDP, tabID, "done", "#ok", "example.test", "complete", 2000)
+	if err != nil || !wr.Matched || wr.TimedOut || fakeCDP.waitCalls.Load() != 2 {
+		t.Fatalf("unexpected matched wait result: %+v calls=%d err=%v", wr, fakeCDP.waitCalls.Load(), err)
+	}
+	fakeCDP.waitMatches.Store(false)
+	wrTO, err := cdpWaitForCondition(ctx, fakeCDP, tabID, "never", "", "", "", 120)
+	if err != nil || wrTO.Matched || !wrTO.TimedOut {
+		t.Fatalf("expected timed out wait result, got %+v err=%v", wrTO, err)
+	}
+
+	// 2. Select option returns selected array and uses cached thumbnail.
+	sel, err := cdpSelectOption(ctx, fakeCDP, tabID, 200, 218, []string{"pro"}, nil)
+	if err != nil || len(sel) != 1 || sel[0] != "pro" {
+		t.Fatalf("unexpected select result: %v err=%v", sel, err)
+	}
+
+	// 3. Upload confinement: reject traversal, symlink escape, and directory; accept workspace file.
+	for _, bad := range []string{"../outside.txt", symPath, docsDir} {
+		if _, err := mgr.UploadBrowserFiles(ctx, "agent", tabID, "@e4", []string{bad}); err == nil || !strings.Contains(err.Error(), "forbidden_path:") {
+			t.Fatalf("expected forbidden_path for %q, got %v", bad, err)
+		}
+	}
+	realIn, _ := filepath.EvalSymlinks(inFile)
+	if err := cdpUploadFiles(ctx, fakeCDP, tabID, 200, 278, []string{realIn}); err != nil {
+		t.Fatalf("cdpUploadFiles: %v", err)
+	}
+	if len(fakeCDP.setFiles) != 1 || fakeCDP.setFiles[0] != realIn {
+		t.Fatalf("unexpected DOM.setFileInputFiles payload: %v", fakeCDP.setFiles)
+	}
+
+	// 4. Direct workspace-confinement pass check through Manager path validation via fake extension bridge.
+	if runtime.GOOS != "windows" {
+		dir, err := os.MkdirTemp("/tmp", "mcu-p1-*")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(dir) })
+		mgr2 := NewManager(ManagerOptions{StateDir: dir, Workspace: ws, Backend: &fakeBackend{ready: true}})
+		defer mgr2.Close()
+		_, _ = mgr2.UpdateConfig(ctx, ConfigPatch{Enabled: &en})
+		sock, err := mgr2.StartBrowserBridge()
+		if err != nil {
+			t.Fatalf("StartBrowserBridge: %v", err)
+		}
+		cExt, err := net.Dial("unix", sock)
+		if err != nil {
+			t.Fatalf("dial bridge: %v", err)
+		}
+		defer cExt.Close()
+		var bridgeFiles []string
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			enc := json.NewEncoder(cExt)
+			_ = enc.Encode(map[string]any{"type": "hello", "version": "0.1.0", "brand": "chrome"})
+			_ = enc.Encode(map[string]any{
+				"type": "tabs_snapshot", "brand": "chrome",
+				"tabs": []map[string]any{{"tab_id": 77, "title": "Form Page", "url": "https://example.test/form", "shared": true, "attached": true, "active": true}},
+			})
+			sc := bufio.NewScanner(cExt)
+			for sc.Scan() {
+				var req map[string]any
+				if json.Unmarshal(sc.Bytes(), &req) != nil {
+					continue
+				}
+				id, _ := req["id"].(float64)
+				if id == 0 {
+					continue
+				}
+				pMap, _ := req["params"].(map[string]any)
+				cdpMethod, _ := pMap["method"].(string)
+				cdpParams, _ := pMap["params"]
+				res, err := fakeCDP.CallCDP(ctx, "ext:77", cdpMethod, cdpParams)
+				if cdpMethod == "DOM.setFileInputFiles" {
+					bridgeFiles = append([]string(nil), fakeCDP.setFiles...)
+				}
+				if err != nil {
+					_ = enc.Encode(map[string]any{"id": id, "error": err.Error()})
+				} else {
+					_ = enc.Encode(map[string]any{"id": id, "result": res})
+				}
+			}
+		}()
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if len(mgr2.BrowserStatus(ctx).Tabs) == 1 {
+				break
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		// Seed snapshot & cached frame via ObserveBrowserTab (also emits observe event with overview thumb).
+		obs, err := mgr2.ObserveBrowserTab(ctx, "ext:77", true)
+		if err != nil || obs.Frame == nil {
+			t.Fatalf("ObserveBrowserTab failed: %v", err)
+		}
+		// Unknown ref in FillBrowserForm fails upfront with zero clicks.
+		fakeCDP.clicks.Store(0)
+		if _, err := mgr2.FillBrowserForm(ctx, "agent", "ext:77", []BrowserFormField{
+			{Ref: "@e1", Text: "a@b.com"},
+			{Ref: "@e99", Text: "nope"},
+		}, ""); err == nil || fakeCDP.clicks.Load() != 0 {
+			t.Fatalf("expected upfront ref failure with 0 clicks, clicks=%d err=%v", fakeCDP.clicks.Load(), err)
+		}
+		// Valid FillBrowserForm fills text + checks checkbox + submits.
+		checkTrue := true
+		fakeCDP.checked.Store(false)
+		ff, err := mgr2.FillBrowserForm(ctx, "agent", "ext:77", []BrowserFormField{
+			{Ref: "@e1", Text: "user@example.test", Clear: true},
+			{Ref: "@e2", Check: &checkTrue},
+		}, "@e5")
+		if err != nil || ff.FilledCount != 2 || !ff.Submitted || ff.Event.TabURL != "https://example.test/form" || ff.Event.Brand != "chrome" || ff.Event.ThumbnailBase64 == "" {
+			t.Fatalf("unexpected FillBrowserForm result: %+v err=%v", ff, err)
+		}
+		// SelectBrowserOption via Manager.
+		sr, err := mgr2.SelectBrowserOption(ctx, "agent", "ext:77", "@e3", []string{"pro"}, nil)
+		if err != nil || len(sr.Selected) != 1 || sr.Event.ThumbnailBase64 == "" {
+			t.Fatalf("unexpected SelectBrowserOption result: %+v err=%v", sr, err)
+		}
+		// UploadBrowserFiles via Manager with relative workspace path.
+		ur, err := mgr2.UploadBrowserFiles(ctx, "agent", "ext:77", "@e4", []string{"docs/note.txt"})
+		if err != nil || ur.FileCount != 1 || len(ur.Files) != 1 || ur.Files[0] != "docs/note.txt" || len(bridgeFiles) != 1 || bridgeFiles[0] != realIn {
+			t.Fatalf("unexpected UploadBrowserFiles result: %+v bridgeFiles=%v err=%v", ur, bridgeFiles, err)
+		}
+		// Confirm WaitBrowserTab works end-to-end.
+		fakeCDP.waitMatches.Store(true)
+		fakeCDP.waitCalls.Store(0)
+		wr2, err := mgr2.WaitBrowserTab(ctx, "ext:77", "done", "", "", "complete", 2000)
+		if err != nil || !wr2.Matched {
+			t.Fatalf("unexpected WaitBrowserTab result: %+v err=%v", wr2, err)
+		}
+		_ = cExt.Close()
+		<-done
+	}
 }

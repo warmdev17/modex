@@ -17,8 +17,10 @@ const (
 	MaxActionLogEntries      = 100
 	MaxTypeTextBytes         = 16 * 1024
 	NormCoordMax             = 1000
-	ThumbnailWidth           = 240
-	ThumbnailHeight          = 160
+	ThumbnailWidth            = 240
+	ThumbnailHeight           = 160
+	OverviewThumbnailWidth    = 360
+	MaxOverviewThumbnailBytes = 16384
 )
 
 type SessionState string
@@ -266,6 +268,9 @@ type ActionEvent struct {
 	OpenedTabID     string `json:"opened_tab_id,omitempty"`
 	OpenedTabURL    string `json:"opened_tab_url,omitempty"`
 	OpenedTabTitle  string `json:"opened_tab_title,omitempty"`
+	TabURL          string `json:"tab_url,omitempty"`
+	TabTitle        string `json:"tab_title,omitempty"`
+	Brand           string `json:"brand,omitempty"`
 }
 
 // Observation combines window metadata, optional AT-SPI summary, and optional JPEG frame.

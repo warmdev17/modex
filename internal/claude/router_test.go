@@ -1165,6 +1165,15 @@ func TestRouterMCPAutoAllowAndSessionGrant(t *testing.T) {
 	if beh := readControlBehavior(t, msgs, "req-ro"); beh != "allow" {
 		t.Fatalf("expected read-only tool auto-allowed, got %q", beh)
 	}
+	r.onControlRequest(c, cl, CanUseToolRequest{
+		RequestID: "req-ro-wait",
+		Subtype:   "can_use_tool",
+		ToolName:  "mcp__modex-computer__browser_wait",
+		Input:     json.RawMessage(`{"tab_id":"ext:1","ready_state":"complete"}`),
+	})
+	if beh := readControlBehavior(t, msgs, "req-ro-wait"); beh != "allow" {
+		t.Fatalf("expected browser_wait auto-allowed, got %q", beh)
+	}
 	emMu.Lock()
 	if len(decs) != 0 {
 		t.Fatalf("expected zero decision/required for read-only tool, got %+v", decs)
