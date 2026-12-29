@@ -42,6 +42,14 @@ body {
   font-size: 14px;
 }
 
+.brand-logo {
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  display: block;
+  flex-shrink: 0;
+}
+
 .dot {
   width: 8px;
   height: 8px;
