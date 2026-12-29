@@ -1,12 +1,14 @@
 import { useEffect, useState } from 'react';
-import { Copy, ExternalLink, Globe, Monitor, OctagonX, RefreshCw, Trash2 } from 'lucide-react';
+import { Copy, ExternalLink, Globe, Monitor, OctagonX, Plug, RefreshCw, Trash2 } from 'lucide-react';
 import type { Dict } from '../../i18n/strings';
-import { BrowserBrandIcon } from '../icons/BrandIcons';
+import { AgentIcon, BrowserBrandIcon } from '../icons/BrandIcons';
 import {
   formatComputerMcpCommand,
+  parseComputerMCPAgents,
   parseComputerStatus,
   type BrowserConnectResult,
   type ComputerUseConfigPatch,
+  type ComputerUseMCPRegisterResult,
   type ComputerUseStatus,
 } from '../../lib/computerUse';
 import type { ModexWSClient } from '../../lib/wsClient';
@@ -84,6 +86,36 @@ export function ComputerUseTab({
   };
 
   const [connectingBrowserId, setConnectingBrowserId] = useState('');
+  const [registeringAgent, setRegisteringAgent] = useState('');
+
+  const handleRegisterMcp = async (agent: string, enabled: boolean) => {
+    if (!client || !connected || !computerSupported) return;
+    setRegisteringAgent(agent);
+    try {
+      const res = await client.call<ComputerUseMCPRegisterResult>('computer/mcp/register', {
+        agent,
+        enabled,
+      });
+      const updatedAgents = parseComputerMCPAgents(res?.agents);
+      if (updatedAgents.length > 0) {
+        setStatus((prev) => (prev ? { ...prev, mcp_agents: updatedAgents } : prev));
+      }
+      const targetLabel =
+        agent === 'all'
+          ? 'all'
+          : updatedAgents.find((a) => a.agent === agent)?.label || agent;
+      const baseMsg = enabled
+        ? t.computerMcpRegisteredToast.replace('{agent}', targetLabel)
+        : t.computerMcpRemovedToast.replace('{agent}', targetLabel);
+      onToast(res?.note ? `${baseMsg} ${res.note}` : baseMsg);
+      await load();
+      onConfigUpdated?.();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), true);
+    } finally {
+      setRegisteringAgent('');
+    }
+  };
 
   const handleConnectBrowser = async (browserId: string) => {
     if (!client || !connected || !computerSupported) return;
@@ -130,6 +162,10 @@ export function ComputerUseTab({
   const diag = status?.diagnostics;
   const sess = status?.session;
   const mcpCmd = formatComputerMcpCommand(status?.mcp_command);
+  const mcpAgents = status?.mcp_agents ?? [];
+  const installedMcpAgents = mcpAgents.filter((a) => a.installed);
+  const readyMcpCount = mcpAgents.filter((a) => a.registered && !a.needs_update && !a.disabled).length;
+  const hasPendingMcp = installedMcpAgents.some((a) => !a.registered || a.needs_update || a.disabled);
 
   return (
     <div className="mx-settings-pane" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
@@ -401,6 +437,129 @@ export function ComputerUseTab({
         </div>
       </div>
 
+      {(mcpAgents.length > 0 || mcpCmd) && (
+        <div className="mx-settings-card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <Plug size={16} style={{ color: readyMcpCount > 0 ? 'var(--mx-accent)' : 'var(--mx-subtext)' }} />
+              <span style={{ fontSize: 13, fontWeight: 600 }}>{t.computerMcpAgentsTitle}</span>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              {installedMcpAgents.length > 0 && (
+                <span className="mx-pill" style={{ fontSize: 11 }}>
+                  <span className={`mx-dot ${readyMcpCount > 0 ? 'ok' : 'warn'}`} />
+                  {t.computerMcpConnectedSummary
+                    .replace('{ready}', String(readyMcpCount))
+                    .replace('{total}', String(installedMcpAgents.length))}
+                </span>
+              )}
+              {hasPendingMcp && (
+                <button
+                  type="button"
+                  className="mx-btn mx-btn-sm mx-btn-primary"
+                  disabled={!connected || Boolean(registeringAgent)}
+                  onClick={() => void handleRegisterMcp('all', true)}
+                >
+                  {registeringAgent === 'all' ? '…' : t.computerMcpRegisterAll}
+                </button>
+              )}
+            </div>
+          </div>
+          <div style={{ fontSize: 12, color: 'var(--mx-subtext)' }}>
+            {t.computerMcpAgentsHint}
+          </div>
+          {mcpAgents.length > 0 && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              {mcpAgents.map((ag) => {
+                const isBusy = registeringAgent === ag.agent || registeringAgent === 'all';
+                const statusLabel = ag.error
+                  ? ag.error
+                  : ag.needs_update
+                    ? t.computerMcpOutdated
+                    : ag.registered
+                      ? t.computerMcpRegistered
+                      : ag.disabled
+                        ? t.computerMcpDisabled
+                        : ag.installed
+                          ? t.computerMcpNotConnected
+                          : t.computerMcpNotInstalled;
+                const actionLabel = ag.needs_update
+                  ? t.computerMcpUpdateBtn
+                  : ag.disabled
+                    ? t.computerMcpEnableBtn
+                    : ag.registered
+                      ? t.computerMcpDisconnectBtn
+                      : t.computerMcpConnectBtn;
+                const nextEnabled = !ag.registered || Boolean(ag.needs_update) || Boolean(ag.disabled);
+                const statusColor = ag.error
+                  ? 'var(--mx-danger)'
+                  : ag.needs_update
+                    ? 'var(--mx-warn)'
+                    : ag.registered
+                      ? 'var(--mx-accent)'
+                      : 'var(--mx-subtext)';
+                return (
+                  <div
+                    key={ag.agent}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 10,
+                      padding: '8px 10px',
+                      borderRadius: 12,
+                      background: 'var(--mx-surface-soft)',
+                    }}
+                  >
+                    <AgentIcon agent={ag.agent} size={18} />
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <div style={{ fontSize: 12.5, fontWeight: 600 }}>{ag.label}</div>
+                      <div
+                        style={{
+                          fontSize: 11.5,
+                          color: statusColor,
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
+                        title={ag.config_path ? `${statusLabel} · ${ag.config_path}` : statusLabel}
+                      >
+                        {ag.config_path ? `${statusLabel} · ${ag.config_path}` : statusLabel}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className={`mx-btn mx-btn-sm${nextEnabled && ag.installed ? ' mx-btn-primary' : ''}`}
+                      disabled={!connected || Boolean(registeringAgent) || (!ag.installed && !ag.registered && !ag.disabled)}
+                      onClick={() => void handleRegisterMcp(ag.agent, nextEnabled)}
+                    >
+                      {isBusy ? '…' : actionLabel}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+          {mcpCmd && (
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, paddingTop: 2 }}>
+              <code className="mono" style={{ fontSize: 11, wordBreak: 'break-all', color: 'var(--mx-subtext)' }}>
+                {mcpCmd}
+              </code>
+              <button
+                type="button"
+                className="mx-btn mx-btn-sm"
+                onClick={() => {
+                  void navigator.clipboard?.writeText(mcpCmd);
+                  onToast(t.copied);
+                }}
+              >
+                <Copy size={13} />
+                <span>{t.copy}</span>
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
       <div className="mx-settings-card" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
         <div style={{ fontSize: 13, fontWeight: 600 }}>{t.computerUseDiagnostics}</div>
         {diag?.reason && <div style={{ fontSize: 12, color: 'var(--mx-warn)' }}>{diag.reason}</div>}
@@ -435,28 +594,6 @@ export function ComputerUseTab({
           ))}
         </div>
       </div>
-
-      {mcpCmd && (
-        <div className="mx-settings-card" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-            <span style={{ fontSize: 13, fontWeight: 600 }}>{t.computerUseMcpCmd}</span>
-            <button
-              type="button"
-              className="mx-btn mx-btn-sm"
-              onClick={() => {
-                void navigator.clipboard?.writeText(mcpCmd);
-                onToast(t.copied);
-              }}
-            >
-              <Copy size={13} />
-              <span>{t.copy}</span>
-            </button>
-          </div>
-          <code className="mono" style={{ fontSize: 11.5, wordBreak: 'break-all', color: 'var(--mx-subtext)' }}>
-            {mcpCmd}
-          </code>
-        </div>
-      )}
     </div>
   );
 }

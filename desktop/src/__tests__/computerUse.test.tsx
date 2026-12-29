@@ -4,7 +4,7 @@ import { Composer } from '../components/Composer';
 import { ComputerViewPane } from '../components/ComputerViewPane';
 import { ComputerUseTab } from '../components/settings/ComputerUseTab';
 import { stringsFor } from '../i18n/strings';
-import { mapClientPointToNorm, parseBrowserStatus, type ComputerUseStatus } from '../lib/computerUse';
+import { mapClientPointToNorm, parseBrowserStatus, parseComputerStatus, type ComputerUseStatus } from '../lib/computerUse';
 import type { ModexWSClient } from '../lib/wsClient';
 
 const t = stringsFor('en');
@@ -380,5 +380,62 @@ describe('Computer Use desktop helpers & UI', () => {
       />,
     );
     expect(container.querySelector('[data-browser-brand="brave"]')).toBeTruthy();
+  });
+
+  it('parses mcp_agents and invokes computer/mcp/register for single and all agents', async () => {
+    const initialAgents = [
+      { agent: 'antigravity', label: 'Antigravity', installed: true, registered: false, config_path: '~/.gemini/antigravity/mcp_config.json' },
+      { agent: 'codex', label: 'Codex', installed: true, registered: true, config_path: '~/.codex/config.toml' },
+      { agent: 'claude', label: 'Claude Code', installed: true, registered: false, disabled: true, config_path: '~/.claude.json' },
+      { agent: 'opencode', label: 'OpenCode', installed: false, registered: false, config_path: '~/.config/opencode/opencode.json' },
+    ];
+    const parsed = parseComputerStatus({ ...baseStatus, mcp_agents: initialAgents });
+    expect(parsed?.mcp_agents).toHaveLength(4);
+
+    const call = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === 'computer/status') return { ...baseStatus, mcp_agents: initialAgents };
+      if (method === 'computer/mcp/register') {
+        return {
+          ok: true,
+          agent: params?.agent,
+          enabled: params?.enabled,
+          changed: params?.agent === 'all' ? ['antigravity', 'claude'] : [params?.agent],
+          note: 'Applies to new sessions.',
+          agents: initialAgents.map((a) =>
+            params?.agent === 'all' && a.installed
+              ? { ...a, registered: true, disabled: false }
+              : a.agent === params?.agent
+                ? { ...a, registered: Boolean(params?.enabled), disabled: false }
+                : a,
+          ),
+        };
+      }
+      return {};
+    });
+    const fakeClient = { call } as unknown as ModexWSClient;
+    render(
+      <ComputerUseTab
+        t={t}
+        connected={true}
+        client={fakeClient}
+        computerSupported={true}
+        onToast={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => expect(screen.getByText('Antigravity')).toBeTruthy());
+    expect(screen.getByText('Codex')).toBeTruthy();
+    expect(screen.getByText('Claude Code')).toBeTruthy();
+    expect(screen.getByText('OpenCode')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: t.computerMcpRegisterAll }));
+    await waitFor(() =>
+      expect(call).toHaveBeenCalledWith('computer/mcp/register', { agent: 'all', enabled: true }),
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: t.computerMcpDisconnectBtn }));
+    await waitFor(() =>
+      expect(call).toHaveBeenCalledWith('computer/mcp/register', { agent: 'codex', enabled: false }),
+    );
   });
 });

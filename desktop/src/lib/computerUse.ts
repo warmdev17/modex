@@ -180,6 +180,26 @@ export interface ComputerUseMCPCommand {
   args: string[];
 }
 
+export interface ComputerUseMCPAgentStatus {
+  agent: string;
+  label: string;
+  installed: boolean;
+  registered: boolean;
+  disabled?: boolean;
+  needs_update?: boolean;
+  config_path?: string;
+  error?: string;
+}
+
+export interface ComputerUseMCPRegisterResult {
+  ok: boolean;
+  agent: string;
+  enabled: boolean;
+  changed: string[];
+  note: string;
+  agents: ComputerUseMCPAgentStatus[];
+}
+
 export interface ComputerUseStatus {
   config: ComputerUseConfig;
   config_warning?: string;
@@ -187,6 +207,7 @@ export interface ComputerUseStatus {
   session: ComputerUseSession | null;
   browser?: BrowserStatus;
   mcp_command?: ComputerUseMCPCommand | null;
+  mcp_agents?: ComputerUseMCPAgentStatus[];
   recent_actions: ComputerUseAction[];
 }
 
@@ -294,6 +315,23 @@ export function parseBrowserStatus(raw: unknown): BrowserStatus | undefined {
   };
 }
 
+export function parseComputerMCPAgents(raw: unknown): ComputerUseMCPAgentStatus[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+    .map((item) => ({
+      agent: typeof item.agent === 'string' ? item.agent : '',
+      label: typeof item.label === 'string' ? item.label : '',
+      installed: Boolean(item.installed),
+      registered: Boolean(item.registered),
+      disabled: Boolean(item.disabled),
+      needs_update: Boolean(item.needs_update),
+      config_path: typeof item.config_path === 'string' ? item.config_path : undefined,
+      error: typeof item.error === 'string' ? item.error : undefined,
+    }))
+    .filter((item) => Boolean(item.agent && item.label));
+}
+
 export function parseComputerStatus(raw: unknown): ComputerUseStatus | null {
   if (!raw || typeof raw !== 'object') return null;
   const obj = raw as Record<string, unknown>;
@@ -314,6 +352,7 @@ export function parseComputerStatus(raw: unknown): ComputerUseStatus | null {
     browser: parseBrowserStatus(obj.browser),
     mcp_command:
       obj.mcp_command && typeof obj.mcp_command === 'object' ? (obj.mcp_command as ComputerUseMCPCommand) : null,
+    mcp_agents: parseComputerMCPAgents(obj.mcp_agents),
     recent_actions: rawActions.slice(-40) as ComputerUseAction[],
   };
 }

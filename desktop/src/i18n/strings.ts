@@ -681,6 +681,21 @@ const en = {
   computerBrowserOpenedStoreToast: 'Opened {browser} to install the Modex extension.',
   computerBrowserCopyPath: 'Copy path',
   computerBrowserTabGroup: 'Browser Tab',
+  computerMcpAgentsTitle: 'Connect AI agents (MCP)',
+  computerMcpAgentsHint: 'Register modex-computer in one click so every agent gets native browser_* and computer_* tools. Applies to new sessions.',
+  computerMcpRegisterAll: 'Register all',
+  computerMcpConnectBtn: 'Connect',
+  computerMcpDisconnectBtn: 'Disconnect',
+  computerMcpUpdateBtn: 'Update',
+  computerMcpEnableBtn: 'Enable',
+  computerMcpRegistered: 'Registered',
+  computerMcpOutdated: 'Path outdated',
+  computerMcpDisabled: 'Disabled',
+  computerMcpNotConnected: 'Not connected',
+  computerMcpNotInstalled: 'Not installed',
+  computerMcpConnectedSummary: '{ready}/{total} ready',
+  computerMcpRegisteredToast: 'Registered modex-computer MCP ({agent}).',
+  computerMcpRemovedToast: 'Removed modex-computer MCP ({agent}).',
 };
 
 const vi: typeof en = {
@@ -1364,6 +1379,21 @@ const vi: typeof en = {
   computerBrowserOpenedStoreToast: 'Đã mở {browser} để cài Modex extension.',
   computerBrowserCopyPath: 'Chép path',
   computerBrowserTabGroup: 'Tab trình duyệt',
+  computerMcpAgentsTitle: 'Kết nối AI agent (MCP)',
+  computerMcpAgentsHint: 'Đăng ký modex-computer bằng 1 bấm để mọi agent có sẵn bộ tool browser_* và computer_*. Áp dụng cho phiên mới.',
+  computerMcpRegisterAll: 'Đăng ký tất cả',
+  computerMcpConnectBtn: 'Kết nối',
+  computerMcpDisconnectBtn: 'Ngắt',
+  computerMcpUpdateBtn: 'Cập nhật',
+  computerMcpEnableBtn: 'Bật lại',
+  computerMcpRegistered: 'Đã đăng ký',
+  computerMcpOutdated: 'Đường dẫn cũ',
+  computerMcpDisabled: 'Đang tắt',
+  computerMcpNotConnected: 'Chưa kết nối',
+  computerMcpNotInstalled: 'Chưa cài',
+  computerMcpConnectedSummary: '{ready}/{total} sẵn sàng',
+  computerMcpRegisteredToast: 'Đã đăng ký MCP modex-computer ({agent}).',
+  computerMcpRemovedToast: 'Đã gỡ MCP modex-computer ({agent}).',
 };
 
 export type Dict = typeof en;
