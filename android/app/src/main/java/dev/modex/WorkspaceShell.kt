@@ -1674,8 +1674,7 @@ private fun WorkspaceMainScaffold(
         PromptComposer(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .windowInsetsPadding(WindowInsets.safeDrawing.union(WindowInsets.ime).only(WindowInsetsSides.Bottom))
-                .modexSymmetricCutoutHorizontalPadding(),
+                .windowInsetsPadding(WindowInsets.safeDrawing.union(WindowInsets.ime).only(WindowInsetsSides.Bottom)),
             onDockedHeightChanged = { composerHeightPx = it },
             dockedBannerSlot = effectiveCheckpointSlot,
             prompt = prompt,

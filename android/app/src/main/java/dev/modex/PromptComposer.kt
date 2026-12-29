@@ -703,7 +703,7 @@ internal fun PromptComposer(
         // Transient inline popovers sit outside the measured docked container so opening / or @
         // never jumps the transcript clearance upward.
         if (showCommandsPicker) {
-            Box(Modifier.weight(1f, fill = false).heightIn(max = 260.dp).padding(horizontal = 12.dp)) {
+            Box(Modifier.weight(1f, fill = false).heightIn(max = 260.dp).modexSymmetricCutoutHorizontalPadding().padding(horizontal = 12.dp)) {
                 NativeCommandPicker(
                     commands = nativeCommands,
                     mode = activeSlashMode,
@@ -723,7 +723,7 @@ internal fun PromptComposer(
         }
         if (showWorkspacePicker) {
             val activeAt = atQuery
-            Box(Modifier.weight(1f, fill = false).heightIn(max = 260.dp).padding(horizontal = 12.dp)) {
+            Box(Modifier.weight(1f, fill = false).heightIn(max = 260.dp).modexSymmetricCutoutHorizontalPadding().padding(horizontal = 12.dp)) {
                 WorkspaceFilePicker(
                     files = workspaceFiles,
                     loading = workspaceFilesLoading,
@@ -752,7 +752,7 @@ internal fun PromptComposer(
             }
         }
         if (showReferencesPicker) {
-            Box(Modifier.weight(1f, fill = false).heightIn(max = 260.dp).padding(start = 12.dp, end = 12.dp, bottom = 8.dp)) {
+            Box(Modifier.weight(1f, fill = false).heightIn(max = 260.dp).modexSymmetricCutoutHorizontalPadding().padding(start = 12.dp, end = 12.dp, bottom = 8.dp)) {
                 ReferencePicker(
                     referenceCatalog, atQuery?.query.orEmpty(), referencesLoading, referenceStatus, chosenReferences, onRefreshReferences,
                     onDismiss = { closeAt() },
@@ -782,6 +782,7 @@ internal fun PromptComposer(
                 border = modexGlassBorder(palette, accent = palette.danger.copy(alpha = 0.45f)),
                 modifier = Modifier
                     .fillMaxWidth()
+                    .modexSymmetricCutoutHorizontalPadding()
                     .padding(horizontal = 12.dp)
                     .padding(bottom = 6.dp)
                     .blockSidebarSwipe(),
@@ -815,6 +816,7 @@ internal fun PromptComposer(
                 color = modexFloatingGlassOverlayColor(palette.mantle, palette),
                 border = modexGlassBorder(palette),
                 modifier = Modifier
+                    .modexSymmetricCutoutHorizontalPadding()
                     .padding(horizontal = 12.dp)
                     .padding(bottom = 6.dp)
                     .blockSidebarSwipe(),
@@ -852,6 +854,7 @@ internal fun PromptComposer(
                 )
                 .padding(bottom = if (compactLandscape) 4.dp else 10.dp),
         ) {
+            Column(Modifier.fillMaxWidth().modexSymmetricCutoutHorizontalPadding()) {
             dockedBannerSlot?.invoke()
             Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
                 // Active status strip: completely hidden (0 dp) when idle in Default mode.
@@ -1357,6 +1360,7 @@ internal fun PromptComposer(
                     }
                 }
             }
+        }
         }
         }
         }

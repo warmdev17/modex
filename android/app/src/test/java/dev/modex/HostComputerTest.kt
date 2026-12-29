@@ -431,4 +431,12 @@ class HostComputerTest {
         assertEquals("New Tab", parsed.tabs[0].title)
         assertEquals("", parsed.tabs[0].url)
     }
+
+    @Test
+    fun computerViewChromeCollapseAndLogLabelHelpers() {
+        assertTrue(shouldCollapseComputerViewChrome(true))
+        assertFalse(shouldCollapseComputerViewChrome(false))
+        assertEquals("Log", formatComputerLogButtonLabel(0))
+        assertEquals("Log 10", formatComputerLogButtonLabel(10))
+    }
 }

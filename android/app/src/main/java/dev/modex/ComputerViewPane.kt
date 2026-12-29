@@ -50,6 +50,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
@@ -71,6 +73,10 @@ private val ANDROID_COMPUTER_QUICK_KEYS = listOf(
     "Ctrl+L" to "ctrl+l",
 )
 
+internal fun shouldCollapseComputerViewChrome(compactLandscape: Boolean): Boolean = compactLandscape
+
+internal fun formatComputerLogButtonLabel(count: Int): String = if (count > 0) "Log $count" else "Log"
+
 @Composable
 internal fun ComputerViewPane(
     bindings: ComputerUseBindings,
@@ -89,10 +95,14 @@ internal fun ComputerViewPane(
     val isTakeover = if (isBrowserMode) (state.browserTakeover || session?.isTakeover == true) else session?.isTakeover == true
     val isFrozen = session?.isFrozen == true
     val lifecycleOwner = LocalLifecycleOwner.current
+    val containerSize = rememberContainerDpSize()
+    val compactLandscape = isCompactLandscapeHeight(containerSize.height.value.toInt(), containerSize.width.value.toInt())
+    val collapseChrome = shouldCollapseComputerViewChrome(compactLandscape)
 
     var showKeyboard by rememberSaveable { mutableStateOf(false) }
     var showLaunchSheet by rememberSaveable { mutableStateOf(false) }
     var showStopSheet by rememberSaveable { mutableStateOf(false) }
+    var showControlsSheet by rememberSaveable { mutableStateOf(false) }
     var launchUrl by rememberSaveable { mutableStateOf("") }
     var browserUrl by rememberSaveable { mutableStateOf("") }
     var typeText by rememberSaveable { mutableStateOf("") }
@@ -257,6 +267,106 @@ internal fun ComputerViewPane(
         }
     }
 
+    if (showControlsSheet && state.config.enabled) {
+        ModexBottomSheet(
+            title = tr("Browser & View", "Trình duyệt & Chế độ"),
+            onDismiss = { showControlsSheet = false },
+        ) {
+            SheetGroupCard {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    ModexSegmentedControl(
+                        options = listOf(
+                            "browser" to tr("Browser", "Trình duyệt"),
+                            "sandbox" to tr("Desktop", "Máy ảo"),
+                        ),
+                        selected = if (isBrowserMode) "browser" else "sandbox",
+                        onSelect = { src -> bindings.onSetViewSource(src, activeTab?.id.orEmpty()) },
+                    )
+                    if (isBrowserMode && tabs.isNotEmpty()) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            tabs.forEach { tab ->
+                                val selectedTab = tab.id == activeTab?.id
+                                ModexGlassCard(
+                                    shape = RoundedCornerShape(12.dp),
+                                    baseColor = if (selectedTab) palette.accent.copy(alpha = 0.20f) else palette.surface,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            bindings.onSelectBrowserTab(tab.id)
+                                            showControlsSheet = false
+                                        },
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        BrowserBrandLogo(tab.brand.ifBlank { if (tab.source == "extension") "chrome" else "internal" }, size = 16.dp)
+                                        Text(
+                                            tab.title.ifBlank { tab.url.ifBlank { tab.slug } },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = if (selectedTab) palette.text else palette.subtext,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .size(32.dp)
+                                                .clip(CircleShape)
+                                                .clickable { bindings.onCloseBrowserTab(tab.id) },
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            ChatGlyph(ChatIcon.Close, color = palette.subtext, glyphSize = 14.dp)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (isBrowserMode && isLive) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            ModexTextField(
+                                label = "URL",
+                                showLabel = false,
+                                value = browserUrl,
+                                onValueChange = { browserUrl = it },
+                                placeholder = tr("Enter URL (https://…)", "Nhập URL (https://…)"),
+                                singleLine = true,
+                                modifier = Modifier.weight(1f),
+                            )
+                            FilledTonalButton(
+                                onClick = {
+                                    val target = browserUrl.trim()
+                                    if (target.isNotEmpty()) {
+                                        if (activeTab != null) bindings.onNavigateBrowserTab(target, activeTab.id)
+                                        else bindings.onStartInternalBrowser(target)
+                                        showControlsSheet = false
+                                    }
+                                },
+                                enabled = bindings.connected && !state.busy && browserUrl.isNotBlank(),
+                                shape = CircleShape,
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
+                                Text(tr("Go", "Đi"), maxLines = 1)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     ModexLiquidGlassScaffold(
         modifier = modifier.fillMaxSize(),
         applyEdgeFade = false,
@@ -266,8 +376,17 @@ internal fun ComputerViewPane(
                 applyHorizontalCutoutPadding = true,
                 showDivider = false,
             ) {
+                val subtitleText = when {
+                    isBrowserMode && activeTab != null -> "${browserBrandLabel(activeTab.brand, activeTab.source)} · $stateLabel"
+                    isBrowserMode -> "${tr("Browser", "Trình duyệt")} · $stateLabel"
+                    session != null -> "${session.display.ifBlank { "sandbox" }} · $stateLabel"
+                    else -> stateLabel
+                }
                 Row(
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = if (compactLandscape) 48.dp else 56.dp)
+                        .padding(horizontal = 10.dp, vertical = if (compactLandscape) 2.dp else 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
@@ -276,27 +395,72 @@ internal fun ComputerViewPane(
                         description = tr("Back", "Quay lại"),
                         onClick = onBack,
                     )
-                    Column(modifier = Modifier.weight(1f).padding(horizontal = 8.dp)) {
-                        Text(
-                            tr("Computer View", "Màn hình máy ảo"),
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = palette.text,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            when {
-                                isBrowserMode && activeTab != null -> "${browserBrandLabel(activeTab.brand, activeTab.source)} · $stateLabel"
-                                isBrowserMode -> "${tr("Browser", "Trình duyệt")} · $stateLabel"
-                                session != null -> "${session.display.ifBlank { "sandbox" }} · $stateLabel"
-                                else -> stateLabel
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = stateColor,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                    if (compactLandscape) {
+                        Row(
+                            modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                tr("Computer View", "Màn hình máy ảo"),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.text,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                "· $subtitleText",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = stateColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    } else {
+                        Column(modifier = Modifier.weight(1f).padding(horizontal = 8.dp)) {
+                            Text(
+                                tr("Computer View", "Màn hình máy ảo"),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.text,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                subtitleText,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = stateColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    if (collapseChrome && state.config.enabled) {
+                        val modeShortLabel = if (isBrowserMode) {
+                            "${tr("Browser", "Trình duyệt")}${if (tabs.isNotEmpty()) " · ${tabs.size}" else ""}"
+                        } else {
+                            tr("Desktop", "Máy ảo")
+                        }
+                        FilledTonalButton(
+                            onClick = { showControlsSheet = true },
+                            shape = CircleShape,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                            modifier = Modifier.heightIn(min = 38.dp),
+                        ) {
+                            if (isBrowserMode) {
+                                BrowserBrandLogo(
+                                    activeTab?.let { it.brand.ifBlank { if (it.source == "extension") "chrome" else "internal" } } ?: "chrome",
+                                    size = 14.dp,
+                                )
+                            } else {
+                                ChatGlyph(ChatIcon.Computer, color = palette.text, glyphSize = 14.dp)
+                            }
+                            Spacer(Modifier.width(5.dp))
+                            Text(modeShortLabel, maxLines = 1, style = MaterialTheme.typography.labelSmall)
+                            Spacer(Modifier.width(2.dp))
+                            ChatGlyph(ChatIcon.ChevronDown, color = palette.subtext, glyphSize = 14.dp)
+                        }
                     }
                     if (!isBrowserMode && isLive && !isFrozen) {
                         ModexHeaderCircleButton(
@@ -329,8 +493,8 @@ internal fun ComputerViewPane(
                     subtle = true,
                 ) {
                     Column(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = if (compactLandscape) 4.dp else 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(if (compactLandscape) 6.dp else 8.dp),
                     ) {
                     if (showKeyboard) {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -357,6 +521,7 @@ internal fun ComputerViewPane(
                             ) {
                                 ModexTextField(
                                     label = tr("Text", "Văn bản"),
+                                    showLabel = false,
                                     value = typeText,
                                     onValueChange = { typeText = it },
                                     placeholder = tr("Type into sandbox…", "Nhập vào sandbox…"),
@@ -385,6 +550,7 @@ internal fun ComputerViewPane(
                             ) {
                                 ModexTextField(
                                     label = tr("Clipboard", "Clipboard"),
+                                    showLabel = false,
                                     value = clipText,
                                     onValueChange = { clipText = it },
                                     placeholder = tr("Sandbox clipboard", "Clipboard sandbox"),
@@ -441,13 +607,29 @@ internal fun ComputerViewPane(
                         ) {
                             Text(tr("Keys", "Phím"), maxLines = 1)
                         }
+                        val logCount = state.recentActions.size
+                        val logDesc = tr("Action log ($logCount)", "Nhật ký thao tác ($logCount)")
                         FilledTonalButton(
                             onClick = { showActions = !showActions },
                             shape = CircleShape,
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                            modifier = Modifier.heightIn(min = 48.dp),
+                            colors = if (showActions) {
+                                ButtonDefaults.filledTonalButtonColors(
+                                    containerColor = palette.accent.copy(alpha = if (palette.isDark) 0.24f else 0.16f),
+                                    contentColor = palette.accent,
+                                )
+                            } else {
+                                ButtonDefaults.filledTonalButtonColors()
+                            },
+                            modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = logDesc },
                         ) {
-                            Text("${state.recentActions.size}", maxLines = 1)
+                            ChatGlyph(
+                                ChatIcon.Activity,
+                                color = if (showActions) palette.accent else palette.text,
+                                glyphSize = 15.dp,
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text(formatComputerLogButtonLabel(logCount), maxLines = 1)
                         }
                         Button(
                             onClick = { showStopSheet = true },
@@ -469,9 +651,9 @@ internal fun ComputerViewPane(
         } else null,
     ) { innerPadding ->
         Column(
-            modifier = Modifier.fillMaxSize().padding(innerPadding),
+            modifier = Modifier.fillMaxSize().padding(innerPadding).modexSymmetricCutoutHorizontalPadding(),
         ) {
-            if (state.config.enabled) {
+            if (state.config.enabled && !collapseChrome) {
                 Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
                     ModexSegmentedControl(
                         options = listOf(
@@ -484,7 +666,7 @@ internal fun ComputerViewPane(
                 }
             }
 
-            if (state.config.enabled && isBrowserMode && tabs.isNotEmpty()) {
+            if (state.config.enabled && isBrowserMode && tabs.isNotEmpty() && !collapseChrome) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -529,7 +711,7 @@ internal fun ComputerViewPane(
                 }
             }
 
-            if (state.config.enabled && isBrowserMode && isLive) {
+            if (state.config.enabled && isBrowserMode && isLive && !collapseChrome) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -537,9 +719,10 @@ internal fun ComputerViewPane(
                 ) {
                     ModexTextField(
                         label = "URL",
+                        showLabel = false,
                         value = browserUrl,
                         onValueChange = { browserUrl = it },
-                        placeholder = "https://…",
+                        placeholder = tr("Enter URL (https://…)", "Nhập URL (https://…)"),
                         singleLine = true,
                         modifier = Modifier.weight(1f),
                     )
@@ -573,7 +756,7 @@ internal fun ComputerViewPane(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                    .padding(horizontal = if (compactLandscape) 6.dp else 8.dp, vertical = if (compactLandscape) 2.dp else 6.dp)
                     .clip(RoundedCornerShape(14.dp))
                     .onSizeChanged { viewSize = it }
                     .pointerInput(isTakeover, session?.width, session?.height, viewSize) {
@@ -782,15 +965,28 @@ internal fun ComputerViewPane(
                         )
                     }
                 }
+                if (collapseChrome && showActions && state.recentActions.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        state.recentActions.takeLast(8).asReversed().forEach { act ->
+                            ComputerActionChip(act)
+                        }
+                    }
+                }
             }
 
-            if (showActions && state.recentActions.isNotEmpty()) {
+            if (!collapseChrome && showActions && state.recentActions.isNotEmpty()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(palette.surface)
                         .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     state.recentActions.takeLast(8).asReversed().forEach { act ->
