@@ -6,6 +6,7 @@ import { ChatGlyph } from './icons/ChatGlyph';
 import { MessageBubble } from './MessageBubble';
 import { Skeleton, SkeletonLines } from './Skeleton';
 import type { Dict } from '../i18n/strings';
+import type { TurnBrowserPreviewState } from '../lib/computerUse';
 import type { ParsedFileLink } from '../lib/fileLinks';
 import type { AttachmentItem, ChatMessage, DetailLevel, ToolEvent } from '../lib/types';
 import type { ModexWSClient } from '../lib/wsClient';
@@ -26,6 +27,11 @@ interface ChatTranscriptProps {
   stoppingTurn?: boolean;
   activeTurnTools?: ToolEvent[];
   activeTurnLiveTitle?: string;
+  browserPreview?: TurnBrowserPreviewState | null;
+  turnBrowserPreviews?: ReadonlyMap<string, TurnBrowserPreviewState>;
+  onOpenComputerView?: () => void;
+  onTakeOverComputer?: () => void;
+  onPanicStopComputer?: () => void;
   matchingMessageIds?: Set<string>;
   activeSearchMessageId?: string;
   searchQuery?: string;
@@ -70,6 +76,11 @@ export const ChatTranscript = memo(function ChatTranscript({
   stoppingTurn = false,
   activeTurnTools = [],
   activeTurnLiveTitle = '',
+  browserPreview = null,
+  turnBrowserPreviews,
+  onOpenComputerView,
+  onTakeOverComputer,
+  onPanicStopComputer,
   matchingMessageIds,
   activeSearchMessageId = '',
   searchQuery = '',
@@ -412,6 +423,8 @@ export const ChatTranscript = memo(function ChatTranscript({
                   onForkFromMessage={onForkFromMessage}
                   bookmarked={bookmarkedMessageIds?.has(m.id) ?? false}
                   onToggleBookmark={onToggleBookmark}
+                  browserPreview={turnBrowserPreviews?.get(m.id) ?? null}
+                  onOpenComputerView={onOpenComputerView}
                   onToast={onToast}
                 />
               ))}
@@ -423,6 +436,10 @@ export const ChatTranscript = memo(function ChatTranscript({
                   turnStartedAt={turnStartedAt}
                   stoppingTurn={stoppingTurn}
                   turnKey={liveTurnKey}
+                  browserPreview={browserPreview}
+                  onOpenComputerView={onOpenComputerView}
+                  onTakeOverComputer={onTakeOverComputer}
+                  onPanicStopComputer={onPanicStopComputer}
                 />
               )}
             </>

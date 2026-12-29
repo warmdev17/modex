@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
+import { ActivitySteps, LiveTurnActivity } from '../components/ActivitySteps';
 import { Composer } from '../components/Composer';
 import { ComputerViewPane } from '../components/ComputerViewPane';
 import { MessageBubble } from '../components/MessageBubble';
@@ -11,6 +12,9 @@ import {
   parseBrowserStatus,
   parseBrowserTargetBlock,
   parseComputerStatus,
+  resolveTurnBrowserPreviews,
+  selectBrowserPreviewFilmstrip,
+  type ComputerUseAction,
   type ComputerUseStatus,
 } from '../lib/computerUse';
 import type { ModexWSClient } from '../lib/wsClient';
@@ -604,5 +608,92 @@ describe('Computer Use desktop helpers & UI', () => {
       '',
       expect.arrayContaining([expect.objectContaining({ id: 'ext:11', title: 'Google' })]),
     );
+  });
+
+  it('deduplicates filmstrip, scopes turn previews, and renders inline preview + expanded filmstrip', () => {
+    const baseAction: ComputerUseAction = {
+      seq: 10,
+      session_id: 'ext:42',
+      actor: 'agent',
+      kind: 'click',
+      x: 500,
+      y: 300,
+      summary: 'click @e1',
+      thumbnail_base64: 'AQID',
+      timestamp_ms: 1_000,
+      tab_url: 'https://example.test/page',
+      tab_title: 'Example Page',
+      brand: 'brave',
+    };
+    const many: ComputerUseAction[] = [
+      baseAction,
+      { ...baseAction, seq: 11, timestamp_ms: 1_100 }, // adjacent dup
+      { ...baseAction, seq: 12, kind: 'navigate', summary: 'nav 2', thumbnail_base64: 'B', timestamp_ms: 1_500 },
+      { ...baseAction, seq: 13, kind: 'type', summary: 'type 3', thumbnail_base64: 'C', timestamp_ms: 2_000 },
+      { ...baseAction, seq: 14, kind: 'select', summary: 'sel 4', thumbnail_base64: 'D', timestamp_ms: 2_500 },
+      { ...baseAction, seq: 15, kind: 'fill_form', summary: 'form 5', thumbnail_base64: 'E', timestamp_ms: 3_000 },
+      { ...baseAction, seq: 16, kind: 'observe', summary: 'obs 6', thumbnail_base64: 'F', timestamp_ms: 3_500 },
+    ];
+    const strip = selectBrowserPreviewFilmstrip(many, 4);
+    expect(strip).toHaveLength(4);
+    expect(strip[0].seq).toBe(10);
+    expect(strip[3].seq).toBe(16);
+
+    const msgs = [
+      { id: 'u1', role: 'user', createdAt: 900 },
+      { id: 'a1', role: 'assistant', createdAt: 4_000, durationMs: 3_000 },
+      { id: 'u2', role: 'user', createdAt: 10_000 },
+      { id: 'a2', role: 'assistant', createdAt: 13_000, durationMs: 2_500 },
+    ];
+    const turn2Act: ComputerUseAction = {
+      ...baseAction,
+      seq: 20,
+      timestamp_ms: 11_000,
+      tab_title: 'Second Tab',
+      thumbnail_base64: 'Z',
+    };
+    const previews = resolveTurnBrowserPreviews(msgs, [...many, turn2Act], baseStatus.browser);
+    expect(previews.get('a1')?.steps).toHaveLength(4);
+    expect(previews.get('a2')?.latestAction.seq).toBe(20);
+    expect(previews.get('a2')?.title).toBe('Second Tab');
+    expect(previews.get('a2')?.host).toBe('example.test');
+
+    const onOpen = vi.fn();
+    const onTakeOver = vi.fn();
+    const onPanicStop = vi.fn();
+    const livePreview = { ...previews.get('a1')!, isLive: true };
+    const { unmount } = render(
+      <LiveTurnActivity
+        t={t}
+        tools={[]}
+        turnStartedAt={900}
+        browserPreview={livePreview}
+        onOpenComputerView={onOpen}
+        onTakeOverComputer={onTakeOver}
+        onPanicStopComputer={onPanicStop}
+      />,
+    );
+    expect(screen.getByText('Example Page')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: t.computerViewTitle }));
+    expect(onOpen).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: t.computerTakeOver }));
+    expect(onTakeOver).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: t.computerPanicStop }));
+    expect(onPanicStop).toHaveBeenCalledTimes(1);
+    unmount();
+
+    const { container } = render(
+      <ActivitySteps
+        t={t}
+        tools={[{ id: 'tool-1', kind: 'thought', title: 'Checked page', status: 'completed' }]}
+        durationMs={2_000}
+        browserPreview={previews.get('a1')!}
+        onOpenComputerView={onOpen}
+      />,
+    );
+    expect(container.querySelector('.mx-browser-summary-thumb')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /Checked page/i }));
+    expect(screen.getByText(t.computerPreviewSnapshots)).toBeTruthy();
+    expect(container.querySelectorAll('.mx-browser-filmstrip-item')).toHaveLength(4);
   });
 });

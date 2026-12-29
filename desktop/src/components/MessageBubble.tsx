@@ -6,7 +6,7 @@ import { ActivitySteps } from './ActivitySteps';
 import { MarkdownChunk, useModexMarkdownComponents } from './MarkdownView';
 import { Skeleton } from './Skeleton';
 import type { Dict } from '../i18n/strings';
-import { browserTabDisplayName, parseBrowserTargetBlock } from '../lib/computerUse';
+import { browserTabDisplayName, parseBrowserTargetBlock, type TurnBrowserPreviewState } from '../lib/computerUse';
 import type { ParsedFileLink } from '../lib/fileLinks';
 import { detectLanguageFromPath, isVideoExtension } from '../lib/syntax';
 import { renderHighlightedText } from '../lib/highlightMatches';
@@ -39,6 +39,8 @@ interface MessageBubbleProps {
   onForkFromMessage?: (nativeMessageId: string) => void;
   bookmarked?: boolean;
   onToggleBookmark?: (msg: ChatMessage) => void;
+  browserPreview?: TurnBrowserPreviewState | null;
+  onOpenComputerView?: () => void;
   onToast?: (text: string, isError?: boolean) => void;
 }
 
@@ -133,6 +135,8 @@ export const MessageBubble = memo(function MessageBubble({
   onForkFromMessage,
   bookmarked = false,
   onToggleBookmark,
+  browserPreview = null,
+  onOpenComputerView,
   onToast,
 }: MessageBubbleProps) {
   const [copied, setCopied] = useState(false);
@@ -362,6 +366,8 @@ export const MessageBubble = memo(function MessageBubble({
           streaming={msg.streaming}
           searchQuery={searchQuery}
           searchActive={searchActive}
+          browserPreview={browserPreview}
+          onOpenComputerView={onOpenComputerView}
         />
       )}
       {!hideActivity && !msg.streaming && !markdownText.trim() && msg.tools.length > 0 && (

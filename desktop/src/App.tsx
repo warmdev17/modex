@@ -16,7 +16,11 @@ import type { SettingsTab } from './components/SettingsModal';
 import { useDesktopShortcuts } from './hooks/useDesktopShortcuts';
 import { usePreviewAutoSuggest } from './hooks/usePreviewAutoSuggest';
 import { useComputerUse } from './hooks/useComputerUse';
-import type { BrowserTab } from './lib/computerUse';
+import {
+  resolveLiveBrowserPreview,
+  resolveTurnBrowserPreviews,
+  type BrowserTab,
+} from './lib/computerUse';
 import { resolveWorkspaceForFileLink, type ParsedFileLink } from './lib/fileLinks';
 import { matchesKeySpec } from './lib/keybindings';
 import { ANTIGRAVITY_START_MODES, isOrchestratorRunTerminal } from './lib/parsers';
@@ -244,6 +248,33 @@ export function App() {
     computerUse.recentActions.length > 0
       ? computerUse.recentActions[computerUse.recentActions.length - 1]
       : null;
+  const turnBrowserPreviews = useMemo(
+    () =>
+      resolveTurnBrowserPreviews(
+        store.messages,
+        computerUse.recentActions,
+        computerUse.status?.browser,
+      ),
+    [store.messages, computerUse.recentActions, computerUse.status?.browser],
+  );
+  const liveBrowserPreview = useMemo(
+    () =>
+      resolveLiveBrowserPreview(
+        computerUse.status,
+        computerUse.frame,
+        computerUse.recentActions,
+        store.turnStartedAt,
+      ),
+    [computerUse.status, computerUse.frame, computerUse.recentActions, store.turnStartedAt],
+  );
+  const handleOpenComputerView = useCallback(() => setComputerOpen(true), []);
+  const handleTakeOverComputer = useCallback(() => {
+    void computerUse.setTakeover(true);
+    setComputerOpen(true);
+  }, [computerUse.setTakeover]);
+  const handlePanicStopComputer = useCallback(() => {
+    void computerUse.panicStop(computerUse.status?.session?.state === 'frozen');
+  }, [computerUse.panicStop, computerUse.status?.session?.state]);
   const bodyWrapRef = useRef<HTMLDivElement | null>(null);
   const splitStageRef = useRef<HTMLDivElement | null>(null);
   const splitterDragCleanupRef = useRef<(() => void) | null>(null);
@@ -1275,6 +1306,7 @@ export function App() {
             )}
 
             {!computerOpen &&
+              !liveBrowserPreview &&
               computerUse.status?.session &&
               computerUse.status.session.state !== 'stopped' &&
               latestComputerAction && (
@@ -1431,6 +1463,11 @@ export function App() {
                     stoppingTurn={store.stoppingTurn}
                     activeTurnTools={activeTurnState.activeTools}
                     activeTurnLiveTitle={activeTurnState.liveTitle}
+                    browserPreview={liveBrowserPreview}
+                    turnBrowserPreviews={turnBrowserPreviews}
+                    onOpenComputerView={handleOpenComputerView}
+                    onTakeOverComputer={handleTakeOverComputer}
+                    onPanicStopComputer={handlePanicStopComputer}
                     matchingMessageIds={matchingMessageIds}
                     activeSearchMessageId={activeSearchMessageId}
                     searchQuery={transcriptSearchOpen ? transcriptSearchQuery : ''}

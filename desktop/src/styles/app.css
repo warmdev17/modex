@@ -2698,6 +2698,258 @@ textarea:focus-visible,
   contain: layout style;
 }
 
+.mx-browser-inline-card {
+  margin-top: 6px;
+  border-radius: 16px;
+  background: var(--mx-surface-soft);
+  border: 0.5px solid var(--mx-border);
+  overflow: hidden;
+  contain: layout style;
+}
+
+.mx-browser-inline-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 9px 12px;
+  border: 0;
+  background: transparent;
+  color: var(--mx-text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.mx-browser-inline-head:hover {
+  background: color-mix(in srgb, var(--mx-text) 5%, transparent);
+}
+
+.mx-browser-inline-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.mx-browser-inline-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--mx-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mx-browser-inline-host {
+  font-size: 11px;
+  color: var(--mx-subtext);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mx-browser-live-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  background: color-mix(in srgb, var(--mx-accent) 14%, transparent);
+  color: var(--mx-accent);
+  flex-shrink: 0;
+}
+
+.mx-browser-live-pill.takeover {
+  background: color-mix(in srgb, var(--mx-warning) 16%, transparent);
+  color: var(--mx-warning);
+}
+
+.mx-browser-live-pill.frozen {
+  background: color-mix(in srgb, var(--mx-danger) 16%, transparent);
+  color: var(--mx-danger);
+}
+
+.mx-browser-live-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.mx-browser-inline-viewport {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: calc(100% - 20px);
+  height: 148px;
+  margin: 0 10px;
+  padding: 0;
+  border: 0;
+  border-radius: 12px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--mx-base) 55%, var(--mx-surface));
+  color: var(--mx-subtext);
+  cursor: pointer;
+}
+
+.mx-browser-inline-viewport img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.mx-browser-inline-caption {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 18px 10px 7px;
+  background: linear-gradient(transparent, rgba(0, 0, 0, 0.72));
+  color: #fff;
+  font-size: 11px;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mx-browser-inline-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+}
+
+.mx-browser-summary-thumb {
+  position: relative;
+  width: 80px;
+  height: 45px;
+  border-radius: 8px;
+  overflow: hidden;
+  flex-shrink: 0;
+  background: color-mix(in srgb, var(--mx-base) 50%, var(--mx-surface));
+  border: 0.5px solid var(--mx-border);
+}
+
+.mx-browser-summary-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.mx-browser-summary-brand {
+  position: absolute;
+  left: 3px;
+  bottom: 3px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.58);
+}
+
+.mx-browser-filmstrip-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px 6px;
+}
+
+.mx-browser-filmstrip-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--mx-text);
+}
+
+.mx-browser-filmstrip-open {
+  margin-left: auto;
+  border: 0;
+  background: transparent;
+  color: var(--mx-accent);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: 999px;
+}
+
+.mx-browser-filmstrip {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+}
+
+.mx-browser-filmstrip-item {
+  width: 144px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  border-radius: 10px;
+  border: 0.5px solid var(--mx-border);
+  background: var(--mx-mantle, var(--mx-surface-soft));
+  overflow: hidden;
+  text-align: left;
+  cursor: pointer;
+}
+
+.mx-browser-filmstrip-img {
+  position: relative;
+  width: 100%;
+  height: 81px;
+  background: color-mix(in srgb, var(--mx-base) 50%, var(--mx-surface));
+}
+
+.mx-browser-filmstrip-img img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.mx-browser-filmstrip-badge {
+  position: absolute;
+  top: 5px;
+  left: 5px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.65);
+  color: #fff;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.mx-browser-filmstrip-kind {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--mx-text);
+  padding: 5px 8px 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mx-browser-filmstrip-summary {
+  font-size: 10.5px;
+  color: var(--mx-subtext);
+  padding: 1px 8px 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .mx-computer-dock {
   display: flex;
   flex-wrap: wrap;
