@@ -6,7 +6,8 @@
     const HOST_ID = '__modex_control_overlay_host';
     const GLOBAL_KEY = '__modexOverlay';
     const STOP_BINDING = '__modexCompanionStop';
-    const OVERLAY_VERSION = 3;
+    const PICK_BINDING = '__modexCompanionPick';
+    const OVERLAY_VERSION = 4;
     const WATCHDOG_MS = 10000;
     const WATCHDOG_TICK_MS = 3000;
     const BUSY_RESET_MS = 1800;
@@ -21,7 +22,8 @@
       existing.version === OVERLAY_VERSION &&
       typeof existing.setCaptureHidden === 'function' &&
       typeof existing.prepareInput === 'function' &&
-      typeof existing.setTakeover === 'function'
+      typeof existing.setTakeover === 'function' &&
+      typeof existing.startPicker === 'function'
     ) {
       if (typeof existing.updateToken === 'function') existing.updateToken(initialToken);
       if (typeof existing.ping === 'function') existing.ping();
@@ -116,6 +118,46 @@
       }
       .mx-root[data-takeover="1"] .mx-cursor {
         opacity: 0 !important;
+      }
+      .mx-root[data-picking="1"] .mx-frame {
+        box-shadow:
+          inset 0 0 0 3px rgba(137, 180, 250, 0.96),
+          inset 0 0 0 6px rgba(116, 199, 236, 0.30),
+          inset 0 0 36px rgba(137, 180, 250, 0.32);
+      }
+      .mx-pick-box {
+        position: fixed;
+        left: 0;
+        top: 0;
+        width: 0;
+        height: 0;
+        border: 2px solid #89b4fa;
+        background: rgba(137, 180, 250, 0.16);
+        border-radius: 6px;
+        pointer-events: none;
+        display: none;
+        box-sizing: border-box;
+        box-shadow: 0 0 0 1px rgba(17, 17, 27, 0.45);
+      }
+      .mx-pick-tip {
+        position: fixed;
+        left: 0;
+        top: 0;
+        display: none;
+        pointer-events: none;
+        max-width: min(320px, calc(100vw - 24px));
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        padding: 4px 9px;
+        border-radius: 999px;
+        background: rgba(17, 17, 27, 0.94);
+        border: 1px solid rgba(137, 180, 250, 0.56);
+        color: #eff1f5;
+        font-size: 11px;
+        font-weight: 600;
+        line-height: 1.2;
+        box-shadow: 0 6px 18px rgba(0, 0, 0, 0.40);
       }
       @keyframes mx-breathe {
         0%, 100% {
@@ -475,6 +517,12 @@
 
     root.appendChild(frame);
     root.appendChild(ripples);
+    const pickBox = document.createElement('div');
+    pickBox.className = 'mx-pick-box';
+    const pickTip = document.createElement('div');
+    pickTip.className = 'mx-pick-tip';
+    root.appendChild(pickBox);
+    root.appendChild(pickTip);
     root.appendChild(cursor);
     root.appendChild(dock);
     shadow.appendChild(style);
@@ -696,8 +744,213 @@
       }
     }
 
+    let picking = false;
+    let prevRootCursor = '';
+    let onPickMove = null;
+    let onPickClick = null;
+    let onPickKey = null;
+
+    function resolvePickTarget(clientX, clientY) {
+      let doc = document;
+      let x = clientX;
+      let y = clientY;
+      let offsetX = 0;
+      let offsetY = 0;
+      let hit = null;
+      for (let depth = 0; depth < 8; depth++) {
+        let cur = null;
+        try { cur = doc.elementFromPoint(x, y); } catch { break; }
+        if (!cur || cur === host || cur.id === HOST_ID) break;
+        hit = cur;
+        if (cur.shadowRoot && typeof cur.shadowRoot.elementFromPoint === 'function') {
+          try {
+            const inner = cur.shadowRoot.elementFromPoint(x, y);
+            if (inner && inner !== cur) {
+              doc = cur.shadowRoot;
+              continue;
+            }
+          } catch {}
+        }
+        if (cur.tagName === 'IFRAME') {
+          try {
+            const fdoc = cur.contentDocument;
+            const fwin = cur.contentWindow;
+            if (fdoc && fwin) {
+              const fr = cur.getBoundingClientRect();
+              const view = doc.defaultView || (doc.ownerDocument && doc.ownerDocument.defaultView) || window;
+              const st = view.getComputedStyle(cur);
+              const dx = (parseFloat(st.borderLeftWidth) || 0) + (parseFloat(st.paddingLeft) || 0);
+              const dy = (parseFloat(st.borderTopWidth) || 0) + (parseFloat(st.paddingTop) || 0);
+              offsetX += fr.left + dx;
+              offsetY += fr.top + dy;
+              x = x - fr.left - dx;
+              y = y - fr.top - dy;
+              doc = fdoc;
+              continue;
+            }
+          } catch {}
+        }
+        break;
+      }
+      return { hit, offsetX, offsetY };
+    }
+
+    function buildPickSelector(node) {
+      if (!node || node.nodeType !== 1) return '';
+      const esc = (s) => String(s || '').replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+      const id = node.id && /^[a-zA-Z_][a-zA-Z0-9_-]{0,48}$/.test(node.id) ? node.id : '';
+      if (id) return `#${id}`;
+      const tid = node.getAttribute && (node.getAttribute('data-testid') || node.getAttribute('data-test'));
+      if (tid && tid.length <= 64) return `[data-testid="${esc(tid)}"]`;
+      const nTag = String(node.tagName || '').toLowerCase();
+      const aria = node.getAttribute && node.getAttribute('aria-label');
+      if (aria && aria.length <= 48) return `${nTag}[aria-label="${esc(aria)}"]`;
+      const parts = [];
+      let cur = node;
+      for (let i = 0; i < 4 && cur && cur.nodeType === 1; i++) {
+        const t = String(cur.tagName || '').toLowerCase();
+        if (t === 'html' || t === 'body') { parts.unshift(t); break; }
+        const cid = cur.id && /^[a-zA-Z_][a-zA-Z0-9_-]{0,48}$/.test(cur.id) ? cur.id : '';
+        if (cid) { parts.unshift(`#${cid}`); break; }
+        const parent = cur.parentElement;
+        if (parent) {
+          const siblings = Array.from(parent.children).filter((c) => c.tagName === cur.tagName);
+          if (siblings.length > 1) parts.unshift(`${t}:nth-of-type(${siblings.indexOf(cur) + 1})`);
+          else parts.unshift(t);
+        } else {
+          parts.unshift(t);
+        }
+        cur = parent;
+      }
+      return parts.join(' > ');
+    }
+
+    function cancelPicker() {
+      if (!picking) return false;
+      picking = false;
+      root.setAttribute('data-picking', '0');
+      pickBox.style.display = 'none';
+      pickTip.style.display = 'none';
+      try { rootEl.style.cursor = prevRootCursor; } catch (_) {}
+      if (onPickMove) window.removeEventListener('mousemove', onPickMove, true);
+      if (onPickClick) window.removeEventListener('click', onPickClick, true);
+      if (onPickKey) window.removeEventListener('keydown', onPickKey, true);
+      onPickMove = onPickClick = onPickKey = null;
+      if (root.getAttribute('data-takeover') === '1') {
+        statusLabel.textContent = 'Take Over';
+      } else {
+        statusLabel.textContent = 'Modex in control';
+      }
+      return true;
+    }
+
+    function startPicker(token) {
+      if (!mounted) return false;
+      if (typeof token === 'string' && token) activeToken = token;
+      lastPing = Date.now();
+      cancelPicker();
+      picking = true;
+      root.setAttribute('data-picking', '1');
+      statusLabel.textContent = 'Click an element (Esc to cancel)';
+      try {
+        prevRootCursor = rootEl.style.cursor || '';
+        rootEl.style.cursor = 'crosshair';
+      } catch (_) {}
+      onPickMove = (ev) => {
+        if (!picking) return;
+        lastPing = Date.now();
+        const found = resolvePickTarget(ev.clientX, ev.clientY);
+        const el = found.hit;
+        if (!el || !el.getBoundingClientRect) {
+          pickBox.style.display = 'none';
+          pickTip.style.display = 'none';
+          return;
+        }
+        const rect = el.getBoundingClientRect();
+        const left = Math.round((rect.left || 0) + found.offsetX);
+        const top = Math.round((rect.top || 0) + found.offsetY);
+        const width = Math.max(1, Math.round(rect.width || 1));
+        const height = Math.max(1, Math.round(rect.height || 1));
+        pickBox.style.display = 'block';
+        pickBox.style.left = `${left}px`;
+        pickBox.style.top = `${top}px`;
+        pickBox.style.width = `${width}px`;
+        pickBox.style.height = `${height}px`;
+        const sel = buildPickSelector(el) || String(el.tagName || '').toLowerCase();
+        pickTip.style.display = 'block';
+        pickTip.textContent = `${sel.slice(0, 40)} · ${width}×${height}`;
+        const tipTop = top >= 30 ? top - 26 : Math.min((window.innerHeight || 720) - 28, top + height + 6);
+        const tipLeft = Math.max(8, Math.min((window.innerWidth || 1280) - 220, left));
+        pickTip.style.left = `${tipLeft}px`;
+        pickTip.style.top = `${tipTop}px`;
+      };
+      onPickKey = (ev) => {
+        if (!picking) return;
+        if (ev.key === 'Escape') {
+          ev.preventDefault();
+          ev.stopPropagation();
+          cancelPicker();
+        }
+      };
+      onPickClick = (ev) => {
+        if (!picking) return;
+        if (ev.target === host || (host.contains && host.contains(ev.target))) {
+          return;
+        }
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (typeof ev.stopImmediatePropagation === 'function') ev.stopImmediatePropagation();
+        const found = resolvePickTarget(ev.clientX, ev.clientY);
+        const el = found.hit;
+        const tokenToSend = activeToken;
+        cancelPicker();
+        if (!el || el.nodeType !== 1) return;
+        const tag = String(el.tagName || '').toLowerCase();
+        const type = String(el.type || '').toLowerCase();
+        const ac = String(el.getAttribute && el.getAttribute('autocomplete') || '').toLowerCase();
+        const sensHint = [
+          el.getAttribute && el.getAttribute('name') || '',
+          el.getAttribute && el.getAttribute('id') || '',
+          el.getAttribute && el.getAttribute('aria-label') || '',
+          el.getAttribute && el.getAttribute('placeholder') || '',
+        ].join(' ');
+        const isSensitive = tag === 'input' && (
+          type === 'password' ||
+          /(one-time-code|current-password|new-password|cc-number|cc-csc)/i.test(ac) ||
+          /\b(otp|2fa|totp|mfa|cvv|cvc|passcode|password)\b/i.test(sensHint)
+        );
+        const role = String(el.getAttribute && el.getAttribute('role') || '').trim().slice(0, 32);
+        const rect = el.getBoundingClientRect ? el.getBoundingClientRect() : { left: ev.clientX, top: ev.clientY, width: 1, height: 1 };
+        const rawName = (el.getAttribute && (el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('title') || el.getAttribute('alt') || el.getAttribute('name'))) || '';
+        const textSrc = isSensitive ? '' : String(el.innerText || el.textContent || (tag === 'input' ? (el.value || '') : '')).replace(/\s+/g, ' ').trim();
+        const payload = {
+          token: tokenToSend,
+          tag,
+          role,
+          name: (isSensitive ? String(rawName || el.id || '') : String(rawName || textSrc || el.id || '')).replace(/\s+/g, ' ').trim().slice(0, 120),
+          selector: String(buildPickSelector(el) || tag).slice(0, 240),
+          text_excerpt: isSensitive ? '' : textSrc.slice(0, 160),
+          px: Math.max(0, Math.round((rect.left || 0) + found.offsetX)),
+          py: Math.max(0, Math.round((rect.top || 0) + found.offsetY)),
+          pw: Math.max(1, Math.round(rect.width || 1)),
+          ph: Math.max(1, Math.round(rect.height || 1)),
+          vw: Math.max(1, Math.round(window.innerWidth || document.documentElement.clientWidth || 1280)),
+          vh: Math.max(1, Math.round(window.innerHeight || document.documentElement.clientHeight || 720)),
+        };
+        try {
+          const fn = globalScope[PICK_BINDING];
+          if (typeof fn === 'function') fn(JSON.stringify(payload));
+        } catch (_) {}
+      };
+      window.addEventListener('mousemove', onPickMove, true);
+      window.addEventListener('click', onPickClick, true);
+      window.addEventListener('keydown', onPickKey, true);
+      return true;
+    }
+
     function unmount() {
       if (!mounted) return;
+      cancelPicker();
       mounted = false;
       if (busyTimer) clearTimeout(busyTimer);
       if (tagTimer) clearTimeout(tagTimer);
@@ -735,7 +988,7 @@
       }
     }, WATCHDOG_TICK_MS);
 
-    const api = { version: OVERLAY_VERSION, handle, ping, unmount, updateToken, prepareInput, setCaptureHidden, setTakeover };
+    const api = { version: OVERLAY_VERSION, handle, ping, unmount, updateToken, prepareInput, setCaptureHidden, setTakeover, startPicker, cancelPicker };
     globalScope[GLOBAL_KEY] = api;
   }
 
@@ -769,6 +1022,14 @@
     return `window.__modexOverlay&&window.__modexOverlay.setTakeover(${active ? 'true' : 'false'},${JSON.stringify(String(reason || ''))});`;
   }
 
+  function buildOverlayStartPickerScript(token) {
+    return `window.__modexOverlay&&window.__modexOverlay.startPicker(${JSON.stringify(String(token || ''))});`;
+  }
+
+  function buildOverlayCancelPickerScript() {
+    return 'window.__modexOverlay&&window.__modexOverlay.cancelPicker();';
+  }
+
   globalScope.buildOverlayMountScript = buildOverlayMountScript;
   globalScope.buildOverlayEventScript = buildOverlayEventScript;
   globalScope.buildOverlayPingScript = buildOverlayPingScript;
@@ -776,6 +1037,8 @@
   globalScope.buildOverlayPrepareInputScript = buildOverlayPrepareInputScript;
   globalScope.buildOverlayCaptureHideScript = buildOverlayCaptureHideScript;
   globalScope.buildOverlayTakeoverScript = buildOverlayTakeoverScript;
+  globalScope.buildOverlayStartPickerScript = buildOverlayStartPickerScript;
+  globalScope.buildOverlayCancelPickerScript = buildOverlayCancelPickerScript;
 
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
@@ -786,6 +1049,8 @@
       buildOverlayPrepareInputScript,
       buildOverlayCaptureHideScript,
       buildOverlayTakeoverScript,
+      buildOverlayStartPickerScript,
+      buildOverlayCancelPickerScript,
     };
   }
 })(typeof self !== 'undefined' ? self : globalThis);

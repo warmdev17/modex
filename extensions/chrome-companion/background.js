@@ -269,6 +269,11 @@ async function mountControlOverlay(tabId) {
   } catch {
     // Best-effort (may already be registered).
   }
+  try {
+    await chrome.debugger.sendCommand({ tabId }, 'Runtime.addBinding', { name: '__modexCompanionPick' });
+  } catch {
+    // Best-effort (may already be registered).
+  }
   if (!overlayScriptIds.has(tabId)) {
     try {
       const added = await chrome.debugger.sendCommand(
@@ -827,6 +832,33 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     }
     return;
   }
+  if (method === 'Runtime.bindingCalled' && params && params.name === '__modexCompanionPick') {
+    const expected = overlayTokens.get(tabId);
+    if (!expected) return;
+    let data = null;
+    try { data = JSON.parse(String(params.payload || '')); } catch { return; }
+    if (!data || typeof data !== 'object' || data.token !== expected) return;
+    chrome.tabs.get(tabId).then((tab) => {
+      if (isControllableUrl(tab.url || '') && !isDomainAllowed(tab.url || '')) return;
+      sendNative({
+        type: 'element_picked',
+        tab_id: tabId,
+        tag: String(data.tag || '').toLowerCase().slice(0, 32),
+        role: String(data.role || '').slice(0, 32),
+        name: String(data.name || '').slice(0, 120),
+        selector: String(data.selector || '').slice(0, 240),
+        text_excerpt: String(data.text_excerpt || '').slice(0, 160),
+        px: Number(data.px) || 0,
+        py: Number(data.py) || 0,
+        pw: Math.max(1, Number(data.pw) || 1),
+        ph: Math.max(1, Number(data.ph) || 1),
+        vw: Math.max(1, Number(data.vw) || 1280),
+        vh: Math.max(1, Number(data.vh) || 720),
+        timestamp_ms: Date.now(),
+      });
+    }).catch(() => {});
+    return;
+  }
   if (method === 'Runtime.consoleAPICalled') {
     const args = Array.isArray(params && params.args) ? params.args : [];
     const text = args
@@ -1133,6 +1165,33 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
           sharedTabIds.add(tabId);
           await ensureAttached(tabId, true);
         }
+        sendResponse({ ok: true });
+        return;
+      }
+      case 'start_element_picker': {
+        const tabId = Number(msg.tab_id);
+        if (!Number.isInteger(tabId) || tabId <= 0) {
+          sendResponse({ ok: false, error: 'invalid tab_id' });
+          return;
+        }
+        const tab = await chrome.tabs.get(tabId);
+        const tabUrl = String(tab.url || '');
+        if (!isControllableUrl(tabUrl)) {
+          sendResponse({ ok: false, error: 'restricted_url: only http and https tabs support element picking' });
+          return;
+        }
+        if (!isDomainAllowed(tabUrl)) {
+          sendResponse({ ok: false, error: `domain_blocked: ${extractHost(tabUrl)} is blocked by Zero-Trust guard` });
+          return;
+        }
+        userStoppedUntil.delete(tabId);
+        sharedTabIds.add(tabId);
+        await ensureAttached(tabId, true);
+        await mountControlOverlay(tabId);
+        await chrome.debugger.sendCommand({ tabId }, 'Runtime.evaluate', {
+          expression: buildOverlayStartPickerScript(overlayTokens.get(tabId)),
+          silent: true,
+        });
         sendResponse({ ok: true });
         return;
       }

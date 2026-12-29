@@ -52,12 +52,14 @@ async function refresh() {
   const activeTitle = document.getElementById('activeTitle');
   const activeUrl = document.getElementById('activeUrl');
   const shareBtn = document.getElementById('shareBtn');
+  const pickElBtn = document.getElementById('pickElBtn');
   const blockHostBtn = document.getElementById('blockHostBtn');
   if (!active) {
     activeTitle.textContent = 'No active tab';
     activeUrl.textContent = '—';
     shareBtn.disabled = true;
     shareBtn.textContent = 'Share this tab';
+    pickElBtn.disabled = true;
     blockHostBtn.hidden = true;
   } else {
     activeTitle.textContent = active.title || active.url || `Tab ${active.tab_id}`;
@@ -72,6 +74,15 @@ async function refresh() {
       const r = await sendMsg({ type: 'toggle_share_active', tab_id: active.tab_id });
       if (!r.ok) showError(r.error || 'Action failed');
       await refresh();
+    };
+    pickElBtn.disabled = !res.connected || !active.controllable || Boolean(active.blocked);
+    pickElBtn.onclick = async () => {
+      const r = await sendMsg({ type: 'start_element_picker', tab_id: active.tab_id });
+      if (!r.ok) {
+        showError(r.error || 'Could not start element picker');
+        return;
+      }
+      window.close();
     };
     if (active.host) {
       blockHostBtn.hidden = false;
