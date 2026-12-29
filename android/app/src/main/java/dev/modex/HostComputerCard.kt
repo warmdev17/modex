@@ -21,6 +21,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -31,6 +35,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import org.json.JSONArray
 import org.json.JSONObject
 
 @Composable
@@ -292,6 +297,88 @@ internal fun HostComputerCard(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
+                }
+                if (state.browser.extensionVersionMismatch) {
+                    Text(
+                        tr(
+                            "Extension v${state.browser.extensionVersion} is outdated (host expects v${state.browser.expectedExtensionVersion}) — reload in chrome://extensions.",
+                            "Extension v${state.browser.extensionVersion} đã cũ (host cần v${state.browser.expectedExtensionVersion}) — bấm Reload trong chrome://extensions.",
+                        ),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.warning,
+                    )
+                }
+            }
+
+            HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
+
+            var denyDraft by remember(state.config.domainDenylist) {
+                mutableStateOf(state.config.domainDenylist.joinToString(", "))
+            }
+            var allowDraft by remember(state.config.domainAllowlist) {
+                mutableStateOf(state.config.domainAllowlist.joinToString(", "))
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                SheetSwitchRow(
+                    title = tr("Auto-Takeover on sensitive actions", "Tự nhường quyền ở thao tác nhạy cảm"),
+                    subtitle = tr(
+                        "Pauses and alerts you on password, OTP, card, payment, or delete actions",
+                        "Tự dừng và báo bạn khi gặp ô mật khẩu, OTP, thẻ, thanh toán hoặc xóa",
+                    ),
+                    checked = state.config.autoTakeoverSensitive,
+                    enabled = connected && !state.busy && state.hasLoadedStatus,
+                    onCheckedChange = { auto ->
+                        onUpdateConfig(JSONObject().put("auto_takeover_sensitive", auto))
+                    },
+                )
+                Text(
+                    tr("Zero-Trust Domain Guard", "Bộ lọc tên miền Zero-Trust"),
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.text,
+                )
+                ModexTextField(
+                    value = denyDraft,
+                    onValueChange = { denyDraft = it },
+                    label = tr("Blocked domains (comma-separated)", "Tên miền chặn (cách dấu phẩy)"),
+                    placeholder = "*.bank.com, vault.bitwarden.com",
+                    singleLine = true,
+                    enabled = connected && !state.busy && state.hasLoadedStatus,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                ModexTextField(
+                    value = allowDraft,
+                    onValueChange = { allowDraft = it },
+                    label = tr("Allowed domains (optional)", "Tên miền cho phép (tùy chọn)"),
+                    placeholder = "localhost, github.com",
+                    singleLine = true,
+                    enabled = connected && !state.busy && state.hasLoadedStatus,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    FilledTonalButton(
+                        onClick = {
+                            val denyArr = JSONArray().apply {
+                                denyDraft.split(',', '\n', ';').map { it.trim() }.filter { it.isNotEmpty() }.forEach(::put)
+                            }
+                            val allowArr = JSONArray().apply {
+                                allowDraft.split(',', '\n', ';').map { it.trim() }.filter { it.isNotEmpty() }.forEach(::put)
+                            }
+                            onUpdateConfig(
+                                JSONObject()
+                                    .put("domain_denylist", denyArr)
+                                    .put("domain_allowlist", allowArr),
+                            )
+                        },
+                        enabled = connected && !state.busy && state.hasLoadedStatus,
+                        shape = CircleShape,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Text(tr("Save domain policy", "Lưu bộ lọc tên miền"), maxLines = 1)
+                    }
                 }
             }
 

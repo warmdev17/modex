@@ -48,6 +48,9 @@ internal data class ComputerConfig(
     val maxFrameBytes: Int = 153600,
     val persistentBrowserProfile: Boolean = true,
     val browserExtensionEnabled: Boolean = true,
+    val domainDenylist: List<String> = emptyList(),
+    val domainAllowlist: List<String> = emptyList(),
+    val autoTakeoverSensitive: Boolean = true,
 )
 
 @Immutable
@@ -172,6 +175,9 @@ internal data class BrowserStatus(
     val extensionInstallCmd: String = "modex browser install-extension",
     val installedBrowsers: List<InstalledBrowser> = emptyList(),
     val chromeWebStoreUrl: String = "",
+    val extensionVersion: String = "",
+    val expectedExtensionVersion: String = "",
+    val extensionVersionMismatch: Boolean = false,
 ) {
     val isLiveBrowser: Boolean
         get() = internalRunning || (extensionConnected && tabs.isNotEmpty())
@@ -517,7 +523,20 @@ internal fun parseComputerConfig(obj: JSONObject?): ComputerConfig {
         maxFrameBytes = obj.optInt("max_frame_bytes", 153600),
         persistentBrowserProfile = obj.optBoolean("persistent_browser_profile", true),
         browserExtensionEnabled = obj.optBoolean("browser_extension_enabled", true),
+        domainDenylist = parseStringList(obj.optJSONArray("domain_denylist")),
+        domainAllowlist = parseStringList(obj.optJSONArray("domain_allowlist")),
+        autoTakeoverSensitive = obj.optBoolean("auto_takeover_sensitive", true),
     )
+}
+
+private fun parseStringList(arr: JSONArray?): List<String> {
+    if (arr == null) return emptyList()
+    return buildList {
+        for (i in 0 until arr.length()) {
+            val s = arr.optString(i).trim()
+            if (s.isNotEmpty()) add(s)
+        }
+    }
 }
 
 internal fun parseBrowserStatus(obj: JSONObject?): BrowserStatus {
@@ -579,6 +598,9 @@ internal fun parseBrowserStatus(obj: JSONObject?): BrowserStatus {
         extensionInstallCmd = obj.optString("extension_install_cmd").trim().ifEmpty { "modex browser install-extension" },
         installedBrowsers = installedBrowsers,
         chromeWebStoreUrl = obj.optString("chrome_web_store_url").trim(),
+        extensionVersion = obj.optString("extension_version").trim(),
+        expectedExtensionVersion = obj.optString("expected_extension_version").trim(),
+        extensionVersionMismatch = obj.optBoolean("extension_version_mismatch", false),
     )
 }
 

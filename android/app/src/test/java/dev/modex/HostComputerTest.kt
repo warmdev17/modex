@@ -581,4 +581,35 @@ class HostComputerTest {
         assertEquals("Turn 2 Tab", previews["t2"]?.title)
         assertEquals("example.test", previews["t2"]?.host)
     }
+
+    @Test
+    fun parsesDomainGuardAutoTakeoverAndVersionMismatch() {
+        val status = parseComputerStatus(
+            JSONObject()
+                .put(
+                    "config",
+                    JSONObject()
+                        .put("enabled", true)
+                        .put("auto_takeover_sensitive", false)
+                        .put("domain_denylist", JSONArray().put("*.chase.com").put("vault.bitwarden.com"))
+                        .put("domain_allowlist", JSONArray().put("github.com")),
+                )
+                .put("diagnostics", JSONObject().put("os", "linux").put("ready", true))
+                .put(
+                    "browser",
+                    JSONObject()
+                        .put("extension_connected", true)
+                        .put("extension_version", "0.1.0")
+                        .put("expected_extension_version", "0.2.0")
+                        .put("extension_version_mismatch", true),
+                ),
+        )
+        assertNotNull(status)
+        assertFalse(status!!.config.autoTakeoverSensitive)
+        assertEquals(listOf("*.chase.com", "vault.bitwarden.com"), status.config.domainDenylist)
+        assertEquals(listOf("github.com"), status.config.domainAllowlist)
+        assertEquals("0.1.0", status.browser.extensionVersion)
+        assertEquals("0.2.0", status.browser.expectedExtensionVersion)
+        assertTrue(status.browser.extensionVersionMismatch)
+    }
 }
