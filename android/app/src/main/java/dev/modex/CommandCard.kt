@@ -190,6 +190,7 @@ internal fun LiveTurnActivityRow(
 @Composable
 internal fun TurnSummaryRow(
     summary: TranscriptDisplayItem.TurnSummary,
+    browserPreview: TurnBrowserPreviewState? = null,
     onOpenTurnActivity: () -> Unit,
 ) {
     val palette = LocalModexPalette.current
@@ -287,6 +288,12 @@ internal fun TurnSummaryRow(
                     color = palette.danger,
                     maxLines = 1,
                     softWrap = false,
+                )
+            }
+            if (browserPreview != null) {
+                TurnSummaryBrowserThumb(
+                    preview = browserPreview,
+                    onClick = onOpenTurnActivity,
                 )
             }
             ChatGlyph(ChatIcon.ChevronRight, color = palette.subtext, glyphSize = 15.dp)

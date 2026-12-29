@@ -261,7 +261,172 @@ internal data class ComputerActionEvent(
     val summary: String,
     val thumbnailBase64: String = "",
     val timestampMs: Long = 0L,
+    val openedTabId: String = "",
+    val tabUrl: String = "",
+    val tabTitle: String = "",
+    val brand: String = "",
 )
+
+@Immutable
+internal data class TurnBrowserPreviewState(
+    val latestAction: ComputerActionEvent,
+    val steps: List<ComputerActionEvent>,
+    val liveFrame: ComputerFrame? = null,
+    val isLive: Boolean = false,
+    val isTakeover: Boolean = false,
+    val isFrozen: Boolean = false,
+    val title: String = "",
+    val host: String = "",
+    val brand: String = "chrome",
+    val summary: String = "",
+    val onOpenComputerView: (() -> Unit)? = null,
+    val onTakeOver: (() -> Unit)? = null,
+    val onPanicStop: (() -> Unit)? = null,
+)
+
+internal fun isBrowserPreviewAction(event: ComputerActionEvent): Boolean =
+    event.sessionId.startsWith("ext:") ||
+        event.sessionId.startsWith("int:") ||
+        event.tabUrl.isNotEmpty() ||
+        event.tabTitle.isNotEmpty() ||
+        event.brand.isNotEmpty()
+
+internal fun selectBrowserPreviewFilmstrip(
+    actions: List<ComputerActionEvent>,
+    maxSteps: Int = 4,
+): List<ComputerActionEvent> {
+    if (maxSteps <= 0) return emptyList()
+    val withThumbs = actions
+        .filter { isBrowserPreviewAction(it) && it.thumbnailBase64.isNotBlank() }
+        .sortedBy { it.timestampMs }
+    if (withThumbs.isEmpty()) return emptyList()
+    val deduped = mutableListOf<ComputerActionEvent>()
+    for (act in withThumbs) {
+        val prev = deduped.lastOrNull()
+        if (prev != null &&
+            prev.sessionId == act.sessionId &&
+            prev.kind == act.kind &&
+            prev.tabUrl == act.tabUrl &&
+            prev.summary == act.summary &&
+            prev.thumbnailBase64 == act.thumbnailBase64
+        ) {
+            continue
+        }
+        deduped.add(act)
+    }
+    if (deduped.size <= maxSteps) return deduped
+    if (maxSteps == 1) return listOf(deduped.last())
+    val lastIdx = deduped.size - 1
+    return (0 until maxSteps).map { i ->
+        val idx = ((i.toFloat() * lastIdx) / (maxSteps - 1)).roundToInt().coerceIn(0, lastIdx)
+        deduped[idx]
+    }.distinctBy { it.seq }
+}
+
+private fun buildBrowserPreviewState(
+    matched: List<ComputerActionEvent>,
+    browser: BrowserStatus,
+    liveFrame: ComputerFrame? = null,
+    isLive: Boolean = false,
+    isTakeover: Boolean = false,
+    isFrozen: Boolean = false,
+): TurnBrowserPreviewState? {
+    val filmstrip = selectBrowserPreviewFilmstrip(matched, maxSteps = 4)
+    val latest = matched.lastOrNull() ?: return null
+    val tab = browser.tabs.firstOrNull { it.id == latest.sessionId }
+    val rawUrl = latest.tabUrl.ifBlank { tab?.url.orEmpty() }
+    val title = browserTabDisplayName(
+        title = latest.tabTitle.ifBlank { tab?.title.orEmpty() },
+        url = rawUrl,
+        fallback = latest.sessionId,
+    )
+    val brand = latest.brand.ifBlank {
+        tab?.brand.orEmpty().ifBlank {
+            if (latest.sessionId.startsWith("ext:")) "chrome" else "internal"
+        }
+    }
+    return TurnBrowserPreviewState(
+        latestAction = latest,
+        steps = filmstrip,
+        liveFrame = liveFrame,
+        isLive = isLive,
+        isTakeover = isTakeover,
+        isFrozen = isFrozen,
+        title = title,
+        host = compactBrowserHost(rawUrl),
+        brand = brand,
+        summary = latest.summary,
+    )
+}
+
+internal fun resolveTurnBrowserPreviews(
+    bundles: Collection<TurnActivityBundle>,
+    actions: List<ComputerActionEvent>,
+    browser: BrowserStatus,
+): Map<String, TurnBrowserPreviewState> {
+    if (bundles.isEmpty() || actions.isEmpty()) return emptyMap()
+    val browserActions = actions.filter { isBrowserPreviewAction(it) && it.thumbnailBase64.isNotBlank() }
+        .sortedBy { it.timestampMs }
+    if (browserActions.isEmpty()) return emptyMap()
+
+    val ordered = bundles.mapNotNull { b ->
+        val startMs = b.promptEntry?.startedAtMs ?: b.steps.mapNotNull { it.startedAtMs }.minOrNull()
+        if (startMs == null || startMs <= 0L) null else b to startMs
+    }.sortedBy { it.second }
+    if (ordered.isEmpty()) return emptyMap()
+
+    val out = linkedMapOf<String, TurnBrowserPreviewState>()
+    for (i in ordered.indices) {
+        val (bundle, startMs) = ordered[i]
+        val nextStartMs = ordered.getOrNull(i + 1)?.second
+        val upperMs = when {
+            nextStartMs != null -> nextStartMs - 1L
+            bundle.running -> Long.MAX_VALUE
+            bundle.promptEntry?.durationMs != null -> startMs + bundle.promptEntry.durationMs + 5_000L
+            else -> bundle.steps.mapNotNull { s ->
+                val st = s.startedAtMs ?: return@mapNotNull null
+                st + (s.durationMs ?: 0L)
+            }.maxOrNull()?.plus(5_000L) ?: (startMs + 60_000L)
+        }
+        val matched = browserActions.filter { it.timestampMs in startMs..upperMs }
+        buildBrowserPreviewState(matched, browser)?.let { out[bundle.turnKey] = it }
+    }
+    return out
+}
+
+internal fun resolveLiveBrowserPreview(
+    state: ComputerUseUiState,
+    liveWork: ChatEntry?,
+    onOpenComputerView: () -> Unit,
+    onTakeOver: () -> Unit,
+    onPanicStop: () -> Unit,
+): TurnBrowserPreviewState? {
+    val startMs = liveWork?.startedAtMs ?: return null
+    if (startMs <= 0L) return null
+    val matched = state.recentActions
+        .filter { isBrowserPreviewAction(it) && it.timestampMs >= startMs }
+        .sortedBy { it.timestampMs }
+    val activeFrame = state.frame?.takeIf {
+        it.sessionId.startsWith("ext:") || it.sessionId.startsWith("int:")
+    }
+    val base = if (matched.isNotEmpty()) {
+        buildBrowserPreviewState(
+            matched = matched,
+            browser = state.browser,
+            liveFrame = activeFrame?.takeIf { it.sessionId == matched.last().sessionId } ?: activeFrame,
+            isLive = true,
+            isTakeover = state.browserTakeover || state.session?.isTakeover == true,
+            isFrozen = state.session?.isFrozen == true,
+        )
+    } else {
+        null
+    }
+    return base?.copy(
+        onOpenComputerView = onOpenComputerView,
+        onTakeOver = onTakeOver,
+        onPanicStop = onPanicStop,
+    )
+}
 
 @Immutable
 internal data class ComputerTakeoverAlert(
@@ -550,6 +715,10 @@ internal fun parseComputerActionEvent(obj: JSONObject?): ComputerActionEvent? {
         summary = obj.optString("summary").trim(),
         thumbnailBase64 = obj.optString("thumbnail_base64").trim(),
         timestampMs = obj.optLong("timestamp_ms", 0L),
+        openedTabId = obj.optString("opened_tab_id").trim(),
+        tabUrl = obj.optString("tab_url").trim(),
+        tabTitle = obj.optString("tab_title").trim(),
+        brand = obj.optString("brand").trim(),
     )
 }
 

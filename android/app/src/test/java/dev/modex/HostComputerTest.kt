@@ -527,4 +527,58 @@ class HostComputerTest {
         assertFalse(ctrl.uiState.browserTakeover)
         assertTrue(sent.isEmpty())
     }
+
+    @Test
+    fun actionEventParsesMetadataFilmstripAndTurnPreviews() {
+        val evt = parseComputerActionEvent(
+            JSONObject()
+                .put("seq", 10L)
+                .put("session_id", "ext:42")
+                .put("actor", "agent")
+                .put("kind", "click")
+                .put("summary", "click @e1")
+                .put("thumbnail_base64", "AQID")
+                .put("timestamp_ms", 1_000L)
+                .put("opened_tab_id", "ext:99")
+                .put("tab_url", "https://example.test/page")
+                .put("tab_title", "Example Page")
+                .put("brand", "brave"),
+        )
+        assertNotNull(evt)
+        assertEquals("ext:99", evt!!.openedTabId)
+        assertEquals("https://example.test/page", evt.tabUrl)
+        assertEquals("Example Page", evt.tabTitle)
+        assertEquals("brave", evt.brand)
+
+        // Filmstrip deduplicates consecutive identical snapshots and samples max 4 chronologically.
+        val dup = evt.copy(seq = 11L, timestampMs = 1_100L)
+        val many = listOf(
+            evt,
+            dup,
+            evt.copy(seq = 12L, kind = "navigate", summary = "nav 2", thumbnailBase64 = "B", timestampMs = 1_500L),
+            evt.copy(seq = 13L, kind = "type", summary = "type 3", thumbnailBase64 = "C", timestampMs = 2_000L),
+            evt.copy(seq = 14L, kind = "select", summary = "sel 4", thumbnailBase64 = "D", timestampMs = 2_500L),
+            evt.copy(seq = 15L, kind = "fill_form", summary = "form 5", thumbnailBase64 = "E", timestampMs = 3_000L),
+            evt.copy(seq = 16L, kind = "observe", summary = "obs 6", thumbnailBase64 = "F", timestampMs = 3_500L),
+        )
+        val strip = selectBrowserPreviewFilmstrip(many, maxSteps = 4)
+        assertEquals(4, strip.size)
+        assertEquals(10L, strip.first().seq)
+        assertEquals(16L, strip.last().seq)
+        assertTrue(strip.zipWithNext().all { (a, b) -> a.timestampMs < b.timestampMs })
+
+        // Turn preview resolution partitions browser actions strictly by turn windows.
+        val t1Prompt = ChatEntry(id = "p1", role = "You", status = "completed", startedAtMs = 1_000L, durationMs = 2_000L)
+        val t2Prompt = ChatEntry(id = "p2", role = "You", status = "completed", startedAtMs = 10_000L, durationMs = 3_000L)
+        val b1 = TurnActivityBundle("t1", t1Prompt, emptyList(), 0, 0, 0, 0, running = false, hasError = false)
+        val b2 = TurnActivityBundle("t2", t2Prompt, emptyList(), 0, 0, 0, 0, running = false, hasError = false)
+        val a1 = evt.copy(seq = 1L, timestampMs = 1_500L, thumbnailBase64 = "T1")
+        val a2 = evt.copy(seq = 2L, timestampMs = 11_000L, thumbnailBase64 = "T2", tabTitle = "Turn 2 Tab")
+        val previews = resolveTurnBrowserPreviews(listOf(b1, b2), listOf(a1, a2), BrowserStatus())
+        assertEquals(2, previews.size)
+        assertEquals(1L, previews["t1"]?.latestAction?.seq)
+        assertEquals(2L, previews["t2"]?.latestAction?.seq)
+        assertEquals("Turn 2 Tab", previews["t2"]?.title)
+        assertEquals("example.test", previews["t2"]?.host)
+    }
 }

@@ -114,6 +114,8 @@ internal fun TurnActivitySheet(
     workEntry: ChatEntry? = bundle.promptEntry,
     initialStepKey: String? = null,
     autoExpandSteps: Boolean = false,
+    browserPreview: TurnBrowserPreviewState? = null,
+    onOpenComputerView: (() -> Unit)? = null,
     onOpenFile: ((String) -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
@@ -146,6 +148,12 @@ internal fun TurnActivitySheet(
             Box(Modifier.fillMaxWidth().padding(horizontal = 2.dp)) {
                 WorkTimer(prompt)
             }
+        }
+        browserPreview?.takeIf { it.steps.isNotEmpty() }?.let { bp ->
+            TurnActivityBrowserFilmstrip(
+                preview = bp,
+                onOpenComputerView = onOpenComputerView,
+            )
         }
 
         val screenHeightDp = rememberContainerDpSize().height

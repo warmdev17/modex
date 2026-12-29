@@ -1428,9 +1428,35 @@ private fun WorkspaceMainScaffold(
         val hasPreviewBar = previewBindings.activeTunnel != null && sessionCapabilities.previewTunnel && selected.isNotBlank()
         val hasPreviewSuggestion = previewBindings.autoSuggest && !hasPreviewBar && previewSuggestion != null &&
             sessionCapabilities.previewTunnel && selected.isNotBlank() && connected
+        val turnBrowserPreviews = remember(activeTurnActivities, computerBindings.state.recentActions, computerBindings.state.browser) {
+            resolveTurnBrowserPreviews(
+                bundles = activeTurnActivities.byKey.values,
+                actions = computerBindings.state.recentActions,
+                browser = computerBindings.state.browser,
+            )
+        }
+        val liveBrowserPreview = remember(computerBindings.supported, computerBindings.state, work) {
+            if (!computerBindings.supported) null
+            else resolveLiveBrowserPreview(
+                state = computerBindings.state,
+                liveWork = work,
+                onOpenComputerView = {
+                    promptActions.onDismissFocus()
+                    ui.currentPane = WorkspacePane.COMPUTER
+                },
+                onTakeOver = {
+                    promptActions.onDismissFocus()
+                    computerBindings.onSetTakeover(true, "")
+                    ui.currentPane = WorkspacePane.COMPUTER
+                },
+                onPanicStop = {
+                    computerBindings.onPanicStop(computerBindings.state.session?.isFrozen == true)
+                },
+            )
+        }
         val hasComputerBanner = computerBindings.supported && (
             computerBindings.state.takeoverAlert != null ||
-                (computerBindings.state.session?.isLive == true && computerBindings.state.recentActions.isNotEmpty())
+                (liveBrowserPreview == null && computerBindings.state.session?.isLive == true && computerBindings.state.recentActions.isNotEmpty())
             )
         val effectiveCheckpointSlot: (@Composable () -> Unit)? = if (hasCheckpointBanner || hasPreviewBar || hasPreviewSuggestion || hasComputerBanner) {
             {
@@ -1581,6 +1607,8 @@ private fun WorkspaceMainScaffold(
                 onOpenAgentActivity = onOpenAgents,
                 liveWork = work,
                 liveWorkAction = workAction,
+                browserPreview = liveBrowserPreview,
+                turnBrowserPreviews = turnBrowserPreviews,
             ),
             searchAndBookmarks = ChatPaneSearchAndBookmarksConfig(
                 activeSearchMatch = activeSearchMatch,
@@ -2013,6 +2041,12 @@ private fun WorkspaceMainScaffold(
                     workEntry = resolveTurnSheetWorkEntry(bundle, reasoningTimeline, work, chat.activeTurnId),
                     initialStepKey = target.focusStepKey,
                     autoExpandSteps = appPrefs?.autoExpandTurnActivity == true,
+                    browserPreview = turnBrowserPreviews[bundle.turnKey],
+                    onOpenComputerView = if (computerBindings.supported) ({
+                        ui.openTurnActivityTarget = null
+                        promptActions.onDismissFocus()
+                        ui.currentPane = WorkspacePane.COMPUTER
+                    }) else null,
                     onOpenFile = { path ->
                         ui.openTurnActivityTarget = null
                         openRemoteFile(resolveMarkdownFileOpenSpec(path, activeWorkspace) ?: path)
