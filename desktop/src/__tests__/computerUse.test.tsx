@@ -537,5 +537,73 @@ describe('Computer Use desktop helpers & UI', () => {
     expect(screen.getByText('Check page')).toBeTruthy();
     expect(screen.queryByText(/\[Modex Browser Target\]/)).toBeNull();
     expect(screen.getAllByText('Google').length).toBeGreaterThanOrEqual(1);
+
+    const blankUrl = `Check new tab\n\n[Modex Browser Target]\nHint:\n- @tab:ext-10-new-tab -> tab_id=ext:10 source=extension brand=chrome title="New Tab" url=\n`;
+    const parsedBlank = parseBrowserTargetBlock(blankUrl);
+    expect(parsedBlank.cleanText).toBe('Check new tab');
+    expect(parsedBlank.tabs).toHaveLength(1);
+    expect(parsedBlank.tabs[0].title).toBe('New Tab');
+    expect(parsedBlank.tabs[0].url).toBe('');
+  });
+
+  it('keeps browser tab chip and enables tab-only send when picking tab from empty @ prompt', () => {
+    const onSend = vi.fn();
+    const onChangeDraft = vi.fn();
+    const fakeClient = { call: vi.fn(async () => ({})) } as unknown as ModexWSClient;
+    render(
+      <Composer
+        t={t}
+        client={fakeClient}
+        activeThreadId="t1"
+        activeAgent="codex"
+        agents={[]}
+        workspace="/repo"
+        models={[]}
+        activeModel=""
+        activeEffort=""
+        activeMode="default"
+        availableModes={['default']}
+        modeOptions={[]}
+        thoughtOptions={[]}
+        plannerOption={null}
+        executorOption={null}
+        permissionState={null}
+        activeTurnId=""
+        pendingTurn={false}
+        stoppingTurn={false}
+        draftText="@"
+        attachments={[]}
+        slashCommands={[]}
+        browserTabs={[
+          { id: 'ext:11', source: 'extension', brand: 'chrome', slug: 'ext-11-google-com', marker: '@tab:ext-11-google-com', title: 'Google', url: 'https://www.google.com/', shared: true, attached: true, active: true },
+        ]}
+        onChangeDraft={onChangeDraft}
+        onChangeAttachments={vi.fn()}
+        onSend={onSend}
+        onInterrupt={vi.fn()}
+        onChangeModel={vi.fn()}
+        onChangeEffort={vi.fn()}
+        onChangeMode={vi.fn()}
+        onChangeOption={vi.fn()}
+        onLoadPermissions={vi.fn()}
+        onChangePermissionProfile={vi.fn()}
+        onToggleTerminal={vi.fn()}
+        onToggleInspector={vi.fn()}
+        onOpenSettings={vi.fn()}
+        onPreviewImage={vi.fn()}
+        onToast={vi.fn()}
+      />,
+    );
+
+    fireEvent.mouseDown(screen.getByText('Google'));
+    expect(screen.getByRole('button', { name: 'Remove tab Google' })).toBeTruthy();
+    expect(onChangeDraft).toHaveBeenCalledWith('');
+    const sendBtn = screen.getByRole('button', { name: t.send }) as HTMLButtonElement;
+    expect(sendBtn.disabled).toBe(false);
+    fireEvent.click(sendBtn);
+    expect(onSend).toHaveBeenCalledWith(
+      '',
+      expect.arrayContaining([expect.objectContaining({ id: 'ext:11', title: 'Google' })]),
+    );
   });
 });

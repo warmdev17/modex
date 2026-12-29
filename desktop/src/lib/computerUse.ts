@@ -77,7 +77,7 @@ function unquoteTargetTitle(rawQuoted: string): string {
 
 const BROWSER_TARGET_BLOCK_RE = /\r?\n*\[Modex Browser Target\]\r?\n([\s\S]*)$/;
 const BROWSER_TARGET_LINE_RE =
-  /^- (@tab:[^\s]+)\s*->\s*tab_id=([^\s]+)\s+source=([^\s]+)(?:\s+brand=([^\s]+))?\s+title=("(?:\\.|[^"\\])*")\s+url=(\S+)/gm;
+  /^- (@tab:[^\s]+)\s*->\s*tab_id=([^\s]+)\s+source=([^\s]+)(?:\s+brand=([^\s]+))?\s+title=("(?:\\.|[^"\\])*")\s+url=(\S*)/gm;
 
 function escapeRegexLiteral(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

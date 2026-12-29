@@ -1402,7 +1402,7 @@ export function Composer({
                 <ChatGlyph name="mic" size={16} />
               </button>
 
-              {isBusy && canSteer && activeThreadId && onEnqueueFollowUp && (localDraft.trim().length > 0 || attachments.length > 0) && (
+              {isBusy && canSteer && activeThreadId && onEnqueueFollowUp && (localDraft.trim().length > 0 || attachments.length > 0 || selectedTabs.length > 0) && (
                 <button
                   type="button"
                   className="mx-composer-circle-btn"
@@ -1432,7 +1432,7 @@ export function Composer({
                 <button
                   type="button"
                   className={`mx-send-icon-btn ${isPlan ? 'send-plan' : 'send-default'}`}
-                  disabled={(!localDraft.trim() && attachments.length === 0) || stoppingTurn || pendingTurn}
+                  disabled={(!localDraft.trim() && attachments.length === 0 && selectedTabs.length === 0) || stoppingTurn || pendingTurn}
                   onClick={enqueueCurrentDraft}
                   title={t.followUpQueueAction}
                   aria-label={t.followUpQueueAction}
@@ -1443,7 +1443,7 @@ export function Composer({
                 <button
                   type="button"
                   className={`mx-send-icon-btn ${isPlan ? 'send-plan' : 'send-default'}`}
-                  disabled={(!localDraft.trim() && attachments.length === 0) || stoppingTurn || (isBusy && !canSteer)}
+                  disabled={(!localDraft.trim() && attachments.length === 0 && selectedTabs.length === 0) || stoppingTurn || (isBusy && !canSteer)}
                   onClick={submitOrLocal}
                   title={t.send}
                   aria-label={t.send}
