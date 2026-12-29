@@ -143,6 +143,152 @@ func ValidateAppURL(raw string) error {
 	return nil
 }
 
+// DefaultDomainDenylist returns fail-closed sensitive banking/vault domains never shared with agents by default.
+func DefaultDomainDenylist() []string {
+	return []string{
+		"vault.bitwarden.com",
+		"*.1password.com",
+		"*.lastpass.com",
+		"*.chase.com",
+		"*.bankofamerica.com",
+		"*.wellsfargo.com",
+		"*.paypal.com",
+		"*.stripe.com",
+		"*.binance.com",
+		"*.coinbase.com",
+	}
+}
+
+// NormalizeDomainPatterns cleans, deduplicates, and caps hostname / *.domain.tld patterns (max 100).
+func NormalizeDomainPatterns(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(in))
+	out := make([]string, 0, len(in))
+	for _, raw := range in {
+		s := strings.ToLower(strings.TrimSpace(raw))
+		if s == "" || s == "*" || s == "*." {
+			continue
+		}
+		if strings.Contains(s, "://") {
+			if u, err := url.Parse(s); err == nil && u.Hostname() != "" {
+				s = strings.ToLower(u.Hostname())
+			} else {
+				continue
+			}
+		} else {
+			if idx := strings.IndexAny(s, "/?#"); idx >= 0 {
+				s = s[:idx]
+			}
+			if idx := strings.LastIndex(s, ":"); idx >= 0 && !strings.Contains(s, "]") {
+				s = s[:idx]
+			}
+		}
+		s = strings.Trim(s, ".")
+		wildcard := false
+		if strings.HasPrefix(s, "*.") {
+			wildcard = true
+			s = strings.Trim(strings.TrimPrefix(s, "*."), ".")
+		}
+		if s == "" || strings.ContainsAny(s, " \t\r\n*\\@") || !strings.Contains(s, ".") {
+			continue
+		}
+		pat := s
+		if wildcard {
+			pat = "*." + s
+		}
+		if !seen[pat] {
+			seen[pat] = true
+			out = append(out, pat)
+			if len(out) >= 100 {
+				break
+			}
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// MatchDomainPattern matches an exact hostname or *.domain.tld wildcard (matching base domain and subdomains).
+func MatchDomainPattern(host, pattern string) bool {
+	h := strings.ToLower(strings.Trim(strings.TrimSpace(host), "."))
+	p := strings.ToLower(strings.Trim(strings.TrimSpace(pattern), "."))
+	if h == "" || p == "" {
+		return false
+	}
+	if strings.HasPrefix(p, "*.") {
+		base := strings.TrimPrefix(p, "*.")
+		return h == base || strings.HasSuffix(h, "."+base)
+	}
+	return h == p
+}
+
+// CheckDomainAllowed enforces Zero-Trust domain policy: denylist always wins over allowlist.
+func CheckDomainAllowed(rawURL string, denylist, allowlist []string) error {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" || strings.EqualFold(trimmed, "about:blank") {
+		return nil
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return nil
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return nil
+	}
+	host := strings.ToLower(strings.Trim(u.Hostname(), "."))
+	if host == "" {
+		return nil
+	}
+	for _, pat := range denylist {
+		if MatchDomainPattern(host, pat) {
+			return fmt.Errorf("%w: %s (matched %s)", ErrDomainBlocked, host, pat)
+		}
+	}
+	if len(allowlist) > 0 {
+		for _, pat := range allowlist {
+			if MatchDomainPattern(host, pat) {
+				return nil
+			}
+		}
+		return fmt.Errorf("%w: %s (not in allowlist)", ErrDomainBlocked, host)
+	}
+	return nil
+}
+
+var sensitiveActionPhrases = []string{
+	"delete account",
+	"delete repository",
+	"permanently delete",
+	"wire transfer",
+	"send money",
+	"confirm payment",
+	"place order",
+	"pay now",
+	"authorize payment",
+	"transfer funds",
+	"reset password",
+	"revoke all",
+}
+
+// DetectSensitiveActionPhrase checks visible button/action labels for high-risk financial or destructive operations.
+func DetectSensitiveActionPhrase(text string) (string, bool) {
+	norm := strings.ToLower(strings.Join(strings.Fields(text), " "))
+	if norm == "" {
+		return "", false
+	}
+	for _, phrase := range sensitiveActionPhrases {
+		if strings.Contains(norm, phrase) {
+			return phrase, true
+		}
+	}
+	return "", false
+}
+
 var allowedKeySyms = map[string]string{
 	"return": "Return", "enter": "Return",
 	"escape": "Escape", "esc": "Escape",

@@ -15,6 +15,7 @@ const (
 	ViewSourceSandbox        = "sandbox"
 	ViewSourceBrowser        = "browser"
 	DefaultExtensionID       = "hcigamnkpkhfdhjkeneogiapeobdceip"
+	ExpectedExtensionVersion = "0.2.0"
 	BrowserBridgeSocketName  = "browser-bridge.sock"
 	MaxBrowserConsoleEntries = 100
 	MaxBrowserNetworkEntries = 50
@@ -289,8 +290,11 @@ type BrowserStatus struct {
 	ProfileExists       bool               `json:"profile_exists"`
 	ExtensionPath       string             `json:"extension_path,omitempty"`
 	ExtensionInstallCmd string             `json:"extension_install_cmd,omitempty"`
-	InstalledBrowsers   []InstalledBrowser `json:"installed_browsers,omitempty"`
-	ChromeWebStoreURL   string             `json:"chrome_web_store_url,omitempty"`
+	InstalledBrowsers        []InstalledBrowser `json:"installed_browsers,omitempty"`
+	ChromeWebStoreURL        string             `json:"chrome_web_store_url,omitempty"`
+	ExtensionVersion         string             `json:"extension_version,omitempty"`
+	ExpectedExtensionVersion string             `json:"expected_extension_version,omitempty"`
+	ExtensionVersionMismatch bool               `json:"extension_version_mismatch,omitempty"`
 }
 
 // NormalizeBrowserBrand maps browser identifiers/brands to canonical lowercase keys.

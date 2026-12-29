@@ -53,8 +53,12 @@ func (m *Manager) BrowserStatus(_ context.Context) BrowserStatus {
 	}
 
 	tabs := make([]BrowserTab, 0, len(extTabs)+len(intTabs))
-	tabs = append(tabs, extTabs...)
-	tabs = append(tabs, intTabs...)
+	for _, t := range append(extTabs, intTabs...) {
+		if CheckDomainAllowed(t.URL, cfg.DomainDenylist, cfg.DomainAllowlist) != nil {
+			continue
+		}
+		tabs = append(tabs, t)
+	}
 	sort.Slice(tabs, func(i, j int) bool {
 		if tabs[i].Source != tabs[j].Source {
 			return tabs[i].Source == BrowserSourceExtension
@@ -92,19 +96,27 @@ func (m *Manager) BrowserStatus(_ context.Context) BrowserStatus {
 			profExists = true
 		}
 	}
+	extVer := ""
+	if cfg.BrowserExtensionEnabled && m.bridge != nil {
+		extVer = m.bridge.ExtensionVersion()
+	}
+	extMismatch := extClients > 0 && extVer != "" && extVer != ExpectedExtensionVersion
 	return BrowserStatus{
-		InternalRunning:     internalRunning,
-		ExtensionConnected:  extClients > 0,
-		ExtensionClients:    extClients,
-		ActiveTabID:         activeTab,
-		ViewSource:          viewSrc,
-		Tabs:                tabs,
-		PersistentProfile:   cfg.PersistentBrowserProfile,
-		ProfileExists:       profExists,
-		ExtensionPath:       ExtensionDirHint(ws),
-		ExtensionInstallCmd: "modex browser install-extension",
-		InstalledBrowsers:   DetectInstalledBrowsers(connectedBrands, tabsByBrand),
-		ChromeWebStoreURL:   ChromeWebStoreURL(),
+		InternalRunning:          internalRunning,
+		ExtensionConnected:       extClients > 0,
+		ExtensionClients:         extClients,
+		ActiveTabID:              activeTab,
+		ViewSource:               viewSrc,
+		Tabs:                     tabs,
+		PersistentProfile:        cfg.PersistentBrowserProfile,
+		ProfileExists:            profExists,
+		ExtensionPath:            ExtensionDirHint(ws),
+		ExtensionInstallCmd:      "modex browser install-extension",
+		InstalledBrowsers:        DetectInstalledBrowsers(connectedBrands, tabsByBrand),
+		ChromeWebStoreURL:        ChromeWebStoreURL(),
+		ExtensionVersion:         extVer,
+		ExpectedExtensionVersion: ExpectedExtensionVersion,
+		ExtensionVersionMismatch: extMismatch,
 	}
 }
 
@@ -337,6 +349,13 @@ func (m *Manager) OpenBrowserTab(ctx context.Context, actor, source, rawURL stri
 		if err := ValidateAppURL(rawURL); err != nil {
 			return BrowserTab{}, err
 		}
+		m.mu.Lock()
+		deny := append([]string(nil), m.cfg.DomainDenylist...)
+		allow := append([]string(nil), m.cfg.DomainAllowlist...)
+		m.mu.Unlock()
+		if err := CheckDomainAllowed(rawURL, deny, allow); err != nil {
+			return BrowserTab{}, err
+		}
 	}
 
 	src := strings.ToLower(strings.TrimSpace(source))
@@ -431,6 +450,13 @@ func (m *Manager) CloseBrowserTab(ctx context.Context, tabID string) error {
 func (m *Manager) NavigateBrowserTab(ctx context.Context, actor, tabID, rawURL string) error {
 	caller, resolvedID, err := m.requireBrowserCaller(actor, tabID, actor == "agent")
 	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	deny := append([]string(nil), m.cfg.DomainDenylist...)
+	allow := append([]string(nil), m.cfg.DomainAllowlist...)
+	m.mu.Unlock()
+	if err := CheckDomainAllowed(rawURL, deny, allow); err != nil {
 		return err
 	}
 	prevURL, _, _ := m.lookupBrowserTabMeta(resolvedID)
@@ -555,6 +581,19 @@ func (m *Manager) ClickBrowserTab(ctx context.Context, actor, tabID, ref string,
 		}
 		label = fmt.Sprintf("click (%d, %d)", nx, ny)
 	}
+	if actor == "agent" && m.autoTakeoverEnabled() {
+		if r := strings.TrimSpace(ref); r != "" {
+			if phrase, hit := DetectSensitiveActionPhrase(label); hit {
+				reason := fmt.Sprintf("Sensitive action detected (%q) — human confirmation required", phrase)
+				m.triggerBrowserTakeover(resolvedID, reason)
+				return ActionEvent{}, fmt.Errorf("auto_takeover_triggered: %s", reason)
+			}
+		}
+		if reason, sensitive := cdpInspectSensitiveTarget(ctx, caller, resolvedID, px, py, true, true); sensitive {
+			m.triggerBrowserTakeover(resolvedID, reason)
+			return ActionEvent{}, fmt.Errorf("auto_takeover_triggered: %s", reason)
+		}
+	}
 	waitCh := m.registerTabWaiter(resolvedID)
 	defer m.unregisterTabWaiter(resolvedID, waitCh)
 	if err := cdpMouseClick(ctx, caller, resolvedID, px, py, button, count); err != nil {
@@ -589,12 +628,25 @@ func (m *Manager) TypeBrowserTab(ctx context.Context, actor, tabID, ref, text st
 		if !ok {
 			return ActionEvent{}, fmt.Errorf("unknown element ref %q; call browser_observe first", r)
 		}
-		if err := cdpMouseClick(ctx, caller, resolvedID, el.X+el.Width/2, el.Y+el.Height/2, "left", 1); err != nil {
+		px := el.X + el.Width/2
+		py := el.Y + el.Height/2
+		if actor == "agent" && m.autoTakeoverEnabled() {
+			if reason, sensitive := cdpInspectSensitiveTarget(ctx, caller, resolvedID, px, py, true, false); sensitive {
+				m.triggerBrowserTakeover(resolvedID, reason)
+				return ActionEvent{}, fmt.Errorf("auto_takeover_triggered: %s", reason)
+			}
+		}
+		if err := cdpMouseClick(ctx, caller, resolvedID, px, py, "left", 1); err != nil {
 			return ActionEvent{}, err
 		}
 		if clear {
 			_ = cdpKeyCombo(ctx, caller, resolvedID, "ctrl+a")
 			_ = cdpKeyCombo(ctx, caller, resolvedID, "BackSpace")
+		}
+	} else if actor == "agent" && m.autoTakeoverEnabled() {
+		if reason, sensitive := cdpInspectSensitiveTarget(ctx, caller, resolvedID, 0, 0, false, false); sensitive {
+			m.triggerBrowserTakeover(resolvedID, reason)
+			return ActionEvent{}, fmt.Errorf("auto_takeover_triggered: %s", reason)
 		}
 	}
 	if err := cdpInsertText(ctx, caller, resolvedID, text); err != nil {
@@ -737,6 +789,26 @@ func (m *Manager) FillBrowserForm(ctx context.Context, actor, tabID string, fiel
 
 	filled := 0
 	lastNX, lastNY := -1, -1
+	autoTakeover := actor == "agent" && m.autoTakeoverEnabled()
+	if autoTakeover {
+		for _, el := range resolvedFields {
+			if reason, sensitive := cdpInspectSensitiveTarget(ctx, caller, resolvedID, el.X+el.Width/2, el.Y+el.Height/2, true, false); sensitive {
+				m.triggerBrowserTakeover(resolvedID, reason)
+				return BrowserFillFormResult{}, fmt.Errorf("auto_takeover_triggered: %s", reason)
+			}
+		}
+		if hasSubmit {
+			if phrase, hit := DetectSensitiveActionPhrase(submitEl.Name); hit {
+				reason := fmt.Sprintf("Sensitive action detected (%q) — human confirmation required", phrase)
+				m.triggerBrowserTakeover(resolvedID, reason)
+				return BrowserFillFormResult{}, fmt.Errorf("auto_takeover_triggered: %s", reason)
+			}
+			if reason, sensitive := cdpInspectSensitiveTarget(ctx, caller, resolvedID, submitEl.X+submitEl.Width/2, submitEl.Y+submitEl.Height/2, true, true); sensitive {
+				m.triggerBrowserTakeover(resolvedID, reason)
+				return BrowserFillFormResult{}, fmt.Errorf("auto_takeover_triggered: %s", reason)
+			}
+		}
+	}
 	for i, f := range fields {
 		el := resolvedFields[i]
 		px := el.X + el.Width/2
@@ -1335,18 +1407,79 @@ func (m *Manager) requireBrowserCaller(actor, tabID string, mutating bool) (CDPC
 		}
 		if !live {
 			m.mu.Lock()
+			deny := append([]string(nil), m.cfg.DomainDenylist...)
+			allow := append([]string(nil), m.cfg.DomainAllowlist...)
 			_, wasClosed := m.closedTabs[resolved]
 			m.mu.Unlock()
+			// Check whether the tab exists in raw extension/internal lists but is blocked by domain policy.
+			var rawTabs []BrowserTab
+			if m.bridge != nil {
+				rawTabs = append(rawTabs, m.bridge.Tabs()...)
+			}
+			if br != nil && br.Alive() {
+				rawTabs = append(rawTabs, br.ListTabs()...)
+			}
+			for _, rt := range rawTabs {
+				if rt.ID == resolved {
+					if derr := CheckDomainAllowed(rt.URL, deny, allow); derr != nil {
+						return nil, "", derr
+					}
+					break
+				}
+			}
 			if wasClosed {
 				return nil, "", fmt.Errorf("tab_closed: tab %s was closed by the user (active tab: %s). Call browser_tabs to list currently open tabs.", resolved, st.ActiveTabID)
 			}
 			return nil, "", fmt.Errorf("tab_not_found: tab %s is not open (active tab: %s). Call browser_tabs to list currently open tabs.", resolved, st.ActiveTabID)
 		}
 	}
+	m.mu.Lock()
+	deny := append([]string(nil), m.cfg.DomainDenylist...)
+	allow := append([]string(nil), m.cfg.DomainAllowlist...)
+	m.mu.Unlock()
+	for _, t := range st.Tabs {
+		if t.ID == resolved {
+			if derr := CheckDomainAllowed(t.URL, deny, allow); derr != nil {
+				return nil, "", derr
+			}
+			break
+		}
+	}
 	if src == BrowserSourceExtension {
 		return m.bridge, resolved, nil
 	}
 	return br, resolved, nil
+}
+
+func (m *Manager) autoTakeoverEnabled() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.cfg.AutoTakeoverSensitive
+}
+
+func (m *Manager) triggerBrowserTakeover(tabID, reason string) {
+	cleanReason := sanitizeActionText(reason, 240)
+	if cleanReason == "" {
+		cleanReason = "Sensitive action requires human takeover"
+	}
+	m.mu.Lock()
+	m.browserLease = LeaseUser
+	m.mu.Unlock()
+	if m.bridge != nil {
+		if src, rawID, ok := ParseBrowserTabID(tabID); ok && src == BrowserSourceExtension {
+			tctx, tcancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+			_ = m.bridge.SetTabTakeover(tctx, rawID, true, cleanReason)
+			tcancel()
+		}
+	}
+	m.recordBrowserAction(tabID, "agent", "takeover", -1, -1, "auto-takeover: "+cleanReason, "")
+	m.emit("computer/takeover_required", map[string]any{
+		"session_id":   tabID,
+		"reason":       cleanReason,
+		"timestamp_ms": m.nowFn().UnixMilli(),
+	})
+	m.emitTabsUpdated()
+	m.bumpBurst()
 }
 
 func (m *Manager) executeBrowserInput(ctx context.Context, actor string, req InputRequest) (ActionEvent, error) {

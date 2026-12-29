@@ -1047,3 +1047,146 @@ fetch('/api/fail').catch(() => {});
 		t.Fatalf("expected /api/fail 500 network entry, got %+v", failEntries)
 	}
 }
+
+func TestBrowserDomainGuardAutoTakeoverAndVersionMismatch(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix domain socket browser bridge is not used on Windows")
+	}
+	dir, err := os.MkdirTemp("/tmp", "mcu-p3-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+
+	var takeoverAlert atomic.Bool
+	mgr := NewManager(ManagerOptions{
+		StateDir: dir,
+		Backend:  &fakeBackend{ready: true},
+		Emit: func(method string, _ any) {
+			if method == "computer/takeover_required" {
+				takeoverAlert.Store(true)
+			}
+		},
+	})
+	defer mgr.Close()
+	ctx := context.Background()
+	en := true
+	_, _ = mgr.UpdateConfig(ctx, ConfigPatch{Enabled: &en})
+
+	sock, err := mgr.StartBrowserBridge()
+	if err != nil {
+		t.Fatalf("StartBrowserBridge: %v", err)
+	}
+	cExt, err := net.Dial("unix", sock)
+	if err != nil {
+		t.Fatalf("dial bridge: %v", err)
+	}
+	defer cExt.Close()
+
+	var sawTakeoverRPC, sawInsertText, sawClick atomic.Bool
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		enc := json.NewEncoder(cExt)
+		_ = enc.Encode(map[string]any{"type": "hello", "version": "0.1.0", "brand": "chrome"})
+		_ = enc.Encode(map[string]any{
+			"type": "tabs_snapshot", "brand": "chrome",
+			"tabs": []map[string]any{
+				{"tab_id": 10, "title": "Safe", "url": "https://app.example.test", "shared": true, "attached": true, "active": true},
+				{"tab_id": 11, "title": "Vault", "url": "https://vault.bitwarden.com/", "shared": false, "attached": false, "active": false},
+			},
+		})
+		sc := bufio.NewScanner(cExt)
+		for sc.Scan() {
+			var req map[string]any
+			if json.Unmarshal(sc.Bytes(), &req) != nil {
+				continue
+			}
+			id, _ := req["id"].(float64)
+			if id == 0 {
+				continue
+			}
+			method, _ := req["method"].(string)
+			pMap, _ := req["params"].(map[string]any)
+			switch method {
+			case "set_takeover":
+				if active, _ := pMap["active"].(bool); active {
+					sawTakeoverRPC.Store(true)
+				}
+				_ = enc.Encode(map[string]any{"id": id, "result": map[string]any{"ok": true}})
+			case "cdp":
+				cdpMethod, _ := pMap["method"].(string)
+				switch cdpMethod {
+				case "Input.insertText":
+					sawInsertText.Store(true)
+					_ = enc.Encode(map[string]any{"id": id, "result": map[string]any{}})
+				case "Input.dispatchMouseEvent":
+					sawClick.Store(true)
+					_ = enc.Encode(map[string]any{"id": id, "result": map[string]any{}})
+				case "Runtime.evaluate":
+					cdpParams, _ := pMap["params"].(map[string]any)
+					expr, _ := cdpParams["expression"].(string)
+					if strings.Contains(expr, "sensitiveInputRe") {
+						_ = enc.Encode(map[string]any{"id": id, "result": map[string]any{"result": map[string]any{"value": map[string]any{"sensitive": true, "reason": "Password field detected"}}}})
+					} else {
+						_ = enc.Encode(map[string]any{"id": id, "result": map[string]any{"result": map[string]any{"value": map[string]any{
+							"title": "Safe", "url": "https://app.example.test", "width": 1280, "height": 720, "text": "Sign in",
+							"elements": []map[string]any{
+								{"ref": "@e1", "role": "input", "name": "Password", "x": 100, "y": 100, "width": 200, "height": 36, "center_x": 156, "center_y": 163},
+								{"ref": "@e2", "role": "button", "name": "Delete Repository", "x": 100, "y": 180, "width": 160, "height": 36, "center_x": 140, "center_y": 275},
+							},
+						}}}})
+					}
+				default:
+					_ = enc.Encode(map[string]any{"id": id, "result": map[string]any{}})
+				}
+			default:
+				_ = enc.Encode(map[string]any{"id": id, "result": map[string]any{"ok": true}})
+			}
+		}
+	}()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		st := mgr.BrowserStatus(ctx)
+		if st.ExtensionConnected && len(st.Tabs) == 1 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	st := mgr.BrowserStatus(ctx)
+	if !st.ExtensionVersionMismatch || st.ExtensionVersion != "0.1.0" || st.ExpectedExtensionVersion != ExpectedExtensionVersion {
+		t.Fatalf("expected version mismatch (0.1.0 vs %s), got %+v", ExpectedExtensionVersion, st)
+	}
+	if len(st.Tabs) != 1 || st.Tabs[0].ID != "ext:10" {
+		t.Fatalf("expected vault.bitwarden.com filtered from tabs, got %+v", st.Tabs)
+	}
+	if err := mgr.NavigateBrowserTab(ctx, "agent", "ext:10", "https://secure.chase.com/"); err == nil || !strings.Contains(err.Error(), "domain_blocked:") {
+		t.Fatalf("expected domain_blocked on navigate to chase.com, got %v", err)
+	}
+	if _, err := mgr.ObserveBrowserTab(ctx, "ext:11", false); err == nil || !strings.Contains(err.Error(), "domain_blocked:") {
+		t.Fatalf("expected domain_blocked observing vault tab ext:11, got %v", err)
+	}
+	// Seed refs and verify password typing triggers auto-takeover without typing.
+	if _, err := mgr.ObserveBrowserTab(ctx, "ext:10", false); err != nil {
+		t.Fatalf("ObserveBrowserTab ext:10: %v", err)
+	}
+	if _, err := mgr.TypeBrowserTab(ctx, "agent", "ext:10", "@e1", "hunter2", false); err == nil || !strings.Contains(err.Error(), "auto_takeover_triggered:") {
+		t.Fatalf("expected auto_takeover_triggered on password input, got %v", err)
+	}
+	if sawInsertText.Load() || !takeoverAlert.Load() || !sawTakeoverRPC.Load() {
+		t.Fatalf("expected no text typed + takeover alert + set_takeover RPC, typed=%v alert=%v rpc=%v", sawInsertText.Load(), takeoverAlert.Load(), sawTakeoverRPC.Load())
+	}
+	// Hand back and verify destructive button click also triggers auto-takeover without clicking.
+	if _, err := mgr.SetTakeover(false, ""); err != nil {
+		t.Fatalf("SetTakeover(false) failed: %v", err)
+	}
+	if _, err := mgr.ClickBrowserTab(ctx, "agent", "ext:10", "@e2", 0, 0, "left", 1); err == nil || !strings.Contains(err.Error(), "auto_takeover_triggered:") {
+		t.Fatalf("expected auto_takeover_triggered on Delete Repository click, got %v", err)
+	}
+	if sawClick.Load() {
+		t.Fatal("destructive button must not be clicked when auto-takeover fires")
+	}
+	_ = cExt.Close()
+	<-done
+}

@@ -22,6 +22,7 @@ const (
 type extBridgeEnvelope struct {
 	ID          int64           `json:"id,omitempty"`
 	Type        string          `json:"type,omitempty"`
+	Version     string          `json:"version,omitempty"`
 	Brand       string          `json:"brand,omitempty"`
 	Method      string          `json:"method,omitempty"`
 	Params      json.RawMessage `json:"params,omitempty"`
@@ -71,6 +72,7 @@ type bridgeClient struct {
 	writeMu sync.Mutex
 	mu      sync.Mutex
 	pending map[int64]chan bridgeReply
+	version string
 	brand   string
 	tabs    []BrowserTab
 	closed  bool
@@ -103,6 +105,7 @@ type browserBridge struct {
 	onChange    func()
 	onTabOpened func(childID, openerID, title, url string)
 	onTabClosed func(tabID string)
+	policyFn    func() ([]string, []string)
 
 	nextClientID atomic.Int64
 	nextReqID    atomic.Int64
@@ -141,6 +144,49 @@ func (bb *browserBridge) ClientBrands() map[string]int {
 		out[brand]++
 	}
 	return out
+}
+
+func (bb *browserBridge) ExtensionVersion() string {
+	cl := bb.activeClient()
+	if cl == nil {
+		return ""
+	}
+	cl.mu.Lock()
+	defer cl.mu.Unlock()
+	return cl.version
+}
+
+func (bb *browserBridge) PushPolicy(denylist, allowlist []string) {
+	bb.mu.Lock()
+	clients := make([]*bridgeClient, 0, len(bb.clients))
+	for _, cl := range bb.clients {
+		clients = append(clients, cl)
+	}
+	bb.mu.Unlock()
+	for _, cl := range clients {
+		_ = cl.sendJSON(map[string]any{
+			"type":             "policy_sync",
+			"domain_denylist":  denylist,
+			"domain_allowlist": allowlist,
+		})
+	}
+}
+
+func (bb *browserBridge) SetTabTakeover(ctx context.Context, rawTabID string, active bool, reason string) error {
+	numID, err := strconv.Atoi(rawTabID)
+	if err != nil || numID <= 0 {
+		return nil
+	}
+	cl := bb.clientForTab(rawTabID)
+	if cl == nil {
+		return nil
+	}
+	_, err = bb.callClient(ctx, cl, "set_takeover", map[string]any{
+		"tab_id": numID,
+		"active": active,
+		"reason": reason,
+	})
+	return err
 }
 
 func (bb *browserBridge) Tabs() []BrowserTab {
@@ -415,8 +461,18 @@ func (bb *browserBridge) serveStream(r io.Reader, w io.Writer, closeFn func() er
 			}
 			cl.mu.Lock()
 			cl.brand = brand
+			cl.version = strings.TrimSpace(env.Version)
 			cl.mu.Unlock()
-			_ = cl.sendJSON(map[string]any{"type": "pong"})
+			var deny, allow []string
+			if bb.policyFn != nil {
+				deny, allow = bb.policyFn()
+			}
+			_ = cl.sendJSON(map[string]any{
+				"type":                       "pong",
+				"expected_extension_version": ExpectedExtensionVersion,
+				"domain_denylist":            deny,
+				"domain_allowlist":           allow,
+			})
 			if bb.onChange != nil {
 				bb.onChange()
 			}

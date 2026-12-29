@@ -1216,3 +1216,77 @@ func cdpUploadFiles(ctx context.Context, caller CDPCaller, tabID string, px, py 
 	})
 	return err
 }
+
+func cdpInspectSensitiveTarget(ctx context.Context, caller CDPCaller, tabID string, px, py int, hasCoords, checkButton bool) (string, bool) {
+	expr := fmt.Sprintf(`(() => {
+  %s
+  let el = null;
+  if (%v) {
+    const vw = Math.max(1, window.innerWidth || document.documentElement.clientWidth || 1280);
+    const vh = Math.max(1, window.innerHeight || document.documentElement.clientHeight || 720);
+    el = deepElementFromPoint(Math.max(0, Math.min(vw - 1, %d)), Math.max(0, Math.min(vh - 1, %d))).hit;
+  } else {
+    el = document.activeElement;
+    let depth = 0;
+    while (el && el.shadowRoot && el.shadowRoot.activeElement && depth < 6) {
+      el = el.shadowRoot.activeElement;
+      depth++;
+    }
+  }
+  if (!el || el.nodeType !== 1) return { sensitive: false, label: '' };
+  const tag = String(el.tagName || '').toUpperCase();
+  const type = String(el.type || '').toLowerCase();
+  const ac = String(el.getAttribute && el.getAttribute('autocomplete') || '').toLowerCase();
+  const hint = [
+    el.getAttribute && el.getAttribute('name') || '',
+    el.getAttribute && el.getAttribute('id') || '',
+    el.getAttribute && el.getAttribute('aria-label') || '',
+    el.getAttribute && el.getAttribute('placeholder') || '',
+  ].join(' ');
+  const sensitiveInputRe = /\b(otp|2fa|totp|mfa|verification.?code|security.?code|cvv|cvc|passcode|password)\b/i;
+  if (tag === 'INPUT' && type === 'password') {
+    return { sensitive: true, reason: 'Password field detected — hand over to human', label: hint };
+  }
+  if (ac && /(one-time-code|current-password|new-password|cc-number|cc-csc)/i.test(ac)) {
+    return { sensitive: true, reason: 'Sensitive credential/OTP/card input detected (' + ac + ')', label: hint };
+  }
+  if ((tag === 'INPUT' || tag === 'TEXTAREA') && sensitiveInputRe.test(hint)) {
+    return { sensitive: true, reason: 'Sensitive verification/password input detected', label: hint };
+  }
+  const label = [
+    el.getAttribute && el.getAttribute('aria-label') || '',
+    el.getAttribute && el.getAttribute('title') || '',
+    (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim(),
+  ].join(' ').slice(0, 120);
+  return { sensitive: false, label };
+})()`, deepElementFromPointJS, hasCoords, px, py)
+	raw, err := caller.CallCDP(ctx, tabID, "Runtime.evaluate", map[string]any{
+		"expression":    expr,
+		"returnByValue": true,
+		"awaitPromise":  false,
+	})
+	if err != nil {
+		return "", false
+	}
+	var env struct {
+		Result struct {
+			Value struct {
+				Sensitive bool   `json:"sensitive"`
+				Reason    string `json:"reason"`
+				Label     string `json:"label"`
+			} `json:"value"`
+		} `json:"result"`
+	}
+	if json.Unmarshal(raw, &env) != nil {
+		return "", false
+	}
+	if env.Result.Value.Sensitive {
+		return defaultStr(env.Result.Value.Reason, "Sensitive input requires human takeover"), true
+	}
+	if checkButton {
+		if phrase, hit := DetectSensitiveActionPhrase(env.Result.Value.Label); hit {
+			return fmt.Sprintf("Sensitive action detected (%q) — human confirmation required", phrase), true
+		}
+	}
+	return "", false
+}
