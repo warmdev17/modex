@@ -45,6 +45,7 @@ internal fun HostComputerCard(
     modifier: Modifier = Modifier,
     onClearBrowserProfile: () -> Unit = {},
     onConnectBrowser: (String) -> Unit = {},
+    onRegisterMcp: (String, Boolean) -> Unit = { _, _ -> },
 ) {
     if (!supported) return
     val palette = LocalModexPalette.current
@@ -294,6 +295,170 @@ internal fun HostComputerCard(
                 }
             }
 
+            if (state.mcpAgents.isNotEmpty() || state.mcpCommand.isNotBlank()) {
+                val installedAgents = state.mcpAgents.filter { it.installed }
+                val readyCount = state.mcpAgents.count { it.registered && !it.needsUpdate && !it.disabled }
+                val hasPending = installedAgents.any { !it.registered || it.needsUpdate || it.disabled }
+                HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(if (readyCount > 0) palette.success else palette.warning),
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                tr("Connect AI agents (MCP)", "Kết nối AI agent (MCP)"),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.text,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                if (installedAgents.isNotEmpty()) {
+                                    tr(
+                                        "$readyCount/${installedAgents.size} ready · applies to new sessions",
+                                        "$readyCount/${installedAgents.size} sẵn sàng · áp dụng cho phiên mới",
+                                    )
+                                } else {
+                                    tr("Applies to new sessions", "Áp dụng cho phiên mới")
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.subtext,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (hasPending) {
+                            TextButton(
+                                onClick = { onRegisterMcp("all", true) },
+                                enabled = connected && !state.busy,
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
+                                Text(tr("Register all", "Đăng ký tất cả"), maxLines = 1)
+                            }
+                        }
+                    }
+
+                    if (state.mcpAgents.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            state.mcpAgents.forEach { ag ->
+                                val statusText = when {
+                                    ag.error.isNotBlank() -> ag.error
+                                    ag.needsUpdate -> tr("Path outdated", "Đường dẫn cũ")
+                                    ag.registered -> tr("Registered", "Đã đăng ký")
+                                    ag.disabled -> tr("Disabled", "Đang tắt")
+                                    ag.installed -> tr("Not connected", "Chưa kết nối")
+                                    else -> tr("Not installed", "Chưa cài")
+                                }
+                                val subtitle = if (ag.configPath.isNotBlank()) "$statusText · ${ag.configPath}" else statusText
+                                val nextEnabled = !ag.registered || ag.needsUpdate || ag.disabled
+                                val actionLabel = when {
+                                    ag.needsUpdate -> tr("Update", "Cập nhật")
+                                    ag.disabled -> tr("Enable", "Bật lại")
+                                    ag.registered -> tr("Remove", "Gỡ")
+                                    else -> tr("Connect", "Kết nối")
+                                }
+                                val subColor = when {
+                                    ag.error.isNotBlank() -> palette.danger
+                                    ag.needsUpdate -> palette.warning
+                                    ag.registered -> palette.accent
+                                    else -> palette.subtext
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    AgentLogo(ag.agent, size = 20.dp)
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            ag.label,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = palette.text,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            subtitle,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = subColor,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    if (nextEnabled) {
+                                        FilledTonalButton(
+                                            onClick = { onRegisterMcp(ag.agent, true) },
+                                            enabled = connected && !state.busy && ag.installed,
+                                            shape = CircleShape,
+                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                                            modifier = Modifier.heightIn(min = 48.dp),
+                                        ) {
+                                            Text(actionLabel, maxLines = 1)
+                                        }
+                                    } else {
+                                        TextButton(
+                                            onClick = { onRegisterMcp(ag.agent, false) },
+                                            enabled = connected && !state.busy,
+                                            modifier = Modifier.heightIn(min = 48.dp),
+                                        ) {
+                                            Text(actionLabel, color = palette.subtext, maxLines = 1)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (state.mcpRegisterNotice.isNotBlank()) {
+                        Text(
+                            state.mcpRegisterNotice,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.accent,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+
+                    if (state.mcpCommand.isNotBlank()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                state.mcpCommand,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = FontFamily.Monospace,
+                                color = palette.subtext,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            val copyDesc = tr("Copy MCP command", "Sao chép lệnh MCP")
+                            IconButton(
+                                onClick = {
+                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                    cm?.setPrimaryClip(ClipData.newPlainText("modex-computer-mcp", state.mcpCommand))
+                                },
+                                modifier = Modifier.size(48.dp).semantics { contentDescription = copyDesc },
+                            ) {
+                                ChatGlyph(ChatIcon.Copy, color = palette.accent, glyphSize = 16.dp)
+                            }
+                        }
+                    }
+                }
+            }
+
             if (state.diagnostics.tools.isNotEmpty()) {
                 HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
                 Text(
@@ -339,42 +504,6 @@ internal fun HostComputerCard(
                                 modifier = Modifier.weight(0.65f),
                             )
                         }
-                    }
-                }
-            }
-
-            if (state.mcpCommand.isNotBlank()) {
-                HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            tr("Built-in MCP command", "Lệnh MCP tích hợp"),
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = palette.subtext,
-                        )
-                        Text(
-                            state.mcpCommand,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontFamily = FontFamily.Monospace,
-                            color = palette.subtext,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    val copyDesc = tr("Copy MCP command", "Sao chép lệnh MCP")
-                    IconButton(
-                        onClick = {
-                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                            cm?.setPrimaryClip(ClipData.newPlainText("modex-computer-mcp", state.mcpCommand))
-                        },
-                        modifier = Modifier.size(48.dp).semantics { contentDescription = copyDesc },
-                    ) {
-                        ChatGlyph(ChatIcon.Copy, color = palette.accent, glyphSize = 16.dp)
                     }
                 }
             }

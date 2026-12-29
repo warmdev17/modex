@@ -136,6 +136,7 @@ internal fun HostSettings(
     onPanicStopComputer: ((Boolean) -> Unit)? = null,
     onClearBrowserProfile: (() -> Unit)? = null,
     onConnectBrowser: ((String) -> Unit)? = null,
+    onRegisterComputerMcp: ((String, Boolean) -> Unit)? = null,
     onPairComplete: ((String, Connection, ByteArray, Boolean) -> String?)? = null,
 ) {
     val context = LocalContext.current
@@ -667,6 +668,7 @@ internal fun HostSettings(
                     onPanicStop = onPanicStopComputer,
                     onClearBrowserProfile = onClearBrowserProfile ?: {},
                     onConnectBrowser = onConnectBrowser ?: {},
+                    onRegisterMcp = onRegisterComputerMcp ?: { _, _ -> },
                 )
             }
             OutlinedTextField(displayName, { displayName = it.take(80); nameError = "" }, label = { Text(if (newHost) tr("Display name (optional)", "Tên hiển thị (tùy chọn)") else tr("Host name", "Tên máy chủ")) },

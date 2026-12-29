@@ -215,4 +215,75 @@ class HostComputerTest {
         assertEquals("brave", refs[0].pluginId)
         assertEquals("Brave", refs[0].scope)
     }
+
+    @Test
+    fun mcpAgentsParseAndRegisterUpdatesControllerState() {
+        val agentsArr = JSONArray()
+            .put(
+                JSONObject()
+                    .put("agent", "antigravity")
+                    .put("label", "Antigravity")
+                    .put("installed", true)
+                    .put("registered", false)
+                    .put("config_path", "~/.gemini/antigravity/mcp_config.json"),
+            )
+            .put(
+                JSONObject()
+                    .put("agent", "codex")
+                    .put("label", "Codex")
+                    .put("installed", true)
+                    .put("registered", true)
+                    .put("needs_update", true)
+                    .put("config_path", "~/.codex/config.toml"),
+            )
+        val parsed = parseComputerStatus(
+            JSONObject()
+                .put("config", JSONObject().put("enabled", true))
+                .put("diagnostics", JSONObject().put("os", "linux").put("ready", true))
+                .put("mcp_agents", agentsArr),
+        )
+        assertNotNull(parsed)
+        assertEquals(2, parsed!!.mcpAgents.size)
+        assertTrue(parsed.mcpAgents[1].needsUpdate)
+
+        val sent = mutableListOf<Pair<String, JSONObject>>()
+        val ctrl = ComputerUseController(
+            isConnected = { true },
+            isSupported = { true },
+            onRequest = { method, params, _ ->
+                sent.add(method to params)
+                sent.size.toLong()
+            },
+        )
+        ctrl.registerMcp("all", true)
+        assertEquals("computer/mcp/register", sent[0].first)
+        assertEquals("all", sent[0].second.getString("agent"))
+        assertTrue(sent[0].second.getBoolean("enabled"))
+
+        ctrl.applyResponse(
+            1L,
+            "computer/mcp/register",
+            JSONObject().put(
+                "result",
+                JSONObject()
+                    .put("ok", true)
+                    .put("agent", "all")
+                    .put("enabled", true)
+                    .put(
+                        "agents",
+                        JSONArray().put(
+                            JSONObject()
+                                .put("agent", "codex")
+                                .put("label", "Codex")
+                                .put("installed", true)
+                                .put("registered", true)
+                                .put("needs_update", false),
+                        ),
+                    ),
+            ),
+        )
+        assertEquals(1, ctrl.uiState.mcpAgents.size)
+        assertFalse(ctrl.uiState.mcpAgents[0].needsUpdate)
+        assertTrue(ctrl.uiState.mcpRegisterNotice.contains("modex-computer"))
+    }
 }

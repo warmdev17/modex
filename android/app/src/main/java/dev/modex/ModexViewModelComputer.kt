@@ -183,6 +183,14 @@ internal class ComputerUseController(
         uiState = uiState.copy(busy = true, error = "", browserConnectNotice = "")
     }
 
+    fun registerMcp(agent: String, enabled: Boolean) {
+        if (!isConnected() || !isSupported() || agent.isBlank()) return
+        val params = JSONObject().put("agent", agent).put("enabled", enabled)
+        val id = onRequest("computer/mcp/register", params, "computer") ?: return
+        pending[id] = "computer/mcp/register"
+        uiState = uiState.copy(busy = true, error = "", mcpRegisterNotice = "")
+    }
+
     fun setViewSource(source: String, tabId: String = "") {
         if (!isConnected() || !isSupported()) return
         val params = JSONObject().put("source", source).apply {
@@ -219,6 +227,8 @@ internal class ComputerUseController(
                         takeoverAlert = if (parsed.session != null) uiState.takeoverAlert else null,
                         browserTakeover = uiState.browserTakeover,
                         lastClipboardText = uiState.lastClipboardText,
+                        browserConnectNotice = uiState.browserConnectNotice,
+                        mcpRegisterNotice = uiState.mcpRegisterNotice,
                     )
                 } else {
                     uiState = uiState.copy(loading = false, busy = false)
@@ -348,6 +358,33 @@ internal class ComputerUseController(
                     error = "",
                     browserConnectNotice = notice,
                     browser = if (brObj != null) parseBrowserStatus(brObj) else uiState.browser,
+                )
+            }
+            "computer/mcp/register" -> {
+                val updatedAgents = parseComputerMcpAgents(res?.optJSONArray("agents"))
+                val target = res?.optString("agent").orEmpty().ifBlank { "all" }
+                val enabled = res?.optBoolean("enabled", true) ?: true
+                val label = if (target == "all") {
+                    trNow("all installed agents", "tất cả agent đã cài")
+                } else {
+                    updatedAgents.firstOrNull { it.agent == target }?.label ?: target
+                }
+                val notice = if (enabled) {
+                    trNow(
+                        "Registered modex-computer MCP ($label). Applies to new sessions.",
+                        "Đã đăng ký MCP modex-computer ($label). Áp dụng cho phiên mới.",
+                    )
+                } else {
+                    trNow(
+                        "Removed modex-computer MCP ($label). Applies to new sessions.",
+                        "Đã gỡ MCP modex-computer ($label). Áp dụng cho phiên mới.",
+                    )
+                }
+                uiState = uiState.copy(
+                    busy = false,
+                    error = "",
+                    mcpAgents = if (updatedAgents.isNotEmpty()) updatedAgents else uiState.mcpAgents,
+                    mcpRegisterNotice = notice,
                 )
             }
             else -> {

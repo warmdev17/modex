@@ -27,6 +27,7 @@ internal val COMPUTER_RPC_METHODS: Set<String> = setOf(
     "computer/browser/close_tab",
     "computer/browser/clear_profile",
     "computer/browser/connect",
+    "computer/mcp/register",
     "computer/view/source",
 )
 
@@ -186,6 +187,18 @@ internal data class ComputerTakeoverAlert(
 )
 
 @Immutable
+internal data class ComputerMcpAgentStatus(
+    val agent: String,
+    val label: String,
+    val installed: Boolean = false,
+    val registered: Boolean = false,
+    val disabled: Boolean = false,
+    val needsUpdate: Boolean = false,
+    val configPath: String = "",
+    val error: String = "",
+)
+
+@Immutable
 internal data class ComputerUseUiState(
     val loading: Boolean = false,
     val busy: Boolean = false,
@@ -197,12 +210,14 @@ internal data class ComputerUseUiState(
     val browser: BrowserStatus = BrowserStatus(),
     val browserTakeover: Boolean = false,
     val mcpCommand: String = "",
+    val mcpAgents: List<ComputerMcpAgentStatus> = emptyList(),
     val frame: ComputerFrame? = null,
     val recentActions: List<ComputerActionEvent> = emptyList(),
     val takeoverAlert: ComputerTakeoverAlert? = null,
     val watching: Boolean = false,
     val lastClipboardText: String = "",
     val browserConnectNotice: String = "",
+    val mcpRegisterNotice: String = "",
     val hasLoadedStatus: Boolean = false,
 )
 
@@ -464,6 +479,30 @@ internal fun parseComputerTakeoverAlert(obj: JSONObject?): ComputerTakeoverAlert
     )
 }
 
+internal fun parseComputerMcpAgents(arr: JSONArray?): List<ComputerMcpAgentStatus> {
+    if (arr == null) return emptyList()
+    return buildList {
+        for (i in 0 until arr.length()) {
+            val a = arr.optJSONObject(i) ?: continue
+            val agent = a.optString("agent").trim()
+            val label = a.optString("label").trim()
+            if (agent.isEmpty() || label.isEmpty()) continue
+            add(
+                ComputerMcpAgentStatus(
+                    agent = agent,
+                    label = label,
+                    installed = a.optBoolean("installed", false),
+                    registered = a.optBoolean("registered", false),
+                    disabled = a.optBoolean("disabled", false),
+                    needsUpdate = a.optBoolean("needs_update", false),
+                    configPath = a.optString("config_path").trim(),
+                    error = a.optString("error").trim(),
+                ),
+            )
+        }
+    }
+}
+
 internal fun parseComputerStatus(obj: JSONObject?): ComputerUseUiState? {
     if (obj == null) return null
     val cfgObj = obj.optJSONObject("config") ?: return null
@@ -489,6 +528,7 @@ internal fun parseComputerStatus(obj: JSONObject?): ComputerUseUiState? {
         session = sess,
         browser = parseBrowserStatus(obj.optJSONObject("browser")),
         mcpCommand = mcpCmd,
+        mcpAgents = parseComputerMcpAgents(obj.optJSONArray("mcp_agents")),
         recentActions = actions,
         hasLoadedStatus = true,
     )

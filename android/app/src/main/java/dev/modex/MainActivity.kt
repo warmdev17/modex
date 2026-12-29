@@ -950,6 +950,7 @@ internal fun HostWorkspace(
             onPanicStopComputer = vm::panicStopComputer,
             onClearBrowserProfile = vm::clearBrowserProfile,
             onConnectBrowser = vm::connectBrowser,
+            onRegisterComputerMcp = vm::registerComputerMcp,
         )
     }
     pendingShare?.takeIf { !it.isExpired() && (it.text.isNotBlank() || it.uris.isNotEmpty()) }?.let { payload ->
