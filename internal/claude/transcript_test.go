@@ -122,3 +122,18 @@ func TestEncodeProjectSlugEscapesWindowsDriveColon(t *testing.T) {
 		t.Fatalf("encodeProjectSlug = %q; want %q", got, want)
 	}
 }
+
+func TestCleanUserDisplayTextStripsSyntheticInterruptMarkers(t *testing.T) {
+	for _, raw := range []string{
+		"[Request interrupted by user]",
+		"[Request interrupted by user for tool use]",
+		"  [Request interrupted by user for tool use]\n",
+	} {
+		if got := cleanUserDisplayText(raw); got != "" {
+			t.Fatalf("cleanUserDisplayText(%q) = %q; want empty", raw, got)
+		}
+	}
+	if got := cleanUserDisplayText("Please keep going"); got != "Please keep going" {
+		t.Fatalf("unexpected non-marker result: %q", got)
+	}
+}

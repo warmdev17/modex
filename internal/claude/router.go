@@ -78,9 +78,24 @@ type chat struct {
 	transcriptPath    string
 	transcriptSize    int64
 	transcriptMod     time.Time
-	emit              func(string, json.RawMessage)
-	worker            *workerState
-	tailCancel        context.CancelFunc
+	emit                     func(string, json.RawMessage)
+	worker                   *workerState
+	tailCancel               context.CancelFunc
+	sessionAllowedMCPServers map[string]bool
+	sessionAllowedTools      map[string]bool
+}
+
+func (c *chat) isToolSessionAllowedLocked(toolName string) bool {
+	if toolName == "" {
+		return false
+	}
+	if c.sessionAllowedTools != nil && c.sessionAllowedTools[toolName] {
+		return true
+	}
+	if srv, _, ok := mcpServerFromTool(toolName); ok && c.sessionAllowedMCPServers != nil && c.sessionAllowedMCPServers[srv] {
+		return true
+	}
+	return false
 }
 
 // Router manages Claude Code sessions, direct JSONL discovery/history, and

@@ -20,6 +20,39 @@ type pendingDecision struct {
 	event       map[string]any
 }
 
+func mcpServerFromTool(toolName string) (server, tool string, ok bool) {
+	if !strings.HasPrefix(toolName, "mcp__") {
+		return "", "", false
+	}
+	rest := strings.TrimPrefix(toolName, "mcp__")
+	idx := strings.Index(rest, "__")
+	if idx <= 0 || idx+2 >= len(rest) {
+		return "", "", false
+	}
+	return rest[:idx], rest[idx+2:], true
+}
+
+func isReadOnlyModexComputerTool(toolName string) bool {
+	switch toolName {
+	case "mcp__modex-computer__computer_status",
+		"mcp__modex-computer__browser_tabs",
+		"mcp__modex-computer__browser_observe",
+		"mcp__modex-computer__browser_console",
+		"mcp__modex-computer__computer_observe",
+		"mcp__modex-computer__computer_request_takeover":
+		return true
+	default:
+		return false
+	}
+}
+
+func isSessionAllowDecision(raw json.RawMessage) bool {
+	var body struct {
+		Decision string `json:"decision"`
+	}
+	return json.Unmarshal(raw, &body) == nil && body.Decision == "acceptForSession"
+}
+
 func buildDecisionEvent(decID, threadID, turnID string, req CanUseToolRequest, workspace string) (map[string]any, []askUserQuestionItem) {
 	if req.ToolName == "AskUserQuestion" {
 		var parsed askUserQuestionInput
@@ -79,7 +112,11 @@ func buildDecisionEvent(decID, threadID, turnID string, req CanUseToolRequest, w
 	// displays both Allow once and Decline buttons clearly.
 	reason := strings.TrimSpace(req.DisplayName)
 	if reason == "" {
-		reason = req.ToolName
+		if srv, tool, ok := mcpServerFromTool(req.ToolName); ok && srv == "modex-computer" {
+			reason = "Modex Computer · " + tool
+		} else {
+			reason = req.ToolName
+		}
 	}
 	if desc := strings.TrimSpace(req.Description); desc != "" {
 		reason = reason + ": " + desc
@@ -87,10 +124,14 @@ func buildDecisionEvent(decID, threadID, turnID string, req CanUseToolRequest, w
 	if req.ToolName == "ExitPlanMode" {
 		reason = "Approve plan and exit Plan mode"
 	}
+	available := []string{"accept", "decline"}
+	if req.ToolName != "ExitPlanMode" && (len(req.PermissionSuggestions) > 0 || strings.HasPrefix(req.ToolName, "mcp__")) {
+		available = []string{"accept", "acceptForSession", "decline"}
+	}
 	cmdSummary, _ := summarizeToolInvocation(req.ToolName, workspace, req.Input)
 	ctxMap := map[string]any{
 		"reason":             cleanText(reason, 512),
-		"availableDecisions": []string{"accept", "decline"},
+		"availableDecisions": available,
 	}
 	if cmdSummary != "" {
 		ctxMap["command"] = cleanText(cmdSummary, 1024)

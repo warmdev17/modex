@@ -49,9 +49,12 @@ type controlResult struct {
 	err     error
 }
 
-type controlDenyReq struct {
-	requestID string
-	message   string
+type controlReplyReq struct {
+	requestID          string
+	allow              bool
+	updatedInput       json.RawMessage
+	updatedPermissions []json.RawMessage
+	denyMessage        string
 }
 
 type limitedSyncBuffer struct {
@@ -101,7 +104,7 @@ type Client struct {
 	pending    map[string]*controlCall
 	info       InitInfo
 	stderrBuf  *limitedSyncBuffer
-	replyCh    chan controlDenyReq
+	replyCh    chan controlReplyReq
 	replyWG    sync.WaitGroup
 }
 
@@ -182,7 +185,7 @@ func StartClient(ctx context.Context, cfg ClientConfig) (*Client, error) {
 		done:      make(chan struct{}),
 		pending:   make(map[string]*controlCall),
 		stderrBuf: stderrBuf,
-		replyCh:   make(chan controlDenyReq, 64),
+		replyCh:   make(chan controlReplyReq, 64),
 	}
 
 	c.replyWG.Add(1)
@@ -409,8 +412,30 @@ func (c *Client) replyLoop() {
 		case <-c.done:
 			return
 		case req := <-c.replyCh:
-			_ = c.ReplyControlDeny(req.requestID, req.message)
+			if req.allow {
+				_ = c.ReplyControlAllow(req.requestID, req.updatedInput, req.updatedPermissions)
+			} else {
+				_ = c.ReplyControlDeny(req.requestID, req.denyMessage)
+			}
 		}
+	}
+}
+
+func (c *Client) queueControlAllow(requestID string, updatedInput json.RawMessage, updatedPermissions []json.RawMessage) {
+	if c.replyCh == nil {
+		go func() { _ = c.ReplyControlAllow(requestID, updatedInput, updatedPermissions) }()
+		return
+	}
+	select {
+	case c.replyCh <- controlReplyReq{
+		requestID:          requestID,
+		allow:              true,
+		updatedInput:       updatedInput,
+		updatedPermissions: updatedPermissions,
+	}:
+	case <-c.done:
+	default:
+		go c.Close()
 	}
 }
 
@@ -420,7 +445,7 @@ func (c *Client) queueControlDeny(requestID, message string) {
 		return
 	}
 	select {
-	case c.replyCh <- controlDenyReq{requestID: requestID, message: message}:
+	case c.replyCh <- controlReplyReq{requestID: requestID, denyMessage: message}:
 	case <-c.done:
 	default:
 		go c.Close()

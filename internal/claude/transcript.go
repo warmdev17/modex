@@ -170,8 +170,10 @@ func cleanUserDisplayText(s string) string {
 	if trimmed == "" {
 		return ""
 	}
-	// Strip Claude Code synthetic internal command/caveat/task-notification wrappers.
-	if strings.HasPrefix(trimmed, "<local-command-caveat>") ||
+	// Strip Claude Code synthetic internal command/caveat/task-notification/interrupt markers.
+	if trimmed == "[Request interrupted by user]" ||
+		trimmed == "[Request interrupted by user for tool use]" ||
+		strings.HasPrefix(trimmed, "<local-command-caveat>") ||
 		strings.HasPrefix(trimmed, "<local-command-stdout>") ||
 		(strings.HasPrefix(trimmed, "<task-notification>") && strings.HasSuffix(trimmed, "</task-notification>")) {
 		return ""

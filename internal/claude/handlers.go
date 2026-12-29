@@ -567,6 +567,10 @@ func (r *Router) handleThreadPermissions(ctx context.Context, c *chat, p map[str
 		return nil, true, errors.New("cannot change permissions while a turn or decision is active")
 	}
 	c.PermissionProfile = selected
+	if selected == ":read-only" {
+		c.sessionAllowedMCPServers = nil
+		c.sessionAllowedTools = nil
+	}
 	if err := r.saveLocked(); err != nil {
 		r.mu.Unlock()
 		return nil, true, err

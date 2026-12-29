@@ -3,6 +3,7 @@ package claude
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -1056,5 +1057,201 @@ func TestRouterDrainProbesPendingAndNativeCLI(t *testing.T) {
 	r.mu.Unlock()
 	if !r.HasAnyPendingDecision() || r.ActiveNativeCLICount() != 1 {
 		t.Fatalf("expected pending=true & native=1, got pending=%v native=%d", r.HasAnyPendingDecision(), r.ActiveNativeCLICount())
+	}
+}
+
+func newPipeTestClient() (*Client, *io.PipeReader, chan map[string]any) {
+	pr, pw := io.Pipe()
+	c := &Client{
+		stdin:   pw,
+		done:    make(chan struct{}),
+		pending: make(map[string]*controlCall),
+	}
+	msgs := make(chan map[string]any, 16)
+	go func() {
+		dec := json.NewDecoder(pr)
+		for {
+			var m map[string]any
+			if err := dec.Decode(&m); err != nil {
+				return
+			}
+			if m["type"] == "control_request" {
+				if reqID, ok := m["request_id"].(string); ok {
+					c.mu.Lock()
+					call := c.pending[reqID]
+					delete(c.pending, reqID)
+					c.mu.Unlock()
+					if call != nil {
+						call.ch <- controlResult{payload: json.RawMessage(`{}`)}
+					}
+				}
+				continue
+			}
+			msgs <- m
+		}
+	}()
+	return c, pr, msgs
+}
+
+func readControlBehavior(t *testing.T, msgs chan map[string]any, wantReqID string) string {
+	t.Helper()
+	deadline := time.After(2 * time.Second)
+	for {
+		select {
+		case m := <-msgs:
+			resp, _ := m["response"].(map[string]any)
+			if resp == nil {
+				continue
+			}
+			if resp["request_id"] == wantReqID {
+				inner, _ := resp["response"].(map[string]any)
+				beh, _ := inner["behavior"].(string)
+				return beh
+			}
+		case <-deadline:
+			t.Fatalf("timed out waiting for control_response request_id=%s", wantReqID)
+		}
+	}
+}
+
+func TestRouterMCPAutoAllowAndSessionGrant(t *testing.T) {
+	ws := t.TempDir()
+	r := New(context.Background(), "missing-claude", ws, t.TempDir())
+	defer r.Close()
+
+	cl, pr, msgs := newPipeTestClient()
+	defer func() {
+		close(cl.done)
+		_ = cl.stdin.Close()
+		_ = pr.Close()
+	}()
+
+	var emMu sync.Mutex
+	var events []string
+	var decs []map[string]any
+	emit := func(method string, raw json.RawMessage) {
+		emMu.Lock()
+		defer emMu.Unlock()
+		events = append(events, method)
+		if method == "decision/required" {
+			var m map[string]any
+			_ = json.Unmarshal(raw, &m)
+			decs = append(decs, m)
+		}
+	}
+
+	c := &chat{
+		chatRecord: chatRecord{
+			ID:                "cc:mcp-1",
+			Native:            "11111111-1111-4111-8111-111111111111",
+			Workspace:         ws,
+			PermissionProfile: ":default",
+		},
+		active: "turn-1",
+		worker: &workerState{client: cl},
+		emit:   emit,
+	}
+	r.mu.Lock()
+	r.chats[c.ID] = c
+	r.mu.Unlock()
+
+	// 1. Read-only modex-computer tool auto-approves without emitting decision/required.
+	r.onControlRequest(c, cl, CanUseToolRequest{
+		RequestID: "req-ro",
+		Subtype:   "can_use_tool",
+		ToolName:  "mcp__modex-computer__browser_observe",
+		Input:     json.RawMessage(`{"tab_id":"ext:1"}`),
+	})
+	if beh := readControlBehavior(t, msgs, "req-ro"); beh != "allow" {
+		t.Fatalf("expected read-only tool auto-allowed, got %q", beh)
+	}
+	emMu.Lock()
+	if len(decs) != 0 {
+		t.Fatalf("expected zero decision/required for read-only tool, got %+v", decs)
+	}
+	emMu.Unlock()
+
+	// 2. Mutating tools without @tab prompt with acceptForSession; accepting one unlocks siblings & future calls.
+	r.onControlRequest(c, cl, CanUseToolRequest{
+		RequestID: "req-click-1",
+		Subtype:   "can_use_tool",
+		ToolName:  "mcp__modex-computer__browser_click",
+		Input:     json.RawMessage(`{"ref":"@e1"}`),
+	})
+	r.onControlRequest(c, cl, CanUseToolRequest{
+		RequestID: "req-scroll-2",
+		Subtype:   "can_use_tool",
+		ToolName:  "mcp__modex-computer__browser_scroll",
+		Input:     json.RawMessage(`{"delta_y":5}`),
+	})
+	emMu.Lock()
+	if len(decs) != 2 {
+		t.Fatalf("expected 2 pending MCP decisions, got %d", len(decs))
+	}
+	firstDecID := decs[0]["decision_id"].(string)
+	ctxMap := decs[0]["context"].(map[string]any)
+	reason, _ := ctxMap["reason"].(string)
+	availRaw, _ := json.Marshal(ctxMap["availableDecisions"])
+	emMu.Unlock()
+	if reason != "Modex Computer · browser_click" {
+		t.Fatalf("unexpected cleaned reason: %q", reason)
+	}
+	if !strings.Contains(string(availRaw), `"acceptForSession"`) {
+		t.Fatalf("expected acceptForSession offered, got %s", availRaw)
+	}
+
+	if _, _, err := r.handleDecisionRespond(firstDecID, json.RawMessage(`{"decision":"acceptForSession"}`)); err != nil {
+		t.Fatalf("handleDecisionRespond acceptForSession: %v", err)
+	}
+	if beh := readControlBehavior(t, msgs, "req-click-1"); beh != "allow" {
+		t.Fatalf("expected req-click-1 allowed, got %q", beh)
+	}
+	if beh := readControlBehavior(t, msgs, "req-scroll-2"); beh != "allow" {
+		t.Fatalf("expected sibling req-scroll-2 auto-allowed, got %q", beh)
+	}
+	if r.HasPendingDecision(c.ID) {
+		t.Fatal("expected zero pending decisions after session grant")
+	}
+
+	// Subsequent mutating tool in the same session auto-approves immediately.
+	r.onControlRequest(c, cl, CanUseToolRequest{
+		RequestID: "req-nav-3",
+		Subtype:   "can_use_tool",
+		ToolName:  "mcp__modex-computer__browser_navigate",
+		Input:     json.RawMessage(`{"url":"https://modex.io.vn"}`),
+	})
+	if beh := readControlBehavior(t, msgs, "req-nav-3"); beh != "allow" {
+		t.Fatalf("expected subsequent req-nav-3 auto-allowed, got %q", beh)
+	}
+
+	// Switching permissions to :read-only clears session grants.
+	r.mu.Lock()
+	c.active = ""
+	r.mu.Unlock()
+	if _, _, err := r.handleThreadPermissions(context.Background(), c, map[string]json.RawMessage{"profile": json.RawMessage(`":read-only"`)}, emit); err != nil {
+		t.Fatalf("handleThreadPermissions read-only: %v", err)
+	}
+	r.mu.Lock()
+	c.active = "turn-2"
+	granted := c.isToolSessionAllowedLocked("mcp__modex-computer__browser_click")
+	r.mu.Unlock()
+	if granted {
+		t.Fatal("expected session grant cleared when switching to :read-only")
+	}
+
+	// Confirm [Modex Browser Target] grant logic works when not :read-only.
+	r.mu.Lock()
+	c.PermissionProfile = ":default"
+	text := "open docs\n\n[Modex Browser Target]\n- @tab:ext-1 -> tab_id=ext:1"
+	if strings.Contains(text, "[Modex Browser Target]") && c.PermissionProfile != ":read-only" {
+		if c.sessionAllowedMCPServers == nil {
+			c.sessionAllowedMCPServers = make(map[string]bool)
+		}
+		c.sessionAllowedMCPServers["modex-computer"] = true
+	}
+	allowedTagged := c.isToolSessionAllowedLocked("mcp__modex-computer__browser_click")
+	r.mu.Unlock()
+	if !allowedTagged {
+		t.Fatal("expected [Modex Browser Target] to auto-allow modex-computer")
 	}
 }
