@@ -6,6 +6,7 @@
     const HOST_ID = '__modex_control_overlay_host';
     const GLOBAL_KEY = '__modexOverlay';
     const STOP_BINDING = '__modexCompanionStop';
+    const OVERLAY_VERSION = 2;
     const WATCHDOG_MS = 10000;
     const WATCHDOG_TICK_MS = 3000;
     const BUSY_RESET_MS = 1800;
@@ -13,7 +14,14 @@
 
     const existing = globalScope[GLOBAL_KEY];
     const existingHost = document.getElementById(HOST_ID);
-    if (existing && existingHost && existingHost.isConnected) {
+    if (
+      existing &&
+      existingHost &&
+      existingHost.isConnected &&
+      existing.version === OVERLAY_VERSION &&
+      typeof existing.setCaptureHidden === 'function' &&
+      typeof existing.prepareInput === 'function'
+    ) {
       if (typeof existing.updateToken === 'function') existing.updateToken(initialToken);
       if (typeof existing.ping === 'function') existing.ping();
       return;
@@ -689,7 +697,7 @@
       }
     }, WATCHDOG_TICK_MS);
 
-    const api = { handle, ping, unmount, updateToken, prepareInput, setCaptureHidden };
+    const api = { version: OVERLAY_VERSION, handle, ping, unmount, updateToken, prepareInput, setCaptureHidden };
     globalScope[GLOBAL_KEY] = api;
   }
 
