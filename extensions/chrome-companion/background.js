@@ -1,0 +1,452 @@
+'use strict';
+
+const NATIVE_HOST_NAME = 'dev.modex.browser';
+const DEBUGGER_PROTOCOL_VERSION = '1.3';
+const DEFAULT_SETTINGS = {
+  allowTabListing: true,
+  autoAttachOnTarget: true,
+};
+
+let nativePort = null;
+let connected = false;
+let lastError = '';
+let reconnectTimer = null;
+let reconnectDelayMs = 1000;
+let snapshotTimer = null;
+let settings = { ...DEFAULT_SETTINGS };
+
+const sharedTabIds = new Set();
+const attachedTabIds = new Set();
+
+async function loadSettings() {
+  try {
+    const stored = await chrome.storage.local.get(DEFAULT_SETTINGS);
+    settings = {
+      allowTabListing: stored.allowTabListing !== false,
+      autoAttachOnTarget: stored.autoAttachOnTarget !== false,
+    };
+  } catch {
+    settings = { ...DEFAULT_SETTINGS };
+  }
+}
+
+async function saveSettings(patch) {
+  settings = { ...settings, ...patch };
+  await chrome.storage.local.set(settings);
+  scheduleTabsSnapshot();
+}
+
+function isControllableUrl(url) {
+  if (!url) return false;
+  try {
+    const u = new URL(url);
+    return u.protocol === 'http:' || u.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+function updateBadge() {
+  const count = attachedTabIds.size;
+  chrome.action.setBadgeText({ text: count > 0 ? String(count) : '' });
+  if (count > 0) {
+    chrome.action.setBadgeBackgroundColor({ color: '#89b4fa' });
+    chrome.action.setBadgeTextColor?.({ color: '#11111b' });
+  }
+}
+
+function sendNative(msg) {
+  if (!nativePort) return false;
+  try {
+    nativePort.postMessage(msg);
+    return true;
+  } catch (err) {
+    lastError = String(err && err.message ? err.message : err);
+    return false;
+  }
+}
+
+async function buildTabsList() {
+  const allTabs = await chrome.tabs.query({});
+  const out = [];
+  for (const tab of allTabs) {
+    if (typeof tab.id !== 'number') continue;
+    const isShared = sharedTabIds.has(tab.id);
+    const isAttached = attachedTabIds.has(tab.id);
+    if (!isShared && !isAttached) {
+      if (!settings.allowTabListing) continue;
+      if (!isControllableUrl(tab.url || '')) continue;
+    }
+    out.push({
+      tab_id: tab.id,
+      title: String(tab.title || '').slice(0, 160),
+      url: String(tab.url || ''),
+      shared: isShared,
+      attached: isAttached,
+      active: Boolean(tab.active),
+    });
+  }
+  return out;
+}
+
+async function pushTabsSnapshot() {
+  if (!connected) return;
+  const tabs = await buildTabsList();
+  sendNative({ type: 'tabs_snapshot', tabs });
+}
+
+function scheduleTabsSnapshot() {
+  if (snapshotTimer) clearTimeout(snapshotTimer);
+  snapshotTimer = setTimeout(() => {
+    snapshotTimer = null;
+    pushTabsSnapshot().catch(() => {});
+  }, 120);
+}
+
+async function ensureAttached(tabId, allowAutoAttach) {
+  if (attachedTabIds.has(tabId)) return;
+  if (!sharedTabIds.has(tabId)) {
+    if (!allowAutoAttach || !settings.autoAttachOnTarget) {
+      throw new Error('tab_not_shared: click the Modex extension icon to share this tab first');
+    }
+    const tab = await chrome.tabs.get(tabId);
+    if (!isControllableUrl(tab.url || '')) {
+      throw new Error('restricted_url: only http and https tabs can be attached');
+    }
+    sharedTabIds.add(tabId);
+  }
+  await chrome.debugger.attach({ tabId }, DEBUGGER_PROTOCOL_VERSION);
+  attachedTabIds.add(tabId);
+  // Best-effort console/log domain enable so browser_console captures runtime errors immediately.
+  try {
+    await chrome.debugger.sendCommand({ tabId }, 'Runtime.enable', {});
+    await chrome.debugger.sendCommand({ tabId }, 'Log.enable', {});
+  } catch {
+    // Some pages temporarily block domain enable until navigation completes.
+  }
+  updateBadge();
+  scheduleTabsSnapshot();
+}
+
+async function detachTab(tabId) {
+  sharedTabIds.delete(tabId);
+  if (!attachedTabIds.has(tabId)) {
+    scheduleTabsSnapshot();
+    return;
+  }
+  attachedTabIds.delete(tabId);
+  try {
+    await chrome.debugger.detach({ tabId });
+  } catch {
+    // Already detached by Chrome or tab closed.
+  }
+  updateBadge();
+  scheduleTabsSnapshot();
+}
+
+async function detachAllTabs() {
+  const ids = Array.from(new Set([...sharedTabIds, ...attachedTabIds]));
+  sharedTabIds.clear();
+  attachedTabIds.clear();
+  await Promise.all(
+    ids.map(async (tabId) => {
+      try {
+        await chrome.debugger.detach({ tabId });
+      } catch {
+        // Ignore already-detached tabs.
+      }
+    }),
+  );
+  updateBadge();
+  scheduleTabsSnapshot();
+  return { detached: ids.length };
+}
+
+async function handleHostRequest(msg) {
+  const id = msg.id;
+  const method = msg.method;
+  const params = msg.params || {};
+  const replyOk = (result) => sendNative({ id, result: result ?? {} });
+  const replyErr = (err) => sendNative({ id, error: String(err && err.message ? err.message : err) });
+
+  try {
+    switch (method) {
+      case 'list_tabs': {
+        const tabs = await buildTabsList();
+        replyOk({ tabs });
+        return;
+      }
+      case 'attach_tab': {
+        const tabId = Number(params.tab_id);
+        if (!Number.isInteger(tabId) || tabId <= 0) throw new Error('invalid tab_id');
+        await ensureAttached(tabId, params.auto !== false);
+        const tab = await chrome.tabs.get(tabId);
+        replyOk({
+          tab_id: tabId,
+          title: String(tab.title || '').slice(0, 160),
+          url: String(tab.url || ''),
+          shared: true,
+          attached: true,
+          active: Boolean(tab.active),
+        });
+        return;
+      }
+      case 'detach_tab': {
+        const tabId = Number(params.tab_id);
+        if (!Number.isInteger(tabId) || tabId <= 0) throw new Error('invalid tab_id');
+        await detachTab(tabId);
+        replyOk({ detached: true });
+        return;
+      }
+      case 'detach_all': {
+        const out = await detachAllTabs();
+        replyOk(out);
+        return;
+      }
+      case 'open_tab': {
+        const url = String(params.url || '').trim() || 'about:blank';
+        if (url !== 'about:blank' && !isControllableUrl(url)) {
+          throw new Error('invalid_url: only http and https URLs are allowed');
+        }
+        const tab = await chrome.tabs.create({ url, active: params.active !== false });
+        if (typeof tab.id === 'number') {
+          sharedTabIds.add(tab.id);
+          if (isControllableUrl(url)) {
+            try {
+              await ensureAttached(tab.id, true);
+            } catch {
+              // Tab may still be initializing; caller can attach on observe.
+            }
+          }
+          replyOk({
+            tab_id: tab.id,
+            title: String(tab.title || '').slice(0, 160),
+            url: String(tab.url || url),
+            shared: sharedTabIds.has(tab.id),
+            attached: attachedTabIds.has(tab.id),
+            active: Boolean(tab.active),
+          });
+          scheduleTabsSnapshot();
+          return;
+        }
+        throw new Error('failed to create browser tab');
+      }
+      case 'close_tab': {
+        const tabId = Number(params.tab_id);
+        if (!Number.isInteger(tabId) || tabId <= 0) throw new Error('invalid tab_id');
+        await detachTab(tabId);
+        await chrome.tabs.remove(tabId);
+        replyOk({ closed: true });
+        return;
+      }
+      case 'cdp': {
+        const tabId = Number(params.tab_id);
+        const cdpMethod = String(params.method || '').trim();
+        if (!Number.isInteger(tabId) || tabId <= 0) throw new Error('invalid tab_id');
+        if (!cdpMethod) throw new Error('cdp method is required');
+        await ensureAttached(tabId, true);
+        const result = await chrome.debugger.sendCommand({ tabId }, cdpMethod, params.params || {});
+        replyOk(result || {});
+        return;
+      }
+      default:
+        replyErr(`unsupported bridge method: ${method}`);
+    }
+  } catch (err) {
+    replyErr(err);
+  }
+}
+
+function connectNativeHost() {
+  if (nativePort) return;
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+  try {
+    const port = chrome.runtime.connectNative(NATIVE_HOST_NAME);
+    nativePort = port;
+    connected = true;
+    lastError = '';
+    reconnectDelayMs = 1000;
+
+    port.onMessage.addListener((msg) => {
+      if (!msg || typeof msg !== 'object') return;
+      if (msg.type === 'pong') return;
+      if (typeof msg.id === 'number' && typeof msg.method === 'string') {
+        handleHostRequest(msg);
+      }
+    });
+
+    port.onDisconnect.addListener(() => {
+      const err = chrome.runtime.lastError;
+      lastError = err ? String(err.message || err) : 'disconnected';
+      nativePort = null;
+      connected = false;
+      scheduleReconnect();
+    });
+
+    sendNative({ type: 'hello', version: chrome.runtime.getManifest().version, agent: 'chrome-companion' });
+    pushTabsSnapshot().catch(() => {});
+  } catch (err) {
+    lastError = String(err && err.message ? err.message : err);
+    nativePort = null;
+    connected = false;
+    scheduleReconnect();
+  }
+}
+
+function scheduleReconnect() {
+  if (reconnectTimer) return;
+  const delay = reconnectDelayMs;
+  reconnectDelayMs = Math.min(15000, Math.floor(reconnectDelayMs * 1.6));
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    connectNativeHost();
+  }, delay);
+}
+
+chrome.debugger.onEvent.addListener((source, method, params) => {
+  const tabId = source && typeof source.tabId === 'number' ? source.tabId : 0;
+  if (!tabId) return;
+  if (method === 'Runtime.consoleAPICalled') {
+    const args = Array.isArray(params && params.args) ? params.args : [];
+    const text = args
+      .map((a) => (a && a.value !== undefined ? String(a.value) : (a && a.description) || ''))
+      .filter(Boolean)
+      .join(' ')
+      .slice(0, 512);
+    if (text) {
+      sendNative({
+        type: 'console_event',
+        tab_id: tabId,
+        level: String((params && params.type) || 'log'),
+        text,
+        timestamp_ms: Date.now(),
+      });
+    }
+  } else if (method === 'Log.entryAdded' && params && params.entry) {
+    sendNative({
+      type: 'console_event',
+      tab_id: tabId,
+      level: String(params.entry.level || 'error'),
+      text: String(params.entry.text || '').slice(0, 512),
+      url: String(params.entry.url || ''),
+      timestamp_ms: Date.now(),
+    });
+  }
+});
+
+chrome.debugger.onDetach.addListener((source, reason) => {
+  const tabId = source && typeof source.tabId === 'number' ? source.tabId : 0;
+  if (!tabId) return;
+  attachedTabIds.delete(tabId);
+  sharedTabIds.delete(tabId);
+  updateBadge();
+  sendNative({ type: 'detached', tab_id: tabId, reason: String(reason || '') });
+  scheduleTabsSnapshot();
+});
+
+chrome.tabs.onCreated.addListener(() => scheduleTabsSnapshot());
+chrome.tabs.onRemoved.addListener((tabId) => {
+  sharedTabIds.delete(tabId);
+  attachedTabIds.delete(tabId);
+  updateBadge();
+  scheduleTabsSnapshot();
+});
+chrome.tabs.onUpdated.addListener((_, changeInfo) => {
+  if (changeInfo.url || changeInfo.title || changeInfo.status === 'complete') {
+    scheduleTabsSnapshot();
+  }
+});
+chrome.tabs.onActivated.addListener(() => scheduleTabsSnapshot());
+
+chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+  (async () => {
+    if (!msg || typeof msg !== 'object') {
+      sendResponse({ ok: false });
+      return;
+    }
+    switch (msg.type) {
+      case 'get_popup_state': {
+        const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
+        const sharedTabs = [];
+        for (const tabId of new Set([...sharedTabIds, ...attachedTabIds])) {
+          try {
+            const tab = await chrome.tabs.get(tabId);
+            sharedTabs.push({
+              tab_id: tabId,
+              title: String(tab.title || tab.url || `Tab ${tabId}`).slice(0, 80),
+              url: String(tab.url || ''),
+              attached: attachedTabIds.has(tabId),
+            });
+          } catch {
+            sharedTabIds.delete(tabId);
+            attachedTabIds.delete(tabId);
+          }
+        }
+        sendResponse({
+          ok: true,
+          connected,
+          lastError,
+          settings,
+          activeTab: activeTab
+            ? {
+                tab_id: activeTab.id,
+                title: String(activeTab.title || '').slice(0, 80),
+                url: String(activeTab.url || ''),
+                controllable: isControllableUrl(activeTab.url || ''),
+                shared: sharedTabIds.has(activeTab.id),
+                attached: attachedTabIds.has(activeTab.id),
+              }
+            : null,
+          sharedTabs,
+        });
+        return;
+      }
+      case 'toggle_share_active': {
+        const tabId = Number(msg.tab_id);
+        if (!Number.isInteger(tabId) || tabId <= 0) {
+          sendResponse({ ok: false, error: 'invalid tab_id' });
+          return;
+        }
+        if (sharedTabIds.has(tabId) || attachedTabIds.has(tabId)) {
+          await detachTab(tabId);
+        } else {
+          sharedTabIds.add(tabId);
+          await ensureAttached(tabId, true);
+        }
+        sendResponse({ ok: true });
+        return;
+      }
+      case 'detach_tab': {
+        await detachTab(Number(msg.tab_id));
+        sendResponse({ ok: true });
+        return;
+      }
+      case 'detach_all': {
+        await detachAllTabs();
+        sendResponse({ ok: true });
+        return;
+      }
+      case 'update_settings': {
+        await saveSettings(msg.patch || {});
+        sendResponse({ ok: true, settings });
+        return;
+      }
+      case 'reconnect': {
+        reconnectDelayMs = 1000;
+        connectNativeHost();
+        sendResponse({ ok: true });
+        return;
+      }
+      default:
+        sendResponse({ ok: false });
+    }
+  })().catch((err) => sendResponse({ ok: false, error: String(err && err.message ? err.message : err) }));
+  return true;
+});
+
+loadSettings().finally(() => {
+  connectNativeHost();
+});

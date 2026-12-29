@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Modex Browser Companion</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <header class="hdr">
+      <div class="brand">
+        <span class="dot" id="connDot"></span>
+        <span>Modex Companion</span>
+      </div>
+      <button id="reconnectBtn" class="ghost-btn" type="button" title="Reconnect">↻</button>
+    </header>
+
+    <div class="status-line" id="statusLine">Connecting to modex-host…</div>
+
+    <section class="card" id="activeCard">
+      <div class="card-title" id="activeTitle">Current tab</div>
+      <div class="card-sub" id="activeUrl">—</div>
+      <button id="shareBtn" class="primary-btn" type="button">Share this tab</button>
+    </section>
+
+    <section class="card">
+      <label class="switch-row">
+        <span>Allow @tab listing</span>
+        <input id="allowListToggle" type="checkbox" />
+      </label>
+      <label class="switch-row">
+        <span>Auto-attach when @tab tagged</span>
+        <input id="autoAttachToggle" type="checkbox" />
+      </label>
+    </section>
+
+    <section class="card" id="sharedSection" hidden>
+      <div class="section-lbl">Shared tabs</div>
+      <ul id="sharedList" class="tab-list"></ul>
+    </section>
+
+    <button id="panicBtn" class="danger-btn" type="button">Detach all (Panic Stop)</button>
+
+    <div id="errBox" class="err-box" hidden></div>
+
+    <script src="popup.js"></script>
+  </body>
+</html>
