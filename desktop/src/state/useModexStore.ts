@@ -248,7 +248,7 @@ export function useModexStore() {
   pendingTurnRef.current = pendingTurn;
   const hubConnectedRef = useRef(false);
   hubConnectedRef.current = hubStatus.connected;
-  const sendPromptRef = useRef<(textOverride?: string, attachmentsOverride?: AttachmentItem[]) => Promise<unknown>>(async () => undefined);
+  const sendPromptRef = useRef<(textOverride?: string, attachmentsOverride?: AttachmentItem[], taggedTabs?: import('../lib/computerUse').BrowserTab[]) => Promise<unknown>>(async () => undefined);
   const handleTurnSettledRef = useRef<(threadId: string, status: string) => void>(() => {});
   const pruneFollowUpQueuesRef = useRef<(ids: string[]) => void>(() => {});
   const resetFollowUpQueuesRef = useRef<() => void>(() => {});

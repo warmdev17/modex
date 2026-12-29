@@ -12,6 +12,7 @@ import {
   parseThreadStatus,
   settleHistoricalRunningTools,
 } from '../lib/parsers';
+import type { BrowserTab, TaggedBrowserTab } from '../lib/computerUse';
 import type {
   AgentInfo,
   AttachmentItem,
@@ -170,6 +171,7 @@ export function useThreadSessionActions({
       parts?: InputPart[];
       displayText: string;
       attachments?: AttachmentItem[];
+      taggedTabs?: BrowserTab[];
       clearComposer?: boolean;
     }): Promise<boolean> => {
       const c = clientRef.current;
@@ -177,8 +179,9 @@ export function useThreadSessionActions({
       const parts = opts.parts ?? [];
       const hasParts = parts.length > 0;
       const attList = [...(opts.attachments ?? [])];
+      const taggedTabs = opts.taggedTabs ?? [];
       const clearComposer = Boolean(opts.clearComposer);
-      if (!c || (!text && !hasParts && attList.length === 0) || stoppingTurn || pendingTurn) {
+      if (!c || (!text && !hasParts && attList.length === 0 && taggedTabs.length === 0) || stoppingTurn || pendingTurn) {
         return false;
       }
 
@@ -349,6 +352,13 @@ export function useThreadSessionActions({
           params.attachments = attList.map((a) => ({ path: a.path, kind: a.kind }));
         }
       }
+      if (taggedTabs.length > 0) {
+        params.references = taggedTabs.map((tab) => ({
+          kind: 'browser_tab',
+          name: tab.slug,
+          path: `tab://${tab.id}`,
+        }));
+      }
 
       const agInfo = agents.find((a) => a.id === targetAgent);
       const isSteering = Boolean(activeTurnId);
@@ -393,9 +403,25 @@ export function useThreadSessionActions({
         setDrafts((prev) => ({ ...prev, [targetThread]: '' }));
         setAttachments([]);
       }
+      const optBrowserTabs: TaggedBrowserTab[] = taggedTabs.map((tab) => ({
+        tabId: tab.id,
+        source: tab.source,
+        brand: tab.brand || (tab.source === 'extension' ? 'chrome' : 'internal'),
+        title: tab.title,
+        url: tab.url,
+        marker: tab.marker,
+      }));
       setMessages((prev) => [
         ...prev,
-        { id: optMsgId, role: 'user', text: opts.displayText, attachments: attList, tools: [], createdAt: Date.now() },
+        {
+          id: optMsgId,
+          role: 'user',
+          text: opts.displayText,
+          attachments: attList,
+          browserTabs: optBrowserTabs.length > 0 ? optBrowserTabs : undefined,
+          tools: [],
+          createdAt: Date.now(),
+        },
       ]);
 
       let cancelledDuringResume = false;
@@ -507,16 +533,18 @@ export function useThreadSessionActions({
     ],
   );
 
-  const sendPrompt = useCallback(async (overrideText?: string, attachmentsOverride?: AttachmentItem[]) => {
+  const sendPrompt = useCallback(async (overrideText?: string, attachmentsOverride?: AttachmentItem[], taggedTabs?: BrowserTab[]) => {
     const raw = overrideText !== undefined ? overrideText : draftText;
     const trimmed = raw.trim();
     const isQueuedSend = attachmentsOverride !== undefined;
     const effectiveAttachments = isQueuedSend ? attachmentsOverride : attachments;
-    if (!trimmed && effectiveAttachments.length === 0) return false;
+    const effectiveTabs = taggedTabs ?? [];
+    if (!trimmed && effectiveAttachments.length === 0 && effectiveTabs.length === 0) return false;
     return sendTurnPayload({
       text: trimmed,
       displayText: trimmed,
       attachments: effectiveAttachments,
+      taggedTabs: effectiveTabs,
       clearComposer: !isQueuedSend,
     });
   }, [attachments, draftText, sendTurnPayload]);

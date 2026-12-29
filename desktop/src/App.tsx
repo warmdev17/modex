@@ -468,8 +468,8 @@ export function App() {
       });
   }, [store.client, store.pushToast, effectiveWorkspace, isLocalHost]);
 
-  const handleSendPrompt = useCallback((text?: string) => {
-    void storeRef.current.sendPrompt(text);
+  const handleSendPrompt = useCallback((text?: string, taggedTabs?: import('./lib/computerUse').BrowserTab[]) => {
+    void storeRef.current.sendPrompt(text, undefined, taggedTabs);
   }, []);
 
   useEffect(() => {

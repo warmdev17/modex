@@ -15,7 +15,12 @@ import type { Dict, Lang } from '../i18n/strings';
 import { ComposerHistory, type ComposerSnapshot } from '../lib/composerHistory';
 import { formatKeySpecLabel, isMacPlatform } from '../lib/keybindings';
 import { ANTIGRAVITY_START_MODES, formatEffortLabel, parseWorkspaceFiles, permissionProfileLabel } from '../lib/parsers';
-import { browserBrandLabel, type BrowserTab } from '../lib/computerUse';
+import {
+  browserBrandLabel,
+  browserTabDisplayName,
+  compactBrowserHost,
+  type BrowserTab,
+} from '../lib/computerUse';
 import type { QueuedFollowUp } from '../lib/followUpQueue';
 import {
   expandSnippet,
@@ -91,7 +96,7 @@ interface ComposerProps {
   modeShortcut?: string;
   onChangeDraft: (next: string) => void;
   onChangeAttachments: (next: AttachmentItem[] | ((prev: AttachmentItem[]) => AttachmentItem[])) => void;
-  onSend: (textOverride?: string) => void;
+  onSend: (textOverride?: string, taggedTabs?: BrowserTab[]) => void;
   queuedFollowUps?: QueuedFollowUp[];
   followUpQueuePaused?: boolean;
   onEnqueueFollowUp?: (text: string, attachments?: AttachmentItem[]) => boolean | void;
@@ -134,6 +139,7 @@ interface AutocompleteOption {
   snippetName?: string;
   pinned?: boolean;
   browserBrand?: string;
+  browserTab?: BrowserTab;
 }
 
 export function Composer({
@@ -213,9 +219,14 @@ export function Composer({
   });
   const [permOpen, setPermOpen] = useState(false);
   const [atFiles, setAtFiles] = useState<WorkspaceFile[]>([]);
+  const [selectedTabs, setSelectedTabs] = useState<BrowserTab[]>([]);
   const [selIndex, setSelIndex] = useState(0);
   const [dismissedPopupKey, setDismissedPopupKey] = useState<string | null>(null);
   const [localDraft, setLocalDraft] = useState(draftText);
+
+  useEffect(() => {
+    setSelectedTabs([]);
+  }, [activeThreadId]);
   const latestDraftRef = useRef(draftText);
   const lastSyncedRef = useRef(draftText);
   const historyRef = useRef<ComposerHistory>(new ComposerHistory(draftText));
@@ -754,12 +765,14 @@ export function Composer({
         .slice(0, 8)
         .map((tab) => {
           const brand = tab.brand || (tab.source === 'extension' ? 'chrome' : 'internal');
+          const host = compactBrowserHost(tab.url);
           return {
             id: `tab-${tab.id}`,
-            label: tab.marker,
-            desc: `${browserBrandLabel(brand, tab.source)} · ${tab.title || tab.url}`,
-            insertText: `${tab.marker} `,
+            label: browserTabDisplayName(tab.title, tab.url, tab.slug),
+            desc: [browserBrandLabel(brand, tab.source), host].filter(Boolean).join(' · '),
+            insertText: '',
             browserBrand: brand,
+            browserTab: tab,
           };
         });
       return [
@@ -849,6 +862,18 @@ export function Composer({
   };
 
   const applyOption = (opt: AutocompleteOption) => {
+    if (opt.browserTab && atMatch) {
+      const start = Math.max(0, localDraft.length - atMatch[1].length - 1);
+      const next = localDraft.slice(0, start).replace(/[ \t]+$/, '');
+      commitDraftNow(next);
+      setSelectedTabs((prev) => {
+        if (prev.some((t) => t.id === opt.browserTab!.id)) return prev;
+        if (prev.length >= 8) return prev;
+        return [...prev, opt.browserTab!];
+      });
+      textareaRef.current?.focus();
+      return;
+    }
     if (opt.isSnippet && opt.replaceSpanLength !== undefined) {
       const start = Math.max(0, localDraft.length - opt.replaceSpanLength);
       commitDraftNow(`${localDraft.slice(0, start)}${opt.insertText}`);
@@ -875,12 +900,15 @@ export function Composer({
 
   const enqueueCurrentDraft = () => {
     if (!onEnqueueFollowUp || !activeThreadId) return false;
-    const text = latestDraftRef.current.trim();
+    const rawText = latestDraftRef.current.trim();
+    const tabMarkers = selectedTabs.map((tab) => tab.marker).filter(Boolean);
+    const text = tabMarkers.length > 0 ? [tabMarkers.join(' '), rawText].filter(Boolean).join(' ') : rawText;
     const queuedAtts = [...attachments];
     if (!text && queuedAtts.length === 0) return false;
     const ok = onEnqueueFollowUp(text, queuedAtts);
     if (ok !== false) {
       commitDraftNow('');
+      setSelectedTabs([]);
       if (queuedAtts.length > 0) {
         onChangeAttachments([]);
       }
@@ -908,7 +936,13 @@ export function Composer({
       return;
     }
     flushPendingDraft();
-    onSend(current);
+    const tabsToSend = [...selectedTabs];
+    setSelectedTabs([]);
+    if (tabsToSend.length > 0) {
+      onSend(current, tabsToSend);
+    } else {
+      onSend(current);
+    }
   };
 
   const handleEditQueuedFollowUp = (id: string) => {
@@ -955,10 +989,10 @@ export function Composer({
                 applyOption(opt);
               }}
             >
-              <span className="mono" style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 12.5, fontWeight: 600, color: 'var(--mx-accent)' }}>
+              <span className={opt.browserTab ? undefined : 'mono'} style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5, fontWeight: 600, color: opt.browserTab ? 'var(--mx-text)' : 'var(--mx-accent)', maxWidth: 260, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                 {opt.browserBrand && <BrowserBrandIcon brand={opt.browserBrand} size={14} />}
                 {opt.pinned && <Pin size={11} aria-label={t.snippetPinned} style={{ flexShrink: 0 }} />}
-                <span>{opt.label}</span>
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{opt.label}</span>
               </span>
               <span style={{ fontSize: 12, color: 'var(--mx-subtext)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                 {opt.desc}
@@ -1014,6 +1048,41 @@ export function Composer({
           onRemove={onRemoveQueuedFollowUp}
         />
         <div className={`mx-composer-card ${isPlan ? 'plan-mode' : ''} ${transparentComposer ? 'transparent' : ''}`}>
+          {selectedTabs.length > 0 && (
+            <div className="mx-att-row" style={{ padding: '6px 10px 0', gap: 6 }}>
+              {selectedTabs.map((tab) => {
+                const label = browserTabDisplayName(tab.title, tab.url, tab.slug);
+                const brand = tab.brand || (tab.source === 'extension' ? 'chrome' : 'internal');
+                return (
+                  <span
+                    key={tab.id}
+                    className="mx-att-chip"
+                    title={tab.url || label}
+                    style={{ maxWidth: 240, display: 'inline-flex', alignItems: 'center', gap: 6 }}
+                  >
+                    <BrowserBrandIcon brand={brand} size={13} />
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{label}</span>
+                    <button
+                      type="button"
+                      aria-label={`Remove tab ${label}`}
+                      onClick={() => setSelectedTabs((prev) => prev.filter((item) => item.id !== tab.id))}
+                      style={{
+                        border: 0,
+                        background: 'transparent',
+                        color: 'var(--mx-subtext)',
+                        padding: 0,
+                        cursor: 'pointer',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                      }}
+                    >
+                      <ChatGlyph name="close" size={11} />
+                    </button>
+                  </span>
+                );
+              })}
+            </div>
+          )}
           <ComposerAttachmentsBar
             attachments={attachments}
             client={client}

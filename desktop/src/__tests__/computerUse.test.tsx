@@ -2,9 +2,17 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { Composer } from '../components/Composer';
 import { ComputerViewPane } from '../components/ComputerViewPane';
+import { MessageBubble } from '../components/MessageBubble';
 import { ComputerUseTab } from '../components/settings/ComputerUseTab';
 import { stringsFor } from '../i18n/strings';
-import { mapClientPointToNorm, parseBrowserStatus, parseComputerStatus, type ComputerUseStatus } from '../lib/computerUse';
+import {
+  browserTabDisplayName,
+  mapClientPointToNorm,
+  parseBrowserStatus,
+  parseBrowserTargetBlock,
+  parseComputerStatus,
+  type ComputerUseStatus,
+} from '../lib/computerUse';
 import type { ModexWSClient } from '../lib/wsClient';
 
 const t = stringsFor('en');
@@ -437,5 +445,97 @@ describe('Computer Use desktop helpers & UI', () => {
     await waitFor(() =>
       expect(call).toHaveBeenCalledWith('computer/mcp/register', { agent: 'codex', enabled: false }),
     );
+  });
+
+  it('parses and hides [Modex Browser Target] block and uses clean browser tab chips in Composer and MessageBubble', () => {
+    const legacy = `@tab:ext-116862-facebook-com xem bài viết này\n\n[Modex Browser Target]\nThe user tagged these live browser tab(s). Use Modex browser MCP tools targeting the exact tab_id below:\n- @tab:ext-116862-facebook-com -> tab_id=ext:1168621563 source=extension title="1. (1) \\"Facebook\\"" url=https://www.facebook.com/story.php?story_fbid=123\n`;
+    const parsedLegacy = parseBrowserTargetBlock(legacy);
+    expect(parsedLegacy.cleanText).toBe('xem bài viết này');
+    expect(parsedLegacy.tabs).toHaveLength(1);
+    expect(parsedLegacy.tabs[0].brand).toBe('chrome');
+    expect(parsedLegacy.tabs[0].title).toBe('1. (1) "Facebook"');
+
+    const withBrand = `Check page\n\n[Modex Browser Target]\nHint:\n- @tab:ext-9-google-com -> tab_id=ext:9 source=extension brand=brave title="Google" url=https://www.google.com/\n`;
+    const parsedBrand = parseBrowserTargetBlock(withBrand);
+    expect(parsedBrand.cleanText).toBe('Check page');
+    expect(parsedBrand.tabs[0].brand).toBe('brave');
+    expect(browserTabDisplayName('', 'https://www.google.com/search?q=hi', 'ext-9-google-com')).toBe('google.com');
+
+    const onSend = vi.fn();
+    const fakeClient = { call: vi.fn(async () => ({})) } as unknown as ModexWSClient;
+    render(
+      <Composer
+        t={t}
+        client={fakeClient}
+        activeThreadId="t1"
+        activeAgent="codex"
+        agents={[]}
+        workspace="/repo"
+        models={[]}
+        activeModel=""
+        activeEffort=""
+        activeMode="default"
+        availableModes={['default']}
+        modeOptions={[]}
+        thoughtOptions={[]}
+        plannerOption={null}
+        executorOption={null}
+        permissionState={null}
+        activeTurnId=""
+        pendingTurn={false}
+        stoppingTurn={false}
+        draftText="Summarize @tab"
+        attachments={[]}
+        slashCommands={[]}
+        browserTabs={[
+          { id: 'ext:9', source: 'extension', brand: 'brave', slug: 'ext-9-google-com', marker: '@tab:ext-9-google-com', title: 'Google', url: 'https://www.google.com/', shared: true, attached: true, active: true },
+        ]}
+        onChangeDraft={vi.fn()}
+        onChangeAttachments={vi.fn()}
+        onSend={onSend}
+        onInterrupt={vi.fn()}
+        onChangeModel={vi.fn()}
+        onChangeEffort={vi.fn()}
+        onChangeMode={vi.fn()}
+        onChangeOption={vi.fn()}
+        onLoadPermissions={vi.fn()}
+        onChangePermissionProfile={vi.fn()}
+        onToggleTerminal={vi.fn()}
+        onToggleInspector={vi.fn()}
+        onOpenSettings={vi.fn()}
+        onPreviewImage={vi.fn()}
+        onToast={vi.fn()}
+      />,
+    );
+
+    // Autocomplete shows clean tab title, NOT raw @tab:ext-... marker.
+    expect(screen.queryByText('@tab:ext-9-google-com')).toBeNull();
+    fireEvent.mouseDown(screen.getByText('Google'));
+    expect(screen.getByRole('button', { name: 'Remove tab Google' })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: t.send }));
+    expect(onSend).toHaveBeenCalledWith(
+      'Summarize',
+      expect.arrayContaining([expect.objectContaining({ id: 'ext:9', title: 'Google' })]),
+    );
+
+    render(
+      <MessageBubble
+        t={t}
+        msg={{
+          id: 'm-user-1',
+          role: 'user',
+          text: withBrand,
+          attachments: [],
+          tools: [],
+          createdAt: Date.now(),
+        }}
+        client={fakeClient}
+        onPreviewImage={vi.fn()}
+      />,
+    );
+    expect(screen.getByText('Check page')).toBeTruthy();
+    expect(screen.queryByText(/\[Modex Browser Target\]/)).toBeNull();
+    expect(screen.getAllByText('Google').length).toBeGreaterThanOrEqual(1);
   });
 });

@@ -37,6 +37,91 @@ export interface BrowserTab {
   active: boolean;
 }
 
+export interface TaggedBrowserTab {
+  tabId: string;
+  source: string;
+  brand: string;
+  title: string;
+  url: string;
+  marker: string;
+}
+
+export function compactBrowserHost(url?: string): string {
+  const raw = (url || '').trim();
+  if (!raw) return '';
+  try {
+    const u = new URL(raw);
+    return u.hostname.replace(/^www\./i, '');
+  } catch {
+    return '';
+  }
+}
+
+export function browserTabDisplayName(title?: string, url?: string, fallback?: string): string {
+  const cleanTitle = (title || '').trim();
+  if (cleanTitle) return cleanTitle;
+  const host = compactBrowserHost(url);
+  if (host) return host;
+  return (fallback || '').trim() || 'Browser tab';
+}
+
+function unquoteTargetTitle(rawQuoted: string): string {
+  const s = rawQuoted.trim();
+  if (!s.startsWith('"') || !s.endsWith('"')) return s;
+  try {
+    return String(JSON.parse(s));
+  } catch {
+    return s.slice(1, -1).replace(/\\"/g, '"').replace(/\\\\/g, '\\');
+  }
+}
+
+const BROWSER_TARGET_BLOCK_RE = /\r?\n*\[Modex Browser Target\]\r?\n([\s\S]*)$/;
+const BROWSER_TARGET_LINE_RE =
+  /^- (@tab:[^\s]+)\s*->\s*tab_id=([^\s]+)\s+source=([^\s]+)(?:\s+brand=([^\s]+))?\s+title=("(?:\\.|[^"\\])*")\s+url=(\S+)/gm;
+
+function escapeRegexLiteral(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+export function parseBrowserTargetBlock(rawText: string): { cleanText: string; tabs: TaggedBrowserTab[] } {
+  if (!rawText || !rawText.includes('[Modex Browser Target]')) {
+    return { cleanText: rawText, tabs: [] };
+  }
+  const match = BROWSER_TARGET_BLOCK_RE.exec(rawText);
+  if (!match) {
+    return { cleanText: rawText, tabs: [] };
+  }
+  const blockBody = match[1] || '';
+  const tabs: TaggedBrowserTab[] = [];
+  BROWSER_TARGET_LINE_RE.lastIndex = 0;
+  let lineMatch: RegExpExecArray | null;
+  while ((lineMatch = BROWSER_TARGET_LINE_RE.exec(blockBody)) !== null) {
+    const marker = lineMatch[1];
+    const tabId = lineMatch[2];
+    const source = lineMatch[3];
+    const explicitBrand = (lineMatch[4] || '').trim().toLowerCase();
+    const brand = explicitBrand || (source === 'extension' ? 'chrome' : 'internal');
+    const title = unquoteTargetTitle(lineMatch[5]);
+    const url = lineMatch[6];
+    tabs.push({ tabId, source, brand, title, url, marker });
+  }
+  if (tabs.length === 0) {
+    return { cleanText: rawText, tabs: [] };
+  }
+  let cleanText = rawText.slice(0, match.index);
+  for (const tab of tabs) {
+    if (!tab.marker) continue;
+    const markerRe = new RegExp(`(^|\\s)${escapeRegexLiteral(tab.marker)}(?=\\s|$)`, 'g');
+    cleanText = cleanText.replace(markerRe, '$1');
+  }
+  cleanText = cleanText.replace(/^[ \t]+/gm, (ws, offset, str) => {
+    // Only strip accidental leading spaces on lines where a marker used to sit at start.
+    return offset === 0 || str[offset - 1] === '\n' ? '' : ws;
+  });
+  cleanText = cleanText.replace(/ {2,}/g, ' ').trim();
+  return { cleanText, tabs };
+}
+
 export interface BrowserStatus {
   internal_running: boolean;
   extension_connected: boolean;
