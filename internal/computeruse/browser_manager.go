@@ -1617,3 +1617,146 @@ func (m *Manager) captureActiveBrowserFrame(ctx context.Context, skipUnchanged b
 	m.mu.Unlock()
 	return f, true, nil
 }
+
+func (m *Manager) buildPickedElementThumbnail(ctx context.Context, caller CDPCaller, tabID string, info cdpPickedElementInfo) string {
+	var jpegBytes []byte
+	m.mu.Lock()
+	if m.lastFrame != nil && m.lastFrame.SessionID == tabID && m.lastFrame.DataBase64 != "" {
+		jpegBytes, _ = base64.StdEncoding.DecodeString(m.lastFrame.DataBase64)
+	}
+	maxB := m.cfg.MaxFrameBytes
+	m.mu.Unlock()
+	if len(jpegBytes) == 0 && caller != nil {
+		capCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		data, _, _, err := cdpCaptureTabJPEG(capCtx, caller, tabID, 60, maxB)
+		cancel()
+		if err == nil && len(data) > 0 {
+			jpegBytes = data
+		}
+	}
+	if len(jpegBytes) == 0 {
+		return ""
+	}
+	thumb, err := RenderElementCropThumbnail(jpegBytes, info.PX, info.PY, info.PW, info.PH, info.VW, info.VH)
+	if err != nil {
+		return ""
+	}
+	return thumb
+}
+
+func normPointFromRect(info cdpPickedElementInfo, fallbackX, fallbackY int) (int, int) {
+	if info.VW > 0 && info.VH > 0 && info.PW > 0 && info.PH > 0 {
+		cx := info.PX + info.PW/2
+		cy := info.PY + info.PH/2
+		nx := (cx * NormCoordMax) / info.VW
+		ny := (cy * NormCoordMax) / info.VH
+		if nx < 0 {
+			nx = 0
+		} else if nx > NormCoordMax {
+			nx = NormCoordMax
+		}
+		if ny < 0 {
+			ny = 0
+		} else if ny > NormCoordMax {
+			ny = NormCoordMax
+		}
+		return nx, ny
+	}
+	return fallbackX, fallbackY
+}
+
+// PickBrowserElement inspects the DOM element at normalized (nx, ny) coordinates in a live tab,
+// crops a highlighted JPEG thumbnail, emits computer/element_picked, and returns PickedElement.
+func (m *Manager) PickBrowserElement(ctx context.Context, tabID string, nx, ny int) (PickedElement, error) {
+	if nx < 0 || nx > NormCoordMax || ny < 0 || ny > NormCoordMax {
+		return PickedElement{}, ErrInvalidCoords
+	}
+	caller, resolved, err := m.requireBrowserCaller("user", tabID, false)
+	if err != nil {
+		return PickedElement{}, err
+	}
+	m.mu.Lock()
+	vw, vh := 1280, 720
+	if m.lastFrame != nil && m.lastFrame.SessionID == resolved && m.lastFrame.Width > 0 && m.lastFrame.Height > 0 {
+		vw, vh = m.lastFrame.Width, m.lastFrame.Height
+	}
+	m.mu.Unlock()
+	if curW, curH := cdpViewportSize(ctx, caller, resolved); curW > 0 && curH > 0 {
+		vw, vh = curW, curH
+	}
+	px, py, err := NormToPixel(nx, ny, vw, vh)
+	if err != nil {
+		return PickedElement{}, err
+	}
+	info, err := cdpInspectElementAt(ctx, caller, resolved, px, py)
+	if err != nil {
+		return PickedElement{}, err
+	}
+	if info.VW <= 0 {
+		info.VW = vw
+	}
+	if info.VH <= 0 {
+		info.VH = vh
+	}
+	return m.finalizePickedElement(ctx, caller, resolved, info, nx, ny), nil
+}
+
+func (m *Manager) handleExtensionElementPicked(tabID string, info cdpPickedElementInfo) {
+	m.mu.Lock()
+	enabled := m.cfg.Enabled
+	extEnabled := m.cfg.BrowserExtensionEnabled
+	deny := append([]string(nil), m.cfg.DomainDenylist...)
+	allow := append([]string(nil), m.cfg.DomainAllowlist...)
+	closed := m.closed
+	m.mu.Unlock()
+	if closed || !enabled || !extEnabled || m.bridge == nil {
+		return
+	}
+	rawURL := ""
+	found := false
+	for _, rt := range m.bridge.Tabs() {
+		if rt.ID == tabID {
+			rawURL = rt.URL
+			found = true
+			break
+		}
+	}
+	if !found || CheckDomainAllowed(rawURL, deny, allow) != nil {
+		return
+	}
+	nx, ny := normPointFromRect(info, 500, 500)
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	m.finalizePickedElement(ctx, m.bridge, tabID, info, nx, ny)
+}
+
+func (m *Manager) finalizePickedElement(ctx context.Context, caller CDPCaller, tabID string, info cdpPickedElementInfo, fallbackX, fallbackY int) PickedElement {
+	tabURL, tabTitle, brand := m.lookupBrowserTabMeta(tabID)
+	nx, ny := normPointFromRect(info, fallbackX, fallbackY)
+	thumb := m.buildPickedElementThumbnail(ctx, caller, tabID, info)
+	m.mu.Lock()
+	m.pickSeq++
+	id := fmt.Sprintf("pick-%d", m.pickSeq)
+	ts := m.nowFn().UnixMilli()
+	m.mu.Unlock()
+	picked := PickedElement{
+		ID:              id,
+		TabID:           tabID,
+		TabTitle:        tabTitle,
+		TabURL:          tabURL,
+		Brand:           brand,
+		Tag:             info.Tag,
+		Role:            info.Role,
+		Name:            info.Name,
+		Selector:        info.Selector,
+		TextExcerpt:     info.TextExcerpt,
+		X:               nx,
+		Y:               ny,
+		Width:           info.PW,
+		Height:          info.PH,
+		ThumbnailBase64: thumb,
+		TimestampMs:     ts,
+	}
+	m.emit("computer/element_picked", picked)
+	return picked
+}

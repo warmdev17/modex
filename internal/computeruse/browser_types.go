@@ -249,6 +249,27 @@ type BrowserSelectResult struct {
 	Event    ActionEvent `json:"event"`
 }
 
+// PickedElement represents a DOM element selected from a live browser tab via
+// Point-to-Prompt (Computer View tap/click or Chrome Companion popup picker).
+type PickedElement struct {
+	ID              string `json:"id"`
+	TabID           string `json:"tab_id"`
+	TabTitle        string `json:"tab_title,omitempty"`
+	TabURL          string `json:"tab_url,omitempty"`
+	Brand           string `json:"brand,omitempty"`
+	Tag             string `json:"tag"`
+	Role            string `json:"role,omitempty"`
+	Name            string `json:"name,omitempty"`
+	Selector        string `json:"selector"`
+	TextExcerpt     string `json:"text_excerpt,omitempty"`
+	X               int    `json:"x"`      // normalized 0..1000
+	Y               int    `json:"y"`      // normalized 0..1000
+	Width           int    `json:"width"`  // element pixel width
+	Height          int    `json:"height"` // element pixel height
+	ThumbnailBase64 string `json:"thumbnail_base64,omitempty"`
+	TimestampMs     int64  `json:"timestamp_ms"`
+}
+
 // BrowserFormField describes one field update in a batched browser_fill_form call.
 type BrowserFormField struct {
 	Ref   string `json:"ref"`

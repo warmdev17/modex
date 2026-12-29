@@ -47,6 +47,17 @@ type extBridgeEnvelope struct {
 	Failed       bool            `json:"failed,omitempty"`
 	ErrorText    string          `json:"error_text,omitempty"`
 	TimestampMs  int64           `json:"timestamp_ms,omitempty"`
+	Tag          string          `json:"tag,omitempty"`
+	Role         string          `json:"role,omitempty"`
+	Name         string          `json:"name,omitempty"`
+	Selector     string          `json:"selector,omitempty"`
+	TextExcerpt  string          `json:"text_excerpt,omitempty"`
+	PX           int             `json:"px,omitempty"`
+	PY           int             `json:"py,omitempty"`
+	PW           int             `json:"pw,omitempty"`
+	PH           int             `json:"ph,omitempty"`
+	VW           int             `json:"vw,omitempty"`
+	VH           int             `json:"vh,omitempty"`
 }
 
 type extTabPayload struct {
@@ -102,10 +113,11 @@ func (c *bridgeClient) failPending(err error) {
 }
 
 type browserBridge struct {
-	onChange    func()
-	onTabOpened func(childID, openerID, title, url string)
-	onTabClosed func(tabID string)
-	policyFn    func() ([]string, []string)
+	onChange        func()
+	onTabOpened     func(childID, openerID, title, url string)
+	onTabClosed     func(tabID string)
+	onElementPicked func(tabID string, info cdpPickedElementInfo)
+	policyFn        func() ([]string, []string)
 
 	nextClientID atomic.Int64
 	nextReqID    atomic.Int64
@@ -616,6 +628,24 @@ func (bb *browserBridge) serveStream(r io.Reader, w io.Writer, closeFn func() er
 				} else if bb.onChange != nil {
 					bb.onChange()
 				}
+			}
+		case "element_picked":
+			if env.TabID > 0 && bb.onElementPicked != nil {
+				tabID := "ext:" + strconv.Itoa(env.TabID)
+				info := cdpPickedElementInfo{
+					Tag:         truncateUTF8(strings.ToLower(strings.TrimSpace(env.Tag)), 32),
+					Role:        truncateUTF8(strings.TrimSpace(env.Role), 32),
+					Name:        truncateUTF8(strings.TrimSpace(env.Name), 120),
+					Selector:    truncateUTF8(strings.TrimSpace(env.Selector), 240),
+					TextExcerpt: truncateUTF8(strings.TrimSpace(env.TextExcerpt), 160),
+					PX:          env.PX,
+					PY:          env.PY,
+					PW:          env.PW,
+					PH:          env.PH,
+					VW:          env.VW,
+					VH:          env.VH,
+				}
+				go bb.onElementPicked(tabID, info)
 			}
 		case "detached":
 			if bb.onChange != nil {

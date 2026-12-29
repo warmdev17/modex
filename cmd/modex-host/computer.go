@@ -447,6 +447,24 @@ func handleComputerCommand(ctx context.Context, mgr *computeruse.Manager, cmd br
 		}
 		return mgr.ConnectBrowser(ctx, p.BrowserID)
 
+	case "computer/browser/pick":
+		var p struct {
+			TabID string `json:"tab_id,omitempty"`
+			X     *int   `json:"x"`
+			Y     *int   `json:"y"`
+		}
+		if err := decodeStrictJSONObject(cmd.Params, &p, "computer/browser/pick"); err != nil {
+			return nil, err
+		}
+		if p.X == nil || p.Y == nil {
+			return nil, errors.New("x and y are required")
+		}
+		el, err := mgr.PickBrowserElement(ctx, p.TabID, *p.X, *p.Y)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"element": el}, nil
+
 	case "computer/mcp/register":
 		var p struct {
 			Agent   string `json:"agent"`

@@ -1190,3 +1190,162 @@ func TestBrowserDomainGuardAutoTakeoverAndVersionMismatch(t *testing.T) {
 	_ = cExt.Close()
 	<-done
 }
+
+func TestRenderElementCropThumbnailAndPickElement(t *testing.T) {
+	// Render a crisp 640x360 synthetic JPEG and crop around a button rect.
+	img := image.NewRGBA(image.Rect(0, 0, 640, 360))
+	for y := 0; y < 360; y++ {
+		for x := 0; x < 640; x++ {
+			img.SetRGBA(x, y, color.RGBA{R: uint8(x % 256), G: uint8(y % 256), B: 60, A: 255})
+		}
+	}
+	var jpg bytes.Buffer
+	if err := jpeg.Encode(&jpg, img, &jpeg.Options{Quality: 80}); err != nil {
+		t.Fatalf("jpeg.Encode: %v", err)
+	}
+	thumbB64, err := RenderElementCropThumbnail(jpg.Bytes(), 200, 120, 120, 44, 1280, 720)
+	if err != nil || thumbB64 == "" {
+		t.Fatalf("RenderElementCropThumbnail failed: err=%v len=%d", err, len(thumbB64))
+	}
+	thumbBytes, err := base64.StdEncoding.DecodeString(thumbB64)
+	if err != nil || len(thumbBytes) > MaxOverviewThumbnailBytes {
+		t.Fatalf("unexpected crop thumb size=%d err=%v", len(thumbBytes), err)
+	}
+	decoded, _, err := image.Decode(bytes.NewReader(thumbBytes))
+	if err != nil || decoded.Bounds().Dx() > 320 || decoded.Bounds().Dx() < 180 {
+		t.Fatalf("unexpected crop thumb dims: %v err=%v", decoded.Bounds(), err)
+	}
+
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix domain socket browser bridge is not used on Windows")
+	}
+	dir, err := os.MkdirTemp("/tmp", "mcu-pick-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	pickedCh := make(chan PickedElement, 4)
+	mgr := NewManager(ManagerOptions{
+		StateDir: dir,
+		Backend:  &fakeBackend{ready: true},
+		Emit: func(method string, payload any) {
+			if method == "computer/element_picked" {
+				if el, ok := payload.(PickedElement); ok {
+					pickedCh <- el
+				}
+			}
+		},
+	})
+	defer mgr.Close()
+	ctx := context.Background()
+	en := true
+	_, _ = mgr.UpdateConfig(ctx, ConfigPatch{Enabled: &en})
+
+	sock, err := mgr.StartBrowserBridge()
+	if err != nil {
+		t.Fatalf("StartBrowserBridge: %v", err)
+	}
+	cExt, err := net.Dial("unix", sock)
+	if err != nil {
+		t.Fatalf("dial bridge: %v", err)
+	}
+	defer cExt.Close()
+	enc := json.NewEncoder(cExt)
+	_ = enc.Encode(map[string]any{"type": "hello", "version": ExpectedExtensionVersion, "brand": "chrome"})
+	_ = enc.Encode(map[string]any{
+		"type": "tabs_snapshot",
+		"tabs": []map[string]any{
+			{"tab_id": 55, "title": "App", "url": "https://app.example.test", "shared": true, "attached": true, "active": true},
+			{"tab_id": 56, "title": "Vault", "url": "https://vault.bitwarden.com", "shared": true, "attached": true, "active": false},
+		},
+	})
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		sc := bufio.NewScanner(cExt)
+		for sc.Scan() {
+			var req map[string]any
+			if json.Unmarshal(sc.Bytes(), &req) != nil {
+				continue
+			}
+			id, _ := req["id"].(float64)
+			if id <= 0 {
+				continue
+			}
+			pMap, _ := req["params"].(map[string]any)
+			cdpMethod, _ := pMap["method"].(string)
+			if cdpMethod == "Runtime.evaluate" {
+				cp, _ := pMap["params"].(map[string]any)
+				expr, _ := cp["expression"].(string)
+				if strings.Contains(expr, "innerWidth") && strings.Contains(expr, "selector") {
+					_ = enc.Encode(map[string]any{"id": id, "result": map[string]any{"result": map[string]any{"value": map[string]any{
+						"tag": "button", "role": "button", "name": "Deploy", "selector": "#deploy-btn", "text_excerpt": "Deploy now",
+						"px": 200, "py": 120, "pw": 120, "ph": 44, "vw": 1280, "vh": 720,
+					}}}})
+					continue
+				}
+				_ = enc.Encode(map[string]any{"id": id, "result": map[string]any{"result": map[string]any{"value": map[string]any{"width": 1280, "height": 720}}}})
+				continue
+			}
+			_ = enc.Encode(map[string]any{"id": id, "result": map[string]any{}})
+		}
+	}()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if len(mgr.BrowserStatus(ctx).Tabs) == 1 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	// Seed cached frame once ext:55 is registered (mirrors live streaming).
+	mgr.mu.Lock()
+	mgr.lastFrame = &Frame{
+		Seq:        1,
+		SessionID:  "ext:55",
+		MimeType:   "image/jpeg",
+		Width:      640,
+		Height:     360,
+		DataBase64: base64.StdEncoding.EncodeToString(jpg.Bytes()),
+	}
+	mgr.mu.Unlock()
+	// Blocked domain must be rejected.
+	if _, err := mgr.PickBrowserElement(ctx, "ext:56", 500, 500); err == nil || !strings.Contains(err.Error(), "domain_blocked:") {
+		t.Fatalf("expected domain_blocked picking vault tab, got %v", err)
+	}
+	// Happy path from Computer View RPC.
+	el, err := mgr.PickBrowserElement(ctx, "ext:55", 200, 200)
+	if err != nil {
+		t.Fatalf("PickBrowserElement: %v", err)
+	}
+	if el.Selector != "#deploy-btn" || el.Tag != "button" || el.Brand != "chrome" || el.ThumbnailBase64 == "" {
+		t.Fatalf("unexpected picked element: %+v", el)
+	}
+	select {
+	case ev := <-pickedCh:
+		if ev.ID != el.ID {
+			t.Fatalf("event ID mismatch: %s vs %s", ev.ID, el.ID)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for computer/element_picked event")
+	}
+	// Extension-initiated element_picked event forwarding (and blocked tab suppression).
+	_ = enc.Encode(map[string]any{
+		"type": "element_picked", "tab_id": 56, "tag": "input", "selector": "#master-pw", "vw": 1280, "vh": 720,
+	})
+	_ = enc.Encode(map[string]any{
+		"type": "element_picked", "tab_id": 55, "tag": "a", "name": "Docs", "selector": "[data-testid=\"docs\"]",
+		"px": 100, "py": 80, "pw": 90, "ph": 30, "vw": 1280, "vh": 720,
+	})
+	select {
+	case ev := <-pickedCh:
+		if ev.TabID != "ext:55" || ev.Selector != `[data-testid="docs"]` || ev.ThumbnailBase64 == "" {
+			t.Fatalf("unexpected extension element_picked event: %+v", ev)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for extension element_picked event")
+	}
+	_ = cExt.Close()
+	<-done
+}

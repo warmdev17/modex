@@ -238,6 +238,8 @@ const deepElementFromPointJS = `const deepElementFromPoint = (startX, startY) =>
   let doc = document;
   let x = startX;
   let y = startY;
+  let offsetX = 0;
+  let offsetY = 0;
   let hit = null;
   for (let depth = 0; depth < 8; depth++) {
     let cur = null;
@@ -263,6 +265,8 @@ const deepElementFromPointJS = `const deepElementFromPoint = (startX, startY) =>
           const st = view.getComputedStyle(cur);
           const dx = (parseFloat(st.borderLeftWidth) || 0) + (parseFloat(st.paddingLeft) || 0);
           const dy = (parseFloat(st.borderTopWidth) || 0) + (parseFloat(st.paddingTop) || 0);
+          offsetX += fr.left + dx;
+          offsetY += fr.top + dy;
           x = x - fr.left - dx;
           y = y - fr.top - dy;
           doc = fdoc;
@@ -272,7 +276,7 @@ const deepElementFromPointJS = `const deepElementFromPoint = (startX, startY) =>
     }
     break;
   }
-  return { hit, doc };
+  return { hit, doc, offsetX, offsetY };
 };`
 
 const browserSnapshotJS = `(() => {
@@ -1289,4 +1293,117 @@ func cdpInspectSensitiveTarget(ctx context.Context, caller CDPCaller, tabID stri
 		}
 	}
 	return "", false
+}
+
+type cdpPickedElementInfo struct {
+	Tag         string `json:"tag"`
+	Role        string `json:"role"`
+	Name        string `json:"name"`
+	Selector    string `json:"selector"`
+	TextExcerpt string `json:"text_excerpt"`
+	PX          int    `json:"px"`
+	PY          int    `json:"py"`
+	PW          int    `json:"pw"`
+	PH          int    `json:"ph"`
+	VW          int    `json:"vw"`
+	VH          int    `json:"vh"`
+}
+
+func cdpInspectElementAt(ctx context.Context, caller CDPCaller, tabID string, px, py int) (cdpPickedElementInfo, error) {
+	expr := fmt.Sprintf(`(() => {
+  %s
+  const vw = Math.max(1, window.innerWidth || document.documentElement.clientWidth || 1280);
+  const vh = Math.max(1, window.innerHeight || document.documentElement.clientHeight || 720);
+  const cx = Math.max(0, Math.min(vw - 1, %d));
+  const cy = Math.max(0, Math.min(vh - 1, %d));
+  const deep = deepElementFromPoint(cx, cy);
+  const el = deep.hit;
+  if (!el || el.nodeType !== 1) return null;
+  const tag = String(el.tagName || '').toLowerCase();
+  const type = String(el.type || '').toLowerCase();
+  const ac = String(el.getAttribute && el.getAttribute('autocomplete') || '').toLowerCase();
+  const sensHint = [
+    el.getAttribute && el.getAttribute('name') || '',
+    el.getAttribute && el.getAttribute('id') || '',
+    el.getAttribute && el.getAttribute('aria-label') || '',
+    el.getAttribute && el.getAttribute('placeholder') || '',
+  ].join(' ');
+  const isSensitive = tag === 'input' && (
+    type === 'password' ||
+    /(one-time-code|current-password|new-password|cc-number|cc-csc)/i.test(ac) ||
+    /\b(otp|2fa|totp|mfa|cvv|cvc|passcode|password)\b/i.test(sensHint)
+  );
+  const role = String(el.getAttribute && el.getAttribute('role') || '').trim().slice(0, 32);
+  const esc = (s) => String(s || '').replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  const safeId = (el.id && /^[a-zA-Z_][a-zA-Z0-9_-]{0,48}$/.test(el.id)) ? el.id : '';
+  const buildSelector = (node) => {
+    if (!node || node.nodeType !== 1) return '';
+    const nTag = String(node.tagName || '').toLowerCase();
+    const id = (node.id && /^[a-zA-Z_][a-zA-Z0-9_-]{0,48}$/.test(node.id)) ? node.id : '';
+    if (id) return '#' + id;
+    const tid = node.getAttribute && (node.getAttribute('data-testid') || node.getAttribute('data-test'));
+    if (tid && tid.length <= 64) return '[data-testid="' + esc(tid) + '"]';
+    const aria = node.getAttribute && node.getAttribute('aria-label');
+    if (aria && aria.length <= 48) return nTag + '[aria-label="' + esc(aria) + '"]';
+    const parts = [];
+    let cur = node;
+    for (let i = 0; i < 4 && cur && cur.nodeType === 1; i++) {
+      const t = String(cur.tagName || '').toLowerCase();
+      if (t === 'html' || t === 'body') { parts.unshift(t); break; }
+      const cid = (cur.id && /^[a-zA-Z_][a-zA-Z0-9_-]{0,48}$/.test(cur.id)) ? cur.id : '';
+      if (cid) { parts.unshift('#' + cid); break; }
+      const parent = cur.parentElement;
+      if (parent) {
+        const siblings = Array.from(parent.children).filter((c) => c.tagName === cur.tagName);
+        if (siblings.length > 1) {
+          parts.unshift(t + ':nth-of-type(' + (siblings.indexOf(cur) + 1) + ')');
+        } else {
+          parts.unshift(t);
+        }
+      } else {
+        parts.unshift(t);
+      }
+      cur = parent;
+    }
+    return parts.join(' > ');
+  };
+  const rect = el.getBoundingClientRect ? el.getBoundingClientRect() : { left: cx, top: cy, width: 1, height: 1 };
+  const rawName = (el.getAttribute && (el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('title') || el.getAttribute('alt') || el.getAttribute('name'))) || '';
+  const textSrc = isSensitive ? '' : String(el.innerText || el.textContent || (tag === 'input' ? (el.value || '') : '')).replace(/\s+/g, ' ').trim();
+  const name = isSensitive ? String(rawName || safeId).replace(/\s+/g, ' ').trim().slice(0, 120) : String(rawName || textSrc || safeId).replace(/\s+/g, ' ').trim().slice(0, 120);
+  const text_excerpt = isSensitive ? '' : textSrc.slice(0, 160);
+  return {
+    tag,
+    role,
+    name,
+    selector: String(buildSelector(el) || tag).slice(0, 240),
+    text_excerpt,
+    px: Math.max(0, Math.round((rect.left || 0) + (deep.offsetX || 0))),
+    py: Math.max(0, Math.round((rect.top || 0) + (deep.offsetY || 0))),
+    pw: Math.max(1, Math.round(rect.width || 1)),
+    ph: Math.max(1, Math.round(rect.height || 1)),
+    vw,
+    vh,
+  };
+})()`, deepElementFromPointJS, px, py)
+	raw, err := caller.CallCDP(ctx, tabID, "Runtime.evaluate", map[string]any{
+		"expression":    expr,
+		"returnByValue": true,
+		"awaitPromise":  false,
+	})
+	if err != nil {
+		return cdpPickedElementInfo{}, err
+	}
+	var env struct {
+		Result struct {
+			Value *cdpPickedElementInfo `json:"value"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return cdpPickedElementInfo{}, err
+	}
+	if env.Result.Value == nil || env.Result.Value.Tag == "" {
+		return cdpPickedElementInfo{}, errors.New("no element found at coordinates")
+	}
+	return *env.Result.Value, nil
 }

@@ -78,7 +78,7 @@ func TestComputerUseRPCsAndDrainPolicy(t *testing.T) {
 		"computer/panic_stop", "computer/clipboard/get", "computer/clipboard/set",
 		"computer/tabs/list", "computer/browser/start", "computer/browser/stop",
 		"computer/browser/open", "computer/browser/select", "computer/browser/navigate",
-		"computer/browser/close_tab", "computer/browser/clear_profile", "computer/browser/connect", "computer/mcp/register", "computer/view/source",
+		"computer/browser/close_tab", "computer/browser/clear_profile", "computer/browser/connect", "computer/browser/pick", "computer/mcp/register", "computer/view/source",
 	}
 	for i, m := range methods {
 		raw := mustJSON(map[string]any{"id": i + 1, "method": m, "params": map[string]any{}})
@@ -105,7 +105,7 @@ func TestComputerUseRPCsAndDrainPolicy(t *testing.T) {
 			t.Fatalf("expected %s blocked while draining", blocked)
 		}
 	}
-	for _, allowed := range []string{"computer/status", "computer/frame", "computer/stream/set", "computer/session/stop", "computer/panic_stop", "computer/takeover/set", "computer/clipboard/get", "computer/tabs/list", "computer/browser/stop", "computer/browser/select", "computer/browser/close_tab", "computer/view/source"} {
+	for _, allowed := range []string{"computer/status", "computer/frame", "computer/stream/set", "computer/session/stop", "computer/panic_stop", "computer/takeover/set", "computer/clipboard/get", "computer/tabs/list", "computer/browser/stop", "computer/browser/select", "computer/browser/close_tab", "computer/browser/pick", "computer/view/source"} {
 		rel, err := dc.Admit(allowed, json.RawMessage(`{}`))
 		if err != nil {
 			t.Fatalf("expected %s allowed while draining: %v", allowed, err)
@@ -161,6 +161,12 @@ func TestComputerUseRPCsAndDrainPolicy(t *testing.T) {
 	}
 	if _, err := handleComputerCommand(ctx, mgr, bridge.Command{Method: "computer/browser/connect", Params: json.RawMessage(`{"browser_id":"internal"}`)}); err == nil {
 		t.Fatal("expected unsupported browser error for internal")
+	}
+	if _, err := handleComputerCommand(ctx, mgr, bridge.Command{Method: "computer/browser/pick", Params: json.RawMessage(`{"x":500}`)}); err == nil {
+		t.Fatal("expected missing y validation error for computer/browser/pick")
+	}
+	if _, err := handleComputerCommand(ctx, mgr, bridge.Command{Method: "computer/browser/pick", Params: json.RawMessage(`{"x":1001,"y":200}`)}); err == nil {
+		t.Fatal("expected out-of-range x validation error for computer/browser/pick")
 	}
 	if _, err := handleComputerCommand(ctx, mgr, bridge.Command{Method: "computer/mcp/register", Params: json.RawMessage(`{"agent":"codex","bogus":1}`)}); err == nil {
 		t.Fatal("expected strict JSON rejection for unknown mcp register param")

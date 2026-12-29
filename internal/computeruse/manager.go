@@ -61,6 +61,7 @@ type Manager struct {
 	hasLastHash   bool
 	frameSeq      uint64
 	actionSeq     uint64
+	pickSeq       uint64
 	actionLog     []ActionEvent
 	viewerCount   int
 	streamPaused  bool
@@ -129,6 +130,7 @@ func NewManager(opts ManagerOptions) *Manager {
 	})
 	m.bridge.onTabOpened = m.handleBrowserTabOpened
 	m.bridge.onTabClosed = m.handleBrowserTabClosed
+	m.bridge.onElementPicked = m.handleExtensionElementPicked
 	m.bridge.policyFn = func() ([]string, []string) {
 		m.mu.Lock()
 		defer m.mu.Unlock()

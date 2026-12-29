@@ -697,6 +697,180 @@ func RenderOverviewThumbnailFromJPEG(jpegBytes []byte, maxWidth, nx, ny int) (st
 	return RenderOverviewThumbnail(img, maxWidth, nx, ny)
 }
 
+// RenderElementCropThumbnail crops a padded region around an element bounding box
+// (viewport coords px,py,pw,ph within vw x vh), scales down to <=320px wide, draws a
+// 2px sapphire highlight rectangle around the element, and adaptively encodes JPEG <= MaxOverviewThumbnailBytes.
+func RenderElementCropThumbnail(jpegBytes []byte, px, py, pw, ph, vw, vh int) (string, error) {
+	if len(jpegBytes) == 0 {
+		return "", errors.New("empty jpeg bytes")
+	}
+	src, _, err := image.Decode(bytes.NewReader(jpegBytes))
+	if err != nil {
+		return "", err
+	}
+	sb := src.Bounds()
+	sw, sh := sb.Dx(), sb.Dy()
+	if sw <= 0 || sh <= 0 {
+		return "", errors.New("empty image")
+	}
+	scaleX := 1.0
+	scaleY := 1.0
+	if vw > 0 && vh > 0 {
+		scaleX = float64(sw) / float64(vw)
+		scaleY = float64(sh) / float64(vh)
+	}
+	ex := int(float64(px) * scaleX)
+	ey := int(float64(py) * scaleY)
+	ew := int(float64(pw) * scaleX)
+	eh := int(float64(ph) * scaleY)
+	if ew < 4 {
+		ew = 4
+	}
+	if eh < 4 {
+		eh = 4
+	}
+	if ex < 0 {
+		ex = 0
+	}
+	if ey < 0 {
+		ey = 0
+	}
+	if ex >= sw {
+		ex = sw - 1
+	}
+	if ey >= sh {
+		ey = sh - 1
+	}
+	if ex+ew > sw {
+		ew = sw - ex
+	}
+	if ey+eh > sh {
+		eh = sh - ey
+	}
+
+	padX := ew / 2
+	if padX < 48 {
+		padX = 48
+	}
+	padY := eh / 2
+	if padY < 36 {
+		padY = 36
+	}
+	cropW := ew + padX*2
+	cropH := eh + padY*2
+	if cropW < 180 {
+		cropW = 180
+	}
+	if cropH < 100 {
+		cropH = 100
+	}
+	if cropW > sw {
+		cropW = sw
+	}
+	if cropH > sh {
+		cropH = sh
+	}
+	cx := ex + ew/2
+	cy := ey + eh/2
+	x0 := cx - cropW/2
+	y0 := cy - cropH/2
+	if x0 < 0 {
+		x0 = 0
+	}
+	if y0 < 0 {
+		y0 = 0
+	}
+	if x0+cropW > sw {
+		x0 = sw - cropW
+	}
+	if y0+cropH > sh {
+		y0 = sh - cropH
+	}
+
+	dw, dh := cropW, cropH
+	const maxCropWidth = 320
+	if dw > maxCropWidth {
+		dw = maxCropWidth
+		dh = (cropH * maxCropWidth) / cropW
+		if dh < 1 {
+			dh = 1
+		}
+	}
+	dst := image.NewRGBA(image.Rect(0, 0, dw, dh))
+	for y := 0; y < dh; y++ {
+		sy := sb.Min.Y + y0 + (y*cropH)/dh
+		for x := 0; x < dw; x++ {
+			sx := sb.Min.X + x0 + (x*cropW)/dw
+			dst.Set(x, y, src.At(sx, sy))
+		}
+	}
+
+	rx0 := ((ex - x0) * dw) / cropW
+	ry0 := ((ey - y0) * dh) / cropH
+	rx1 := ((ex + ew - x0) * dw) / cropW
+	ry1 := ((ey + eh - y0) * dh) / cropH
+	if rx0 < 0 {
+		rx0 = 0
+	}
+	if ry0 < 0 {
+		ry0 = 0
+	}
+	if rx1 >= dw {
+		rx1 = dw - 1
+	}
+	if ry1 >= dh {
+		ry1 = dh - 1
+	}
+	drawHighlightRect(dst, rx0, ry0, rx1, ry1, color.RGBA{R: 137, G: 180, B: 250, A: 255}, 2)
+
+	qualities := []int{72, 58, 44, 32}
+	var last []byte
+	for _, q := range qualities {
+		var buf bytes.Buffer
+		if err := jpeg.Encode(&buf, dst, &jpeg.Options{Quality: q}); err != nil {
+			return "", err
+		}
+		last = buf.Bytes()
+		if len(last) <= MaxOverviewThumbnailBytes {
+			return base64.StdEncoding.EncodeToString(last), nil
+		}
+	}
+	return base64.StdEncoding.EncodeToString(last), nil
+}
+
+func drawHighlightRect(img *image.RGBA, x0, y0, x1, y1 int, col color.RGBA, thickness int) {
+	b := img.Bounds()
+	if x1 <= x0 || y1 <= y0 || thickness <= 0 {
+		return
+	}
+	for t := 0; t < thickness; t++ {
+		top := y0 + t
+		bot := y1 - t
+		left := x0 + t
+		right := x1 - t
+		for x := left; x <= right; x++ {
+			if x >= b.Min.X && x < b.Max.X {
+				if top >= b.Min.Y && top < b.Max.Y {
+					img.SetRGBA(x, top, col)
+				}
+				if bot >= b.Min.Y && bot < b.Max.Y {
+					img.SetRGBA(x, bot, col)
+				}
+			}
+		}
+		for y := top; y <= bot; y++ {
+			if y >= b.Min.Y && y < b.Max.Y {
+				if left >= b.Min.X && left < b.Max.X {
+					img.SetRGBA(left, y, col)
+				}
+				if right >= b.Min.X && right < b.Max.X {
+					img.SetRGBA(right, y, col)
+				}
+			}
+		}
+	}
+}
+
 func drawTargetDot(img *image.RGBA, cx, cy int) {
 	b := img.Bounds()
 	ringWhite := color.RGBA{R: 255, G: 255, B: 255, A: 235}
