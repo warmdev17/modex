@@ -53,9 +53,18 @@ const attachedTabIds = new Set();
 const overlayTokens = new Map();
 const overlayScriptIds = new Map();
 const userStoppedUntil = new Map();
+const openerByTabId = new Map();
 const USER_STOP_COOLDOWN_MS = 15000;
 const OVERLAY_HEARTBEAT_MS = 4000;
 let overlayHeartbeatTimer = null;
+
+function formatTabError(err, tabId) {
+  const msg = String(err && err.message ? err.message : err);
+  if (/No tab with id/i.test(msg)) {
+    return `tab_closed: tab ${tabId} was closed; call browser_tabs to list currently open tabs`;
+  }
+  return msg;
+}
 
 function generateOverlayToken() {
   try {
@@ -263,14 +272,16 @@ async function buildTabsList() {
     if (typeof tab.id !== 'number') continue;
     const isShared = sharedTabIds.has(tab.id);
     const isAttached = attachedTabIds.has(tab.id);
+    const tabUrl = String(tab.url || tab.pendingUrl || '');
     if (!isShared && !isAttached) {
       if (!settings.allowTabListing) continue;
-      if (!isControllableUrl(tab.url || '')) continue;
+      if (!isControllableUrl(tabUrl)) continue;
     }
     out.push({
       tab_id: tab.id,
+      opener_tab_id: typeof tab.openerTabId === 'number' ? tab.openerTabId : 0,
       title: String(tab.title || '').slice(0, 160),
-      url: String(tab.url || ''),
+      url: tabUrl,
       shared: isShared,
       attached: isAttached,
       active: Boolean(tab.active),
@@ -306,13 +317,22 @@ async function ensureAttached(tabId, allowAutoAttach) {
     if (!allowAutoAttach || !settings.autoAttachOnTarget) {
       throw new Error('tab_not_shared: click the Modex extension icon to share this tab first');
     }
-    const tab = await chrome.tabs.get(tabId);
+    let tab;
+    try {
+      tab = await chrome.tabs.get(tabId);
+    } catch (err) {
+      throw new Error(formatTabError(err, tabId));
+    }
     if (!isControllableUrl(tab.url || '')) {
       throw new Error('restricted_url: only http and https tabs can be attached');
     }
     sharedTabIds.add(tabId);
   }
-  await chrome.debugger.attach({ tabId }, DEBUGGER_PROTOCOL_VERSION);
+  try {
+    await chrome.debugger.attach({ tabId }, DEBUGGER_PROTOCOL_VERSION);
+  } catch (err) {
+    throw new Error(formatTabError(err, tabId));
+  }
   attachedTabIds.add(tabId);
   // Best-effort console/log domain enable so browser_console captures runtime errors immediately.
   try {
@@ -380,7 +400,11 @@ async function handleHostRequest(msg) {
   const method = msg.method;
   const params = msg.params || {};
   const replyOk = (result) => sendNative({ id, result: result ?? {} });
-  const replyErr = (err) => sendNative({ id, error: String(err && err.message ? err.message : err) });
+  const replyErr = (err) => {
+    const tabId = Number(params.tab_id);
+    const text = Number.isInteger(tabId) && tabId > 0 ? formatTabError(err, tabId) : String(err && err.message ? err.message : err);
+    sendNative({ id, error: text });
+  };
 
   try {
     switch (method) {
@@ -458,14 +482,54 @@ async function handleHostRequest(msg) {
       case 'cdp': {
         const tabId = Number(params.tab_id);
         const cdpMethod = String(params.method || '').trim();
+        const cdpParams = params.params && typeof params.params === 'object' ? params.params : {};
+        const hideOverlay = Boolean(params.hide_overlay);
         if (!Number.isInteger(tabId) || tabId <= 0) throw new Error('invalid tab_id');
         if (!cdpMethod) throw new Error('cdp method is required');
         await ensureAttached(tabId, true);
-        const overlayEvt = overlayEventForCDP(cdpMethod, params.params);
+        if (
+          cdpMethod === 'Input.dispatchMouseEvent' &&
+          ['mousePressed', 'mouseReleased', 'mouseWheel'].includes(String(cdpParams.type || ''))
+        ) {
+          await withTimeout(
+            chrome.debugger
+              .sendCommand({ tabId }, 'Runtime.evaluate', {
+                expression: buildOverlayPrepareInputScript(cdpParams.x, cdpParams.y),
+                silent: true,
+              })
+              .catch(() => {}),
+            80,
+          );
+        }
+        const overlayEvt = overlayEventForCDP(cdpMethod, cdpParams);
         if (overlayEvt) {
           dispatchOverlayEvent(tabId, overlayEvt);
         }
-        const result = await chrome.debugger.sendCommand({ tabId }, cdpMethod, params.params || {});
+        if (cdpMethod === 'Page.captureScreenshot' && hideOverlay) {
+          await withTimeout(
+            chrome.debugger
+              .sendCommand({ tabId }, 'Runtime.evaluate', {
+                expression: buildOverlayCaptureHideScript(true),
+                awaitPromise: true,
+                silent: true,
+              })
+              .catch(() => {}),
+            120,
+          );
+          try {
+            const result = await chrome.debugger.sendCommand({ tabId }, cdpMethod, cdpParams);
+            replyOk(result || {});
+          } finally {
+            chrome.debugger
+              .sendCommand({ tabId }, 'Runtime.evaluate', {
+                expression: buildOverlayCaptureHideScript(false),
+                silent: true,
+              })
+              .catch(() => {});
+          }
+          return;
+        }
+        const result = await chrome.debugger.sendCommand({ tabId }, cdpMethod, cdpParams);
         replyOk(result || {});
         return;
       }
@@ -578,20 +642,75 @@ chrome.debugger.onDetach.addListener((source, reason) => {
   scheduleTabsSnapshot();
 });
 
-chrome.tabs.onCreated.addListener(() => scheduleTabsSnapshot());
+chrome.tabs.onCreated.addListener((tab) => {
+  if (
+    tab &&
+    typeof tab.id === 'number' &&
+    typeof tab.openerTabId === 'number' &&
+    (attachedTabIds.has(tab.openerTabId) || sharedTabIds.has(tab.openerTabId))
+  ) {
+    openerByTabId.set(tab.id, tab.openerTabId);
+    sharedTabIds.add(tab.id);
+    const tabUrl = String(tab.pendingUrl || tab.url || '');
+    sendNative({
+      type: 'tab_opened',
+      tab_id: tab.id,
+      opener_tab_id: tab.openerTabId,
+      title: String(tab.title || '').slice(0, 160),
+      url: tabUrl,
+      active: Boolean(tab.active),
+      timestamp_ms: Date.now(),
+    });
+    pushTabsSnapshot().catch(() => {});
+    if (settings.autoAttachOnTarget && isControllableUrl(tabUrl)) {
+      ensureAttached(tab.id, true).catch(() => {});
+    }
+    return;
+  }
+  scheduleTabsSnapshot();
+});
 chrome.tabs.onRemoved.addListener((tabId) => {
+  const wasShared = sharedTabIds.has(tabId);
+  const wasAttached = attachedTabIds.has(tabId);
   sharedTabIds.delete(tabId);
   attachedTabIds.delete(tabId);
   overlayTokens.delete(tabId);
   overlayScriptIds.delete(tabId);
   userStoppedUntil.delete(tabId);
+  openerByTabId.delete(tabId);
   syncOverlayHeartbeat();
   updateBadge();
-  scheduleTabsSnapshot();
+  sendNative({
+    type: 'tab_closed',
+    tab_id: tabId,
+    was_shared: wasShared,
+    was_attached: wasAttached,
+    timestamp_ms: Date.now(),
+  });
+  pushTabsSnapshot().catch(() => {});
 });
-chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   if (changeInfo.status === 'complete' && attachedTabIds.has(tabId)) {
     mountControlOverlay(tabId).catch(() => {});
+  }
+  if (openerByTabId.has(tabId)) {
+    const curUrl = String(changeInfo.url || (tab && (tab.url || tab.pendingUrl)) || '');
+    if (changeInfo.url && isControllableUrl(curUrl)) {
+      sendNative({
+        type: 'tab_opened',
+        tab_id: tabId,
+        opener_tab_id: openerByTabId.get(tabId),
+        title: String((tab && tab.title) || '').slice(0, 160),
+        url: curUrl,
+        active: Boolean(tab && tab.active),
+        timestamp_ms: Date.now(),
+      });
+      if (!attachedTabIds.has(tabId) && settings.autoAttachOnTarget) {
+        ensureAttached(tabId, true).catch(() => {});
+      }
+      pushTabsSnapshot().catch(() => {});
+      return;
+    }
   }
   if (changeInfo.url || changeInfo.title || changeInfo.status === 'complete') {
     scheduleTabsSnapshot();

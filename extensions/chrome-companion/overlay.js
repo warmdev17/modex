@@ -35,6 +35,7 @@
     let tagTimer = null;
     let cursorTimer = null;
     let dockShiftTimer = null;
+    let passThroughTimer = null;
     let watchdogTimer = null;
     let cursorVisible = false;
     let lastX = Math.round((window.innerWidth || 1280) / 2);
@@ -197,10 +198,11 @@
       }
       .mx-dock {
         position: fixed;
-        left: 50%;
-        bottom: 16px;
+        right: 14px;
+        bottom: 14px;
+        left: auto;
         top: auto;
-        transform: translateX(-50%);
+        transform: none;
         display: inline-flex;
         align-items: center;
         gap: 10px;
@@ -212,7 +214,7 @@
         border: 1px solid rgba(137, 180, 250, 0.32);
         box-shadow: 0 10px 30px rgba(0, 0, 0, 0.42);
         pointer-events: auto;
-        max-width: calc(100vw - 32px);
+        max-width: calc(100vw - 28px);
         transition:
           top 220ms cubic-bezier(0.22, 1, 0.36, 1),
           bottom 220ms cubic-bezier(0.22, 1, 0.36, 1),
@@ -220,8 +222,20 @@
           border-color 180ms ease;
       }
       .mx-dock[data-pos="top"] {
-        top: 16px;
+        top: 14px;
         bottom: auto;
+      }
+      .mx-dock.mx-no-transition {
+        transition: none !important;
+      }
+      .mx-dock.mx-pass-through,
+      .mx-dock.mx-pass-through * {
+        pointer-events: none !important;
+      }
+      .mx-capture-hidden {
+        visibility: hidden !important;
+        opacity: 0 !important;
+        transition: none !important;
       }
       .mx-root[data-busy="1"] .mx-dock {
         border-color: rgba(137, 180, 250, 0.56);
@@ -468,18 +482,80 @@
       }
     }
 
-    function avoidDockOverlap(x, y) {
+    function avoidDockOverlap(x, y, instant) {
       const vw = Math.max(1, window.innerWidth || 1280);
       const vh = Math.max(1, window.innerHeight || 720);
-      const nearBottomCenter = y >= vh - 96 && x >= vw * 0.25 && x <= vw * 0.75;
-      if (nearBottomCenter) {
-        dock.setAttribute('data-pos', 'top');
+      const rect = dock.getBoundingClientRect();
+      const pad = 56;
+      const inRect = rect && rect.width > 0 && rect.height > 0
+        ? (x >= rect.left - pad && x <= rect.right + pad && y >= rect.top - pad && y <= rect.bottom + pad)
+        : (y >= vh - 96 && x >= vw - 320);
+      if (inRect) {
+        const curPos = dock.getAttribute('data-pos') === 'top' ? 'top' : 'bottom';
+        const nextPos = curPos === 'bottom' ? 'top' : 'bottom';
+        if (instant) {
+          dock.classList.add('mx-no-transition');
+          dock.setAttribute('data-pos', nextPos);
+          void dock.offsetWidth;
+          setTimeout(() => {
+            if (mounted) dock.classList.remove('mx-no-transition');
+          }, 0);
+        } else {
+          dock.setAttribute('data-pos', nextPos);
+        }
         if (dockShiftTimer) clearTimeout(dockShiftTimer);
-        dockShiftTimer = setTimeout(() => {
-          dockShiftTimer = null;
-          if (mounted) dock.setAttribute('data-pos', 'bottom');
-        }, 2400);
+        if (nextPos === 'top') {
+          dockShiftTimer = setTimeout(() => {
+            dockShiftTimer = null;
+            if (mounted) dock.setAttribute('data-pos', 'bottom');
+          }, 2400);
+        }
       }
+    }
+
+    function prepareInput(x, y) {
+      if (!mounted) return false;
+      lastPing = Date.now();
+      dock.classList.add('mx-pass-through');
+      const nx = Number(x);
+      const ny = Number(y);
+      if (Number.isFinite(nx) && Number.isFinite(ny)) {
+        avoidDockOverlap(nx, ny, true);
+      }
+      void dock.offsetWidth;
+      if (passThroughTimer) clearTimeout(passThroughTimer);
+      passThroughTimer = setTimeout(() => {
+        passThroughTimer = null;
+        if (mounted) dock.classList.remove('mx-pass-through');
+      }, 260);
+      return true;
+    }
+
+    function setCaptureHidden(hidden) {
+      if (!mounted) return true;
+      lastPing = Date.now();
+      if (hidden) {
+        dock.classList.add('mx-capture-hidden');
+        cursor.classList.add('mx-capture-hidden');
+        void dock.offsetWidth;
+        return new Promise((resolve) => {
+          let done = false;
+          const finish = () => {
+            if (done) return;
+            done = true;
+            resolve(true);
+          };
+          setTimeout(finish, 32);
+          if (typeof globalScope.requestAnimationFrame === 'function') {
+            globalScope.requestAnimationFrame(() => finish());
+          } else {
+            finish();
+          }
+        });
+      }
+      dock.classList.remove('mx-capture-hidden');
+      cursor.classList.remove('mx-capture-hidden');
+      return true;
     }
 
     function moveCursor(x, y) {
@@ -581,8 +657,9 @@
       if (tagTimer) clearTimeout(tagTimer);
       if (cursorTimer) clearTimeout(cursorTimer);
       if (dockShiftTimer) clearTimeout(dockShiftTimer);
+      if (passThroughTimer) clearTimeout(passThroughTimer);
       if (watchdogTimer) clearInterval(watchdogTimer);
-      busyTimer = tagTimer = cursorTimer = dockShiftTimer = watchdogTimer = null;
+      busyTimer = tagTimer = cursorTimer = dockShiftTimer = passThroughTimer = watchdogTimer = null;
       if (globalScope[GLOBAL_KEY] === api) {
         try { delete globalScope[GLOBAL_KEY]; } catch (_) { globalScope[GLOBAL_KEY] = undefined; }
       }
@@ -612,7 +689,7 @@
       }
     }, WATCHDOG_TICK_MS);
 
-    const api = { handle, ping, unmount, updateToken };
+    const api = { handle, ping, unmount, updateToken, prepareInput, setCaptureHidden };
     globalScope[GLOBAL_KEY] = api;
   }
 
@@ -634,10 +711,20 @@
     return 'window.__modexOverlay&&window.__modexOverlay.unmount();';
   }
 
+  function buildOverlayPrepareInputScript(x, y) {
+    return `window.__modexOverlay&&window.__modexOverlay.prepareInput(${JSON.stringify(x)},${JSON.stringify(y)});`;
+  }
+
+  function buildOverlayCaptureHideScript(hidden) {
+    return `window.__modexOverlay?window.__modexOverlay.setCaptureHidden(${hidden ? 'true' : 'false'}):true;`;
+  }
+
   globalScope.buildOverlayMountScript = buildOverlayMountScript;
   globalScope.buildOverlayEventScript = buildOverlayEventScript;
   globalScope.buildOverlayPingScript = buildOverlayPingScript;
   globalScope.buildOverlayUnmountScript = buildOverlayUnmountScript;
+  globalScope.buildOverlayPrepareInputScript = buildOverlayPrepareInputScript;
+  globalScope.buildOverlayCaptureHideScript = buildOverlayCaptureHideScript;
 
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
@@ -645,6 +732,8 @@
       buildOverlayEventScript,
       buildOverlayPingScript,
       buildOverlayUnmountScript,
+      buildOverlayPrepareInputScript,
+      buildOverlayCaptureHideScript,
     };
   }
 })(typeof self !== 'undefined' ? self : globalThis);
