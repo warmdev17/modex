@@ -1,0 +1,771 @@
+package computeruse
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"image"
+	"os"
+	"sort"
+	"strings"
+)
+
+// BrowserStatus returns the merged internal + extension browser tab catalog and view source.
+func (m *Manager) BrowserStatus(_ context.Context) BrowserStatus {
+	m.mu.Lock()
+	cfg := m.cfg
+	br := m.browser
+	activeTab := m.activeTabID
+	viewSrc := m.viewSource
+	ws := m.workspace
+	stateDir := m.stateDir
+	m.mu.Unlock()
+
+	if viewSrc == "" {
+		viewSrc = ViewSourceSandbox
+	}
+	internalRunning := br != nil && br.Alive()
+	extClients := 0
+	var extTabs []BrowserTab
+	if cfg.BrowserExtensionEnabled && m.bridge != nil {
+		extClients = m.bridge.ClientCount()
+		extTabs = m.bridge.Tabs()
+	}
+	var intTabs []BrowserTab
+	if internalRunning {
+		intTabs = br.ListTabs()
+	}
+
+	tabs := make([]BrowserTab, 0, len(extTabs)+len(intTabs))
+	tabs = append(tabs, extTabs...)
+	tabs = append(tabs, intTabs...)
+	sort.Slice(tabs, func(i, j int) bool {
+		if tabs[i].Source != tabs[j].Source {
+			return tabs[i].Source == BrowserSourceExtension
+		}
+		if tabs[i].Active != tabs[j].Active {
+			return tabs[i].Active
+		}
+		return tabs[i].ID < tabs[j].ID
+	})
+
+	// Ensure slugs stay globally unique even when two tabs share the exact same host.
+	seenSlugs := make(map[string]int, len(tabs))
+	activeFound := false
+	for i := range tabs {
+		slug := tabs[i].Slug
+		if n := seenSlugs[slug]; n > 0 {
+			tabs[i].Slug = fmt.Sprintf("%s-%d", truncateSlug(slug, MaxTabSlugLen-3), n+1)
+			tabs[i].Marker = "@tab:" + tabs[i].Slug
+		}
+		seenSlugs[slug]++
+		if tabs[i].ID == activeTab {
+			activeFound = true
+		}
+	}
+	if !activeFound {
+		activeTab = ""
+		if len(tabs) > 0 {
+			activeTab = tabs[0].ID
+		}
+	}
+
+	profExists := false
+	if pd := PersistentProfileDir(stateDir); pd != "" {
+		if st, err := os.Stat(pd); err == nil && st.IsDir() {
+			profExists = true
+		}
+	}
+	return BrowserStatus{
+		InternalRunning:     internalRunning,
+		ExtensionConnected:  extClients > 0,
+		ExtensionClients:    extClients,
+		ActiveTabID:         activeTab,
+		ViewSource:          viewSrc,
+		Tabs:                tabs,
+		PersistentProfile:   cfg.PersistentBrowserProfile,
+		ProfileExists:       profExists,
+		ExtensionPath:       ExtensionDirHint(ws),
+		ExtensionInstallCmd: "modex browser install-extension",
+	}
+}
+
+func truncateSlug(s string, maxLen int) string {
+	if len(s) <= maxLen {
+		return s
+	}
+	return strings.Trim(s[:maxLen], "-")
+}
+
+func (m *Manager) emitTabsUpdated() {
+	st := m.BrowserStatus(context.Background())
+	m.emit("computer/tabs/updated", st)
+}
+
+// StartInternalBrowser starts (or reuses) the headless persistent Chromium CDP instance.
+func (m *Manager) StartInternalBrowser(ctx context.Context, initialURL string) (BrowserStatus, error) {
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return BrowserStatus{}, errors.New("computer use manager is closed")
+	}
+	if !m.cfg.Enabled {
+		m.mu.Unlock()
+		return BrowserStatus{}, ErrDisabled
+	}
+	if m.browser != nil && m.browser.Alive() {
+		m.viewSource = ViewSourceBrowser
+		m.browserFrozen = false
+		if m.browserLease == LeaseNone {
+			m.browserLease = LeaseAgent
+		}
+		m.mu.Unlock()
+		if strings.TrimSpace(initialURL) != "" {
+			_, _ = m.OpenBrowserTab(ctx, "user", BrowserSourceInternal, initialURL)
+		}
+		m.emitTabsUpdated()
+		m.signalWake()
+		return m.BrowserStatus(ctx), nil
+	}
+	persistent := m.cfg.PersistentBrowserProfile
+	w, h := m.cfg.Width, m.cfg.Height
+	stateDir := m.stateDir
+	m.mu.Unlock()
+
+	br, err := startInternalBrowser(ctx, stateDir, persistent, w, h, initialURL, func() {
+		m.emitTabsUpdated()
+		m.signalWake()
+		m.notifyChange()
+	})
+	if err != nil {
+		return BrowserStatus{}, err
+	}
+
+	m.mu.Lock()
+	if m.closed || !m.cfg.Enabled || (m.browser != nil && m.browser.Alive()) {
+		m.mu.Unlock()
+		_ = br.Close()
+		return m.BrowserStatus(ctx), nil
+	}
+	m.browser = br
+	m.viewSource = ViewSourceBrowser
+	m.browserFrozen = false
+	m.browserLease = LeaseAgent
+	m.hasLastHash = false
+	m.lastFrame = nil
+	tabs := br.ListTabs()
+	if len(tabs) > 0 {
+		m.activeTabID = tabs[0].ID
+	}
+	m.mu.Unlock()
+
+	m.recordAction("browser", "user", "launch", -1, -1, "started internal persistent browser", "")
+	m.emitTabsUpdated()
+	m.bumpBurstFor(launchBurstDuration)
+	m.notifyChange()
+	return m.BrowserStatus(ctx), nil
+}
+
+// StopInternalBrowser shuts down the internal headless CDP browser cleanly.
+func (m *Manager) StopInternalBrowser(_ context.Context, reason string) error {
+	m.mu.Lock()
+	br := m.browser
+	m.browser = nil
+	if strings.HasPrefix(m.activeTabID, "int:") {
+		m.activeTabID = ""
+		m.hasLastHash = false
+		m.lastFrame = nil
+	}
+	if m.handle != nil && m.viewSource == ViewSourceBrowser && m.bridge.ClientCount() == 0 {
+		m.viewSource = ViewSourceSandbox
+	}
+	m.mu.Unlock()
+
+	var err error
+	if br != nil {
+		err = br.Close()
+		m.recordAction("browser", "user", "stop", -1, -1, defaultStr(reason, "stopped internal browser"), "")
+	}
+	m.emitTabsUpdated()
+	m.signalWake()
+	m.notifyChange()
+	return err
+}
+
+// ClearBrowserProfile deletes the persistent internal browser profile directory (stopping internal browser first).
+func (m *Manager) ClearBrowserProfile(ctx context.Context) error {
+	_ = m.StopInternalBrowser(ctx, "clearing persistent browser profile")
+	profDir := PersistentProfileDir(m.stateDir)
+	if profDir == "" {
+		return nil
+	}
+	if err := os.RemoveAll(profDir); err != nil {
+		return err
+	}
+	m.emitTabsUpdated()
+	return nil
+}
+
+// SetViewSource switches Computer View between "sandbox" and "browser" (optionally pinning tabID).
+func (m *Manager) SetViewSource(source, tabID string) (BrowserStatus, error) {
+	src := strings.ToLower(strings.TrimSpace(source))
+	if src != ViewSourceSandbox && src != ViewSourceBrowser {
+		return BrowserStatus{}, fmt.Errorf("invalid view source: %s", source)
+	}
+	m.mu.Lock()
+	m.viewSource = src
+	if strings.TrimSpace(tabID) != "" {
+		m.activeTabID = strings.TrimSpace(tabID)
+	}
+	m.hasLastHash = false
+	m.lastFrame = nil
+	m.mu.Unlock()
+
+	m.emitTabsUpdated()
+	m.bumpBurst()
+	return m.BrowserStatus(context.Background()), nil
+}
+
+// SelectBrowserTab pins the active tab shown in Computer View and targeted by default.
+func (m *Manager) SelectBrowserTab(tabID string) (BrowserStatus, error) {
+	tabID = strings.TrimSpace(tabID)
+	if tabID == "" {
+		return BrowserStatus{}, errors.New("tab_id is required")
+	}
+	if _, _, ok := ParseBrowserTabID(tabID); !ok {
+		return BrowserStatus{}, fmt.Errorf("invalid tab_id: %s", tabID)
+	}
+	m.mu.Lock()
+	m.activeTabID = tabID
+	m.viewSource = ViewSourceBrowser
+	m.hasLastHash = false
+	m.lastFrame = nil
+	m.mu.Unlock()
+
+	m.emitTabsUpdated()
+	m.bumpBurst()
+	return m.BrowserStatus(context.Background()), nil
+}
+
+// OpenBrowserTab opens a new tab in either "extension" or "internal" (auto-starting internal if needed).
+func (m *Manager) OpenBrowserTab(ctx context.Context, actor, source, rawURL string) (BrowserTab, error) {
+	m.mu.Lock()
+	enabled := m.cfg.Enabled
+	frozen := m.browserFrozen
+	extEnabled := m.cfg.BrowserExtensionEnabled
+	m.mu.Unlock()
+	if !enabled {
+		return BrowserTab{}, ErrDisabled
+	}
+	if frozen {
+		return BrowserTab{}, ErrFrozen
+	}
+	if strings.TrimSpace(rawURL) != "" {
+		if err := ValidateAppURL(rawURL); err != nil {
+			return BrowserTab{}, err
+		}
+	}
+
+	src := strings.ToLower(strings.TrimSpace(source))
+	if src == "" {
+		if extEnabled && m.bridge.ClientCount() > 0 {
+			src = BrowserSourceExtension
+		} else {
+			src = BrowserSourceInternal
+		}
+	}
+
+	var tab BrowserTab
+	var err error
+	switch src {
+	case BrowserSourceExtension:
+		if !extEnabled {
+			return BrowserTab{}, errors.New("browser_extension_disabled: Chrome Companion extension is disabled in Host Settings")
+		}
+		tab, err = m.bridge.OpenTab(ctx, rawURL)
+	case BrowserSourceInternal:
+		m.mu.Lock()
+		br := m.browser
+		m.mu.Unlock()
+		if br == nil || !br.Alive() {
+			if _, serr := m.StartInternalBrowser(ctx, rawURL); serr != nil {
+				return BrowserTab{}, serr
+			}
+			st := m.BrowserStatus(ctx)
+			for _, t := range st.Tabs {
+				if t.Source == BrowserSourceInternal {
+					return t, nil
+				}
+			}
+			return BrowserTab{}, errors.New("internal browser started but no tab found")
+		}
+		tab, err = br.OpenTab(ctx, rawURL)
+	default:
+		return BrowserTab{}, fmt.Errorf("invalid browser source: %s", source)
+	}
+	if err != nil {
+		return BrowserTab{}, err
+	}
+	m.mu.Lock()
+	m.activeTabID = tab.ID
+	m.viewSource = ViewSourceBrowser
+	m.hasLastHash = false
+	m.lastFrame = nil
+	m.mu.Unlock()
+	m.recordAction(tab.ID, actor, "launch", -1, -1, fmt.Sprintf("opened %s tab %s", tab.Source, sanitizeActionText(tab.URL, 64)), "")
+	m.emitTabsUpdated()
+	m.bumpBurstFor(launchBurstDuration)
+	return tab, nil
+}
+
+// CloseBrowserTab closes an internal tab or detaches/closes an extension tab.
+func (m *Manager) CloseBrowserTab(ctx context.Context, tabID string) error {
+	src, rawID, ok := ParseBrowserTabID(tabID)
+	if !ok {
+		return fmt.Errorf("invalid tab_id: %s", tabID)
+	}
+	var err error
+	if src == BrowserSourceExtension {
+		err = m.bridge.DetachTab(ctx, rawID)
+	} else {
+		m.mu.Lock()
+		br := m.browser
+		m.mu.Unlock()
+		if br != nil && br.Alive() {
+			err = br.CloseTab(ctx, rawID)
+		}
+	}
+	m.mu.Lock()
+	if m.activeTabID == tabID {
+		m.activeTabID = ""
+		m.hasLastHash = false
+		m.lastFrame = nil
+	}
+	m.mu.Unlock()
+	m.emitTabsUpdated()
+	return err
+}
+
+// NavigateBrowserTab navigates a unified browser tab to a validated http/https URL.
+func (m *Manager) NavigateBrowserTab(ctx context.Context, actor, tabID, rawURL string) error {
+	caller, resolvedID, err := m.requireBrowserCaller(actor, tabID, actor == "agent")
+	if err != nil {
+		return err
+	}
+	if err := cdpNavigateTab(ctx, caller, resolvedID, rawURL); err != nil {
+		return err
+	}
+	m.recordAction(resolvedID, actor, "navigate", -1, -1, "navigate "+sanitizeActionText(rawURL, 72), "")
+	m.emitTabsUpdated()
+	m.bumpBurstFor(launchBurstDuration)
+	return nil
+}
+
+// ObserveBrowserTab snapshots @eN interactive elements and optionally attaches a JPEG screenshot.
+func (m *Manager) ObserveBrowserTab(ctx context.Context, tabID string, includeScreenshot bool) (BrowserObservation, error) {
+	caller, resolvedID, err := m.requireBrowserCaller("agent", tabID, false)
+	if err != nil {
+		return BrowserObservation{}, err
+	}
+	obs, refs, err := cdpSnapshotTab(ctx, caller, resolvedID)
+	if err != nil {
+		return BrowserObservation{}, err
+	}
+	src, _, _ := ParseBrowserTabID(resolvedID)
+	obs.Source = src
+
+	m.mu.Lock()
+	m.browserRefs[resolvedID] = refs
+	q := m.cfg.StreamJPEGQuality
+	maxB := m.cfg.MaxFrameBytes
+	m.mu.Unlock()
+
+	if includeScreenshot {
+		data, w, h, ferr := cdpCaptureTabJPEG(ctx, caller, resolvedID, q, maxB)
+		if ferr == nil {
+			m.mu.Lock()
+			m.frameSeq++
+			seq := m.frameSeq
+			f := Frame{
+				Seq:         seq,
+				SessionID:   resolvedID,
+				MimeType:    "image/jpeg",
+				Width:       w,
+				Height:      h,
+				DataBase64:  base64.StdEncoding.EncodeToString(data),
+				ByteSize:    len(data),
+				TimestampMs: m.nowFn().UnixMilli(),
+			}
+			m.lastFrame = &f
+			m.lastFrameHash = sha256.Sum256(data)
+			m.hasLastHash = true
+			m.mu.Unlock()
+			obs.Frame = &f
+		}
+	}
+	return obs, nil
+}
+
+// ClickBrowserTab clicks an @eN element ref from the last observe snapshot or normalized (x,y).
+func (m *Manager) ClickBrowserTab(ctx context.Context, actor, tabID, ref string, nx, ny int, button string, count int) (ActionEvent, error) {
+	caller, resolvedID, err := m.requireBrowserCaller(actor, tabID, true)
+	if err != nil {
+		return ActionEvent{}, err
+	}
+	vw, vh := cdpViewportSize(ctx, caller, resolvedID)
+	var px, py int
+	label := ""
+	if r := strings.TrimSpace(ref); r != "" {
+		m.mu.Lock()
+		el, ok := m.browserRefs[resolvedID][r]
+		m.mu.Unlock()
+		if !ok {
+			return ActionEvent{}, fmt.Errorf("unknown element ref %q; call browser_observe first", r)
+		}
+		px = el.X + el.Width/2
+		py = el.Y + el.Height/2
+		nx, ny = el.CenterX, el.CenterY
+		label = fmt.Sprintf("click %s (%s)", r, sanitizeActionText(el.Name, 32))
+	} else {
+		px, py, err = NormToPixel(nx, ny, vw, vh)
+		if err != nil {
+			return ActionEvent{}, err
+		}
+		label = fmt.Sprintf("click (%d, %d)", nx, ny)
+	}
+	var preImg image.Image
+	if data, _, _, cerr := cdpCaptureTabJPEG(ctx, caller, resolvedID, 55, m.cfg.MaxFrameBytes); cerr == nil {
+		preImg, _, _ = image.Decode(bytes.NewReader(data))
+	}
+	if err := cdpMouseClick(ctx, caller, resolvedID, px, py, button, count); err != nil {
+		return ActionEvent{}, err
+	}
+	thumb := ""
+	if preImg != nil {
+		thumb, _ = RenderThumbnailWithDot(preImg, px, py)
+	}
+	evt := m.recordAction(resolvedID, actor, "click", nx, ny, label, thumb)
+	m.bumpBurst()
+	return evt, nil
+}
+
+// TypeBrowserTab optionally focuses an @eN element ref and inserts literal text via CDP.
+func (m *Manager) TypeBrowserTab(ctx context.Context, actor, tabID, ref, text string, clear bool) (ActionEvent, error) {
+	caller, resolvedID, err := m.requireBrowserCaller(actor, tabID, true)
+	if err != nil {
+		return ActionEvent{}, err
+	}
+	if r := strings.TrimSpace(ref); r != "" {
+		m.mu.Lock()
+		el, ok := m.browserRefs[resolvedID][r]
+		m.mu.Unlock()
+		if !ok {
+			return ActionEvent{}, fmt.Errorf("unknown element ref %q; call browser_observe first", r)
+		}
+		if err := cdpMouseClick(ctx, caller, resolvedID, el.X+el.Width/2, el.Y+el.Height/2, "left", 1); err != nil {
+			return ActionEvent{}, err
+		}
+		if clear {
+			_ = cdpKeyCombo(ctx, caller, resolvedID, "ctrl+a")
+			_ = cdpKeyCombo(ctx, caller, resolvedID, "BackSpace")
+		}
+	}
+	if err := cdpInsertText(ctx, caller, resolvedID, text); err != nil {
+		return ActionEvent{}, err
+	}
+	evt := m.recordAction(resolvedID, actor, "type", -1, -1, fmt.Sprintf("type %d chars", len([]rune(text))), "")
+	m.bumpBurst()
+	return evt, nil
+}
+
+// KeyBrowserTab sends a validated keyboard shortcut to the active browser tab.
+func (m *Manager) KeyBrowserTab(ctx context.Context, actor, tabID, keys string) (ActionEvent, error) {
+	caller, resolvedID, err := m.requireBrowserCaller(actor, tabID, true)
+	if err != nil {
+		return ActionEvent{}, err
+	}
+	if err := cdpKeyCombo(ctx, caller, resolvedID, keys); err != nil {
+		return ActionEvent{}, err
+	}
+	evt := m.recordAction(resolvedID, actor, "key", -1, -1, "key "+keys, "")
+	m.bumpBurst()
+	return evt, nil
+}
+
+// ScrollBrowserTab dispatches a CDP mouse wheel event at normalized coordinates.
+func (m *Manager) ScrollBrowserTab(ctx context.Context, actor, tabID string, nx, ny, dx, dy int) (ActionEvent, error) {
+	caller, resolvedID, err := m.requireBrowserCaller(actor, tabID, true)
+	if err != nil {
+		return ActionEvent{}, err
+	}
+	vw, vh := cdpViewportSize(ctx, caller, resolvedID)
+	px, py, err := NormToPixel(nx, ny, vw, vh)
+	if err != nil {
+		return ActionEvent{}, err
+	}
+	if err := cdpMouseWheel(ctx, caller, resolvedID, px, py, dx, dy); err != nil {
+		return ActionEvent{}, err
+	}
+	evt := m.recordAction(resolvedID, actor, "scroll", nx, ny, fmt.Sprintf("scroll (%d,%d) dx=%d dy=%d", nx, ny, dx, dy), "")
+	m.bumpBurst()
+	return evt, nil
+}
+
+// BrowserConsole returns bounded console/log entries captured for tabID (or all tabs if empty).
+func (m *Manager) BrowserConsole(_ context.Context, tabID string) []BrowserConsoleEntry {
+	var out []BrowserConsoleEntry
+	if m.bridge != nil {
+		out = append(out, m.bridge.Console(tabID)...)
+	}
+	m.mu.Lock()
+	br := m.browser
+	m.mu.Unlock()
+	if br != nil {
+		out = append(out, br.Console(tabID)...)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].TimestampMs < out[j].TimestampMs })
+	if len(out) > MaxBrowserConsoleEntries {
+		out = out[len(out)-MaxBrowserConsoleEntries:]
+	}
+	return out
+}
+
+// ResolveTaggedTabs matches @tab slugs or raw tab IDs against live internal & extension tabs.
+func (m *Manager) ResolveTaggedTabs(tokens []string) []BrowserTab {
+	if len(tokens) == 0 {
+		return nil
+	}
+	st := m.BrowserStatus(context.Background())
+	if len(st.Tabs) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool)
+	var out []BrowserTab
+	for _, raw := range tokens {
+		tok := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(raw, "@tab:")))
+		tok = strings.TrimPrefix(tok, "tab://")
+		if tok == "" {
+			continue
+		}
+		for _, t := range st.Tabs {
+			if seen[t.ID] {
+				continue
+			}
+			if strings.ToLower(t.Slug) == tok || strings.ToLower(t.ID) == tok || strings.ToLower(t.Marker) == "@tab:"+tok {
+				seen[t.ID] = true
+				out = append(out, t)
+			}
+		}
+	}
+	return out
+}
+
+func (m *Manager) requireBrowserCaller(actor, tabID string, mutating bool) (CDPCaller, string, error) {
+	m.mu.Lock()
+	enabled := m.cfg.Enabled
+	extEnabled := m.cfg.BrowserExtensionEnabled
+	frozen := m.browserFrozen
+	lease := m.browserLease
+	br := m.browser
+	activeTab := m.activeTabID
+	m.mu.Unlock()
+
+	if !enabled {
+		return nil, "", ErrDisabled
+	}
+	if frozen {
+		return nil, "", ErrFrozen
+	}
+	if actor == "agent" {
+		if lease == LeaseUser {
+			return nil, "", ErrTakeoverActive
+		}
+		if mutating {
+			m.mu.Lock()
+			okRate := m.limiter.Allow()
+			_, okStep := m.budget.Take()
+			m.mu.Unlock()
+			if !okRate {
+				return nil, "", ErrRateLimited
+			}
+			if !okStep {
+				return nil, "", ErrStepBudget
+			}
+		}
+	} else if actor == "user" && mutating {
+		if lease != LeaseUser {
+			return nil, "", errors.New("takeover_required: enable Take Over before sending manual input")
+		}
+	}
+
+	resolved := strings.TrimSpace(tabID)
+	if resolved == "" {
+		resolved = activeTab
+	}
+	if resolved == "" {
+		st := m.BrowserStatus(context.Background())
+		if len(st.Tabs) > 0 {
+			resolved = st.Tabs[0].ID
+		}
+	}
+	if resolved == "" {
+		return nil, "", errors.New("no_browser_tab: start the internal browser or share a Chrome tab first")
+	}
+
+	src, _, ok := ParseBrowserTabID(resolved)
+	if !ok {
+		return nil, "", fmt.Errorf("invalid tab_id: %s", resolved)
+	}
+	if src == BrowserSourceExtension {
+		if !extEnabled {
+			return nil, "", errors.New("browser_extension_disabled: Chrome Companion extension is disabled in Host Settings")
+		}
+		if m.bridge == nil || m.bridge.ClientCount() == 0 {
+			return nil, "", errors.New("browser_extension_offline: Chrome Companion extension is not connected")
+		}
+		return m.bridge, resolved, nil
+	}
+	if br == nil || !br.Alive() {
+		return nil, "", errors.New("internal_browser_stopped: internal browser is not running")
+	}
+	return br, resolved, nil
+}
+
+func (m *Manager) executeBrowserInput(ctx context.Context, actor string, req InputRequest) (ActionEvent, error) {
+	caller, tabID, err := m.requireBrowserCaller(actor, "", true)
+	if err != nil {
+		return ActionEvent{}, err
+	}
+	vw, vh := cdpViewportSize(ctx, caller, tabID)
+	kind := strings.ToLower(strings.TrimSpace(req.Kind))
+	nx, ny := -1, -1
+	px, py := 0, 0
+	summary := ""
+	needsThumb := false
+	var preImg image.Image
+	if kind == "click" || kind == "double_click" || kind == "right_click" || kind == "drag" {
+		if data, _, _, cerr := cdpCaptureTabJPEG(ctx, caller, tabID, 55, m.cfg.MaxFrameBytes); cerr == nil {
+			preImg, _, _ = image.Decode(bytes.NewReader(data))
+		}
+	}
+	switch kind {
+	case "click", "double_click", "right_click":
+		px, py, err = NormToPixel(req.X, req.Y, vw, vh)
+		if err != nil {
+			return ActionEvent{}, err
+		}
+		nx, ny = req.X, req.Y
+		btn := req.Button
+		cnt := req.Count
+		if kind == "double_click" {
+			cnt = 2
+		}
+		if kind == "right_click" {
+			btn = "right"
+		}
+		if cnt <= 0 {
+			cnt = 1
+		}
+		if err = cdpMouseClick(ctx, caller, tabID, px, py, btn, cnt); err != nil {
+			return ActionEvent{}, err
+		}
+		summary = fmt.Sprintf("%s (%d, %d)", kind, nx, ny)
+		needsThumb = true
+	case "move":
+		px, py, err = NormToPixel(req.X, req.Y, vw, vh)
+		if err != nil {
+			return ActionEvent{}, err
+		}
+		nx, ny = req.X, req.Y
+		if err = cdpMouseMove(ctx, caller, tabID, px, py); err != nil {
+			return ActionEvent{}, err
+		}
+		summary = fmt.Sprintf("move (%d, %d)", nx, ny)
+	case "drag":
+		px, py, err = NormToPixel(req.X, req.Y, vw, vh)
+		if err != nil {
+			return ActionEvent{}, err
+		}
+		x2, y2, err2 := NormToPixel(req.X2, req.Y2, vw, vh)
+		if err2 != nil {
+			return ActionEvent{}, err2
+		}
+		nx, ny = req.X, req.Y
+		if err = cdpMouseDrag(ctx, caller, tabID, px, py, x2, y2); err != nil {
+			return ActionEvent{}, err
+		}
+		summary = fmt.Sprintf("drag (%d,%d)->(%d,%d)", req.X, req.Y, req.X2, req.Y2)
+		needsThumb = true
+	case "type":
+		if err = cdpInsertText(ctx, caller, tabID, req.Text); err != nil {
+			return ActionEvent{}, err
+		}
+		summary = fmt.Sprintf("type %d chars", len([]rune(req.Text)))
+	case "key":
+		if err = cdpKeyCombo(ctx, caller, tabID, req.Keys); err != nil {
+			return ActionEvent{}, err
+		}
+		summary = "key " + req.Keys
+	case "scroll":
+		px, py, err = NormToPixel(req.X, req.Y, vw, vh)
+		if err != nil {
+			return ActionEvent{}, err
+		}
+		nx, ny = req.X, req.Y
+		if err = cdpMouseWheel(ctx, caller, tabID, px, py, req.DeltaX, req.DeltaY); err != nil {
+			return ActionEvent{}, err
+		}
+		summary = fmt.Sprintf("scroll (%d,%d) dx=%d dy=%d", nx, ny, req.DeltaX, req.DeltaY)
+	default:
+		return ActionEvent{}, fmt.Errorf("unsupported input kind: %s", kind)
+	}
+	thumb := ""
+	if needsThumb && preImg != nil {
+		thumb, _ = RenderThumbnailWithDot(preImg, px, py)
+	}
+	evt := m.recordAction(tabID, actor, kind, nx, ny, summary, thumb)
+	m.bumpBurst()
+	return evt, nil
+}
+
+func (m *Manager) captureActiveBrowserFrame(ctx context.Context, skipUnchanged bool) (Frame, bool, error) {
+	caller, tabID, err := m.requireBrowserCaller("user", "", false)
+	if err != nil {
+		return Frame{}, false, err
+	}
+	m.mu.Lock()
+	q := m.cfg.StreamJPEGQuality
+	maxB := m.cfg.MaxFrameBytes
+	m.mu.Unlock()
+
+	data, w, h, err := cdpCaptureTabJPEG(ctx, caller, tabID, q, maxB)
+	if err != nil {
+		return Frame{}, false, err
+	}
+	sum := sha256.Sum256(data)
+	m.mu.Lock()
+	if skipUnchanged && m.hasLastHash && m.lastFrameHash == sum && m.lastFrame != nil && m.lastFrame.SessionID == tabID {
+		f := *m.lastFrame
+		m.mu.Unlock()
+		return f, false, nil
+	}
+	m.frameSeq++
+	f := Frame{
+		Seq:         m.frameSeq,
+		SessionID:   tabID,
+		MimeType:    "image/jpeg",
+		Width:       w,
+		Height:      h,
+		DataBase64:  base64.StdEncoding.EncodeToString(data),
+		ByteSize:    len(data),
+		TimestampMs: m.nowFn().UnixMilli(),
+	}
+	m.lastFrameHash = sum
+	m.hasLastHash = true
+	m.lastFrame = &f
+	m.mu.Unlock()
+	return f, true, nil
+}

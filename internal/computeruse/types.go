@@ -57,48 +57,54 @@ var (
 // Config stores persistent host settings for Modex Computer Use.
 // Enabled is intentionally false by default (Zero-Trust opt-in).
 type Config struct {
-	Enabled           bool `json:"enabled"`
-	Width             int  `json:"width"`
-	Height            int  `json:"height"`
-	IdleTimeoutSec    int  `json:"idle_timeout_sec"`
-	MaxStepsPerTurn   int  `json:"max_steps_per_turn"`
-	RateLimitPerSec   int  `json:"rate_limit_per_sec"`
-	UseWindowManager  bool `json:"use_window_manager"`
-	StreamMaxFPS      int  `json:"stream_max_fps"`
-	StreamIdleFPS     int  `json:"stream_idle_fps"`
-	StreamJPEGQuality int  `json:"stream_jpeg_quality"`
-	MaxFrameBytes     int  `json:"max_frame_bytes"`
+	Enabled                  bool `json:"enabled"`
+	Width                    int  `json:"width"`
+	Height                   int  `json:"height"`
+	IdleTimeoutSec           int  `json:"idle_timeout_sec"`
+	MaxStepsPerTurn          int  `json:"max_steps_per_turn"`
+	RateLimitPerSec          int  `json:"rate_limit_per_sec"`
+	UseWindowManager         bool `json:"use_window_manager"`
+	StreamMaxFPS             int  `json:"stream_max_fps"`
+	StreamIdleFPS            int  `json:"stream_idle_fps"`
+	StreamJPEGQuality        int  `json:"stream_jpeg_quality"`
+	MaxFrameBytes            int  `json:"max_frame_bytes"`
+	PersistentBrowserProfile bool `json:"persistent_browser_profile"`
+	BrowserExtensionEnabled  bool `json:"browser_extension_enabled"`
 }
 
 // ConfigPatch represents a partial update applied via computer/config/set.
 type ConfigPatch struct {
-	Enabled           *bool `json:"enabled,omitempty"`
-	Width             *int  `json:"width,omitempty"`
-	Height            *int  `json:"height,omitempty"`
-	IdleTimeoutSec    *int  `json:"idle_timeout_sec,omitempty"`
-	MaxStepsPerTurn   *int  `json:"max_steps_per_turn,omitempty"`
-	RateLimitPerSec   *int  `json:"rate_limit_per_sec,omitempty"`
-	UseWindowManager  *bool `json:"use_window_manager,omitempty"`
-	StreamMaxFPS      *int  `json:"stream_max_fps,omitempty"`
-	StreamIdleFPS     *int  `json:"stream_idle_fps,omitempty"`
-	StreamJPEGQuality *int  `json:"stream_jpeg_quality,omitempty"`
-	MaxFrameBytes     *int  `json:"max_frame_bytes,omitempty"`
+	Enabled                  *bool `json:"enabled,omitempty"`
+	Width                    *int  `json:"width,omitempty"`
+	Height                   *int  `json:"height,omitempty"`
+	IdleTimeoutSec           *int  `json:"idle_timeout_sec,omitempty"`
+	MaxStepsPerTurn          *int  `json:"max_steps_per_turn,omitempty"`
+	RateLimitPerSec          *int  `json:"rate_limit_per_sec,omitempty"`
+	UseWindowManager         *bool `json:"use_window_manager,omitempty"`
+	StreamMaxFPS             *int  `json:"stream_max_fps,omitempty"`
+	StreamIdleFPS            *int  `json:"stream_idle_fps,omitempty"`
+	StreamJPEGQuality        *int  `json:"stream_jpeg_quality,omitempty"`
+	MaxFrameBytes            *int  `json:"max_frame_bytes,omitempty"`
+	PersistentBrowserProfile *bool `json:"persistent_browser_profile,omitempty"`
+	BrowserExtensionEnabled  *bool `json:"browser_extension_enabled,omitempty"`
 }
 
 // DefaultConfig returns safe fail-closed defaults.
 func DefaultConfig() Config {
 	return Config{
-		Enabled:           false,
-		Width:             DefaultWidth,
-		Height:            DefaultHeight,
-		IdleTimeoutSec:    DefaultIdleTimeoutSec,
-		MaxStepsPerTurn:   DefaultMaxStepsPerTurn,
-		RateLimitPerSec:   DefaultRateLimitPerSec,
-		UseWindowManager:  true,
-		StreamMaxFPS:      DefaultStreamMaxFPS,
-		StreamIdleFPS:     DefaultStreamIdleFPS,
-		StreamJPEGQuality: DefaultStreamJPEGQuality,
-		MaxFrameBytes:     DefaultMaxFrameBytes,
+		Enabled:                  false,
+		Width:                    DefaultWidth,
+		Height:                   DefaultHeight,
+		IdleTimeoutSec:           DefaultIdleTimeoutSec,
+		MaxStepsPerTurn:          DefaultMaxStepsPerTurn,
+		RateLimitPerSec:          DefaultRateLimitPerSec,
+		UseWindowManager:         true,
+		StreamMaxFPS:             DefaultStreamMaxFPS,
+		StreamIdleFPS:            DefaultStreamIdleFPS,
+		StreamJPEGQuality:        DefaultStreamJPEGQuality,
+		MaxFrameBytes:            DefaultMaxFrameBytes,
+		PersistentBrowserProfile: true,
+		BrowserExtensionEnabled:  true,
 	}
 }
 
@@ -153,6 +159,12 @@ func (c Config) Apply(p ConfigPatch) Config {
 	}
 	if p.MaxFrameBytes != nil {
 		c.MaxFrameBytes = *p.MaxFrameBytes
+	}
+	if p.PersistentBrowserProfile != nil {
+		c.PersistentBrowserProfile = *p.PersistentBrowserProfile
+	}
+	if p.BrowserExtensionEnabled != nil {
+		c.BrowserExtensionEnabled = *p.BrowserExtensionEnabled
 	}
 	return c.Normalize()
 }
@@ -275,6 +287,7 @@ type Status struct {
 	ConfigWarning string          `json:"config_warning,omitempty"`
 	Diagnostics   Diagnostics     `json:"diagnostics"`
 	Session       *SessionInfo    `json:"session"`
+	Browser       BrowserStatus   `json:"browser"`
 	MCPCommand    *MCPCommandInfo `json:"mcp_command,omitempty"`
 	RecentActions []ActionEvent   `json:"recent_actions"`
 }

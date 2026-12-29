@@ -265,6 +265,7 @@ func serveAgentChatsWithHostOptions(ctx context.Context, in io.Reader, out io.Wr
 	})
 	defer dc.Close()
 	_, _ = cuMgr.StartIPC()
+	_, _ = cuMgr.StartBrowserBridge()
 	defer cuMgr.Close()
 	if coord != nil {
 		coord.SetDrainGate(dc.IsDraining, func() (func(), error) {
@@ -444,6 +445,14 @@ func serveAgentChatsWithHostOptions(ctx context.Context, in io.Reader, out io.Wr
 		}
 		if bridge.IsGitMethod(cmd.Method) {
 			return handleGitCommandWithDeps(ctx, gitDeps, cmd)
+		}
+		if cmd.Method == "turn/start" || cmd.Method == "turn/steer" {
+			if lowered, lerr := lowerStructuredPromptParams(cmd.Params); lerr != nil {
+				return nil, lerr
+			} else if lowered != nil {
+				cmd.Params = lowered
+			}
+			cmd.Params = injectBrowserTabReferences(cuMgr, cmd.Params)
 		}
 		enricher.ObserveCommand(cmd)
 		res, callErr := handler(ctx, cmd, wrappedEmit)

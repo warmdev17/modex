@@ -39,7 +39,7 @@ func LoadConfig(stateDir string) (Config, string) {
 	if len(bytes.TrimSpace(data)) == 0 {
 		return def, ""
 	}
-	var cfg Config
+	cfg := def
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&cfg); err != nil {

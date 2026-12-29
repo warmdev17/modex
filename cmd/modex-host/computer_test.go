@@ -1,11 +1,14 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"image"
 	"image/color"
+	"net"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -71,6 +74,9 @@ func TestComputerUseRPCsAndDrainPolicy(t *testing.T) {
 		"computer/session/stop", "computer/session/launch", "computer/frame",
 		"computer/stream/set", "computer/input", "computer/takeover/set",
 		"computer/panic_stop", "computer/clipboard/get", "computer/clipboard/set",
+		"computer/tabs/list", "computer/browser/start", "computer/browser/stop",
+		"computer/browser/open", "computer/browser/select", "computer/browser/navigate",
+		"computer/browser/close_tab", "computer/browser/clear_profile", "computer/view/source",
 	}
 	for i, m := range methods {
 		raw := mustJSON(map[string]any{"id": i + 1, "method": m, "params": map[string]any{}})
@@ -92,12 +98,12 @@ func TestComputerUseRPCsAndDrainPolicy(t *testing.T) {
 	dc := newDrainController(50*time.Millisecond, nil, nil)
 	defer dc.Close()
 	dc.SetDraining(true)
-	for _, blocked := range []string{"computer/config/set", "computer/session/start", "computer/session/launch", "computer/input", "computer/clipboard/set"} {
+	for _, blocked := range []string{"computer/config/set", "computer/session/start", "computer/session/launch", "computer/input", "computer/clipboard/set", "computer/browser/start", "computer/browser/open", "computer/browser/navigate", "computer/browser/clear_profile"} {
 		if _, err := dc.Admit(blocked, json.RawMessage(`{}`)); err == nil {
 			t.Fatalf("expected %s blocked while draining", blocked)
 		}
 	}
-	for _, allowed := range []string{"computer/status", "computer/frame", "computer/stream/set", "computer/session/stop", "computer/panic_stop", "computer/takeover/set", "computer/clipboard/get"} {
+	for _, allowed := range []string{"computer/status", "computer/frame", "computer/stream/set", "computer/session/stop", "computer/panic_stop", "computer/takeover/set", "computer/clipboard/get", "computer/tabs/list", "computer/browser/stop", "computer/browser/select", "computer/browser/close_tab", "computer/view/source"} {
 		rel, err := dc.Admit(allowed, json.RawMessage(`{}`))
 		if err != nil {
 			t.Fatalf("expected %s allowed while draining: %v", allowed, err)
@@ -145,5 +151,67 @@ func TestComputerUseRPCsAndDrainPolicy(t *testing.T) {
 	}
 	if _, err := handleComputerCommand(ctx, mgr, bridge.Command{Method: "computer/panic_stop", Params: json.RawMessage(`{"terminate":true}`)}); err != nil {
 		t.Fatalf("panic_stop: %v", err)
+	}
+}
+
+func TestInjectBrowserTabReferencesStripsUnknownKindAndAppendsContext(t *testing.T) {
+	dir := t.TempDir()
+	mgr := computeruse.NewManager(computeruse.ManagerOptions{
+		StateDir: dir,
+		Backend:  hostFakeBackend{ready: true},
+	})
+	defer mgr.Close()
+
+	sock, err := mgr.StartBrowserBridge()
+	if err != nil {
+		t.Fatalf("StartBrowserBridge: %v", err)
+	}
+	conn, err := net.Dial("unix", sock)
+	if err != nil {
+		t.Fatalf("dial bridge: %v", err)
+	}
+	defer conn.Close()
+
+	enc := json.NewEncoder(conn)
+	_ = enc.Encode(map[string]any{
+		"type": "tabs_snapshot",
+		"tabs": []map[string]any{
+			{"tab_id": 7, "title": "Docs", "url": "https://example.com/docs", "shared": true, "attached": true, "active": true},
+		},
+	})
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if len(mgr.BrowserStatus(context.Background()).Tabs) == 1 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	go func() {
+		sc := bufio.NewScanner(conn)
+		for sc.Scan() {
+		}
+	}()
+
+	raw := mustJSON(map[string]any{
+		"thread_id": "t1",
+		"text":      "Check @tab:ext-7-example-com for errors",
+		"references": []map[string]any{
+			{"kind": "browser_tab", "name": "ext-7-example-com", "path": "tab://ext:7"},
+			{"kind": "skill", "name": "my-skill", "path": "/tmp/skill"},
+		},
+	})
+	out := injectBrowserTabReferences(mgr, raw)
+	var p struct {
+		Text       string           `json:"text"`
+		References []map[string]any `json:"references"`
+	}
+	if err := json.Unmarshal(out, &p); err != nil {
+		t.Fatalf("unmarshal injected params: %v", err)
+	}
+	if len(p.References) != 1 || p.References[0]["kind"] != "skill" {
+		t.Fatalf("expected browser_tab stripped and skill retained, got %+v", p.References)
+	}
+	if !strings.Contains(p.Text, "[Modex Browser Target]") || !strings.Contains(p.Text, "tab_id=ext:7") {
+		t.Fatalf("expected target block injected into text, got %q", p.Text)
 	}
 }

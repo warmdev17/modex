@@ -133,6 +133,95 @@ func (m *Manager) dispatchIPC(ctx context.Context, req IPCRequest) (any, error) 
 			return nil, err
 		}
 		return m.RequestTakeover(p.Reason)
+	case "browser_tabs":
+		return m.BrowserStatus(ctx), nil
+	case "browser_open":
+		var p struct {
+			Source string `json:"source"`
+			URL    string `json:"url"`
+		}
+		if err := decodeIPCParams(req.Params, &p); err != nil {
+			return nil, err
+		}
+		return m.OpenBrowserTab(ctx, "agent", p.Source, p.URL)
+	case "browser_observe":
+		p := struct {
+			TabID             string `json:"tab_id"`
+			IncludeScreenshot *bool  `json:"include_screenshot"`
+		}{}
+		if err := decodeIPCParams(req.Params, &p); err != nil {
+			return nil, err
+		}
+		incShot := true
+		if p.IncludeScreenshot != nil {
+			incShot = *p.IncludeScreenshot
+		}
+		return m.ObserveBrowserTab(ctx, p.TabID, incShot)
+	case "browser_click":
+		var p struct {
+			TabID  string `json:"tab_id"`
+			Ref    string `json:"ref"`
+			X      int    `json:"x"`
+			Y      int    `json:"y"`
+			Button string `json:"button"`
+			Count  int    `json:"count"`
+		}
+		if err := decodeIPCParams(req.Params, &p); err != nil {
+			return nil, err
+		}
+		return m.ClickBrowserTab(ctx, "agent", p.TabID, p.Ref, p.X, p.Y, p.Button, p.Count)
+	case "browser_type":
+		var p struct {
+			TabID string `json:"tab_id"`
+			Ref   string `json:"ref"`
+			Text  string `json:"text"`
+			Clear bool   `json:"clear"`
+		}
+		if err := decodeIPCParams(req.Params, &p); err != nil {
+			return nil, err
+		}
+		return m.TypeBrowserTab(ctx, "agent", p.TabID, p.Ref, p.Text, p.Clear)
+	case "browser_key":
+		var p struct {
+			TabID string `json:"tab_id"`
+			Keys  string `json:"keys"`
+		}
+		if err := decodeIPCParams(req.Params, &p); err != nil {
+			return nil, err
+		}
+		return m.KeyBrowserTab(ctx, "agent", p.TabID, p.Keys)
+	case "browser_scroll":
+		var p struct {
+			TabID  string `json:"tab_id"`
+			X      int    `json:"x"`
+			Y      int    `json:"y"`
+			DeltaX int    `json:"delta_x"`
+			DeltaY int    `json:"delta_y"`
+		}
+		if err := decodeIPCParams(req.Params, &p); err != nil {
+			return nil, err
+		}
+		return m.ScrollBrowserTab(ctx, "agent", p.TabID, p.X, p.Y, p.DeltaX, p.DeltaY)
+	case "browser_navigate":
+		var p struct {
+			TabID string `json:"tab_id"`
+			URL   string `json:"url"`
+		}
+		if err := decodeIPCParams(req.Params, &p); err != nil {
+			return nil, err
+		}
+		if err := m.NavigateBrowserTab(ctx, "agent", p.TabID, p.URL); err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": true, "url": p.URL}, nil
+	case "browser_console":
+		var p struct {
+			TabID string `json:"tab_id"`
+		}
+		if err := decodeIPCParams(req.Params, &p); err != nil {
+			return nil, err
+		}
+		return map[string]any{"entries": m.BrowserConsole(ctx, p.TabID)}, nil
 	default:
 		return nil, errors.New("unsupported computeruse IPC method")
 	}

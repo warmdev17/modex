@@ -2,16 +2,94 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 
 	"github.com/warmdev/modex/internal/bridge"
 	"github.com/warmdev/modex/internal/computeruse"
 )
+
+var browserTabMentionRe = regexp.MustCompile(`(?:^|\s)@tab:([a-zA-Z0-9._-]+)`)
+
+// injectBrowserTabReferences resolves @tab:<slug> tokens in text and kind="browser_tab" items in
+// references across every agent runtime, stripping browser_tab from references so provider backends
+// never reject unknown reference kinds, pinning the first matched tab, and appending structured
+// [Modex Browser Target] context to the outgoing prompt.
+func injectBrowserTabReferences(mgr *computeruse.Manager, raw json.RawMessage) json.RawMessage {
+	if mgr == nil || len(raw) == 0 {
+		return raw
+	}
+	var p map[string]json.RawMessage
+	if json.Unmarshal(raw, &p) != nil || p == nil {
+		return raw
+	}
+	var text string
+	if rawText, ok := p["text"]; ok {
+		_ = json.Unmarshal(rawText, &text)
+	}
+	var tokens []string
+	for _, m := range browserTabMentionRe.FindAllStringSubmatch(text, -1) {
+		if len(m) >= 2 {
+			tokens = append(tokens, m[1])
+		}
+	}
+	refsChanged := false
+	if rawRefs, ok := p["references"]; ok && strings.TrimSpace(string(rawRefs)) != "null" {
+		var refs []map[string]any
+		if json.Unmarshal(rawRefs, &refs) == nil {
+			kept := make([]map[string]any, 0, len(refs))
+			for _, ref := range refs {
+				kind, _ := ref["kind"].(string)
+				if kind == "browser_tab" {
+					refsChanged = true
+					if path, _ := ref["path"].(string); path != "" {
+						tokens = append(tokens, path)
+					} else if name, _ := ref["name"].(string); name != "" {
+						tokens = append(tokens, name)
+					}
+					continue
+				}
+				kept = append(kept, ref)
+			}
+			if refsChanged {
+				if len(kept) == 0 {
+					delete(p, "references")
+				} else if b, err := json.Marshal(kept); err == nil {
+					p["references"] = b
+				}
+			}
+		}
+	}
+	if len(tokens) == 0 && !refsChanged {
+		return raw
+	}
+	tabs := mgr.ResolveTaggedTabs(tokens)
+	if len(tabs) > 0 {
+		_, _ = mgr.SelectBrowserTab(tabs[0].ID)
+		var b strings.Builder
+		b.WriteString(strings.TrimRight(text, "\n"))
+		b.WriteString("\n\n[Modex Browser Target]\n")
+		b.WriteString("The user tagged these live browser tab(s). Use Modex browser MCP tools (browser_observe, browser_click, browser_type, browser_key, browser_scroll, browser_navigate, browser_console) targeting the exact tab_id below:\n")
+		for _, t := range tabs {
+			fmt.Fprintf(&b, "- %s -> tab_id=%s source=%s title=%q url=%s\n", t.Marker, t.ID, t.Source, t.Title, t.URL)
+		}
+		if tb, err := json.Marshal(b.String()); err == nil {
+			p["text"] = tb
+		}
+	}
+	out, err := json.Marshal(p)
+	if err != nil {
+		return raw
+	}
+	return out
+}
 
 func computerMCPCommand(stateDir string) *computeruse.MCPCommandInfo {
 	sock := computeruse.SocketPath(stateDir)
@@ -187,6 +265,102 @@ func handleComputerCommand(ctx context.Context, mgr *computeruse.Manager, cmd br
 			return nil, err
 		}
 		return map[string]any{"ok": true}, nil
+
+	case "computer/tabs/list":
+		var p struct{}
+		if err := decodeStrictJSONObject(cmd.Params, &p, "computer/tabs/list"); err != nil {
+			return nil, err
+		}
+		return mgr.BrowserStatus(ctx), nil
+
+	case "computer/browser/start":
+		var p struct {
+			URL string `json:"url,omitempty"`
+		}
+		if err := decodeStrictJSONObject(cmd.Params, &p, "computer/browser/start"); err != nil {
+			return nil, err
+		}
+		return mgr.StartInternalBrowser(ctx, p.URL)
+
+	case "computer/browser/stop":
+		var p struct {
+			Reason string `json:"reason,omitempty"`
+		}
+		if err := decodeStrictJSONObject(cmd.Params, &p, "computer/browser/stop"); err != nil {
+			return nil, err
+		}
+		if err := mgr.StopInternalBrowser(ctx, p.Reason); err != nil {
+			return nil, err
+		}
+		return mgr.BrowserStatus(ctx), nil
+
+	case "computer/browser/open":
+		var p struct {
+			Source string `json:"source,omitempty"`
+			URL    string `json:"url,omitempty"`
+		}
+		if err := decodeStrictJSONObject(cmd.Params, &p, "computer/browser/open"); err != nil {
+			return nil, err
+		}
+		tab, err := mgr.OpenBrowserTab(ctx, "user", p.Source, p.URL)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"tab": tab, "browser": mgr.BrowserStatus(ctx)}, nil
+
+	case "computer/browser/select":
+		var p struct {
+			TabID string `json:"tab_id"`
+		}
+		if err := decodeStrictJSONObject(cmd.Params, &p, "computer/browser/select"); err != nil {
+			return nil, err
+		}
+		return mgr.SelectBrowserTab(p.TabID)
+
+	case "computer/browser/navigate":
+		var p struct {
+			TabID string `json:"tab_id,omitempty"`
+			URL   string `json:"url"`
+		}
+		if err := decodeStrictJSONObject(cmd.Params, &p, "computer/browser/navigate"); err != nil {
+			return nil, err
+		}
+		if err := mgr.NavigateBrowserTab(ctx, "user", p.TabID, p.URL); err != nil {
+			return nil, err
+		}
+		return mgr.BrowserStatus(ctx), nil
+
+	case "computer/browser/close_tab":
+		var p struct {
+			TabID string `json:"tab_id"`
+		}
+		if err := decodeStrictJSONObject(cmd.Params, &p, "computer/browser/close_tab"); err != nil {
+			return nil, err
+		}
+		if err := mgr.CloseBrowserTab(ctx, p.TabID); err != nil {
+			return nil, err
+		}
+		return mgr.BrowserStatus(ctx), nil
+
+	case "computer/browser/clear_profile":
+		var p struct{}
+		if err := decodeStrictJSONObject(cmd.Params, &p, "computer/browser/clear_profile"); err != nil {
+			return nil, err
+		}
+		if err := mgr.ClearBrowserProfile(ctx); err != nil {
+			return nil, err
+		}
+		return mgr.BrowserStatus(ctx), nil
+
+	case "computer/view/source":
+		var p struct {
+			Source string `json:"source"`
+			TabID  string `json:"tab_id,omitempty"`
+		}
+		if err := decodeStrictJSONObject(cmd.Params, &p, "computer/view/source"); err != nil {
+			return nil, err
+		}
+		return mgr.SetViewSource(p.Source, p.TabID)
 
 	default:
 		return nil, errors.New("unsupported computer use command")

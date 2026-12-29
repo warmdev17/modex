@@ -36,6 +36,13 @@ type Manager struct {
 	cfgWarning    string
 	handle        VirtualHandle
 	session       *SessionInfo
+	browser       *internalBrowser
+	bridge        *browserBridge
+	viewSource    string
+	activeTabID   string
+	browserLease  string
+	browserFrozen bool
+	browserRefs   map[string]map[string]BrowserElementRef
 	lastFrame     *Frame
 	lastFrameHash [32]byte
 	hasLastHash   bool
@@ -87,11 +94,18 @@ func NewManager(opts ManagerOptions) *Manager {
 		cfgWarning: warn,
 		limiter:    NewRateLimiter(cfg.RateLimitPerSec),
 		budget:     NewStepBudget(cfg.MaxStepsPerTurn),
-		frameCh:    make(chan Frame, 1),
-		wakeCh:     make(chan struct{}, 1),
-		stopCh:     make(chan struct{}),
-		nowFn:      time.Now,
+		frameCh:      make(chan Frame, 1),
+		wakeCh:       make(chan struct{}, 1),
+		stopCh:       make(chan struct{}),
+		nowFn:        time.Now,
+		viewSource:   ViewSourceSandbox,
+		browserLease: LeaseAgent,
+		browserRefs:  make(map[string]map[string]BrowserElementRef),
 	}
+	m.bridge = newBrowserBridge(func() {
+		m.emitTabsUpdated()
+		m.signalWake()
+	})
 	m.wg.Add(3)
 	go m.frameLoop()
 	go m.frameEmitLoop()
@@ -115,11 +129,20 @@ func (m *Manager) Close() error {
 		h := m.handle
 		m.handle = nil
 		m.session = nil
+		br := m.browser
+		m.browser = nil
+		bb := m.bridge
 		m.mu.Unlock()
 
 		close(m.stopCh)
 		if ipcClose != nil {
 			_ = ipcClose()
+		}
+		if bb != nil {
+			_ = bb.Close()
+		}
+		if br != nil {
+			_ = br.Close()
 		}
 		if h != nil {
 			err = h.Close()
@@ -129,14 +152,18 @@ func (m *Manager) Close() error {
 	return err
 }
 
-// ActiveCount reports 1 when a virtual sandbox is live (running or user takeover), else 0.
+// ActiveCount reports live virtual sandbox and/or internal CDP browser instances.
 func (m *Manager) ActiveCount() int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	n := 0
 	if m.handle != nil && m.session != nil && (m.session.State == StateRunning || m.session.State == StateTakeover) {
-		return 1
+		n++
 	}
-	return 0
+	if m.browser != nil && m.browser.Alive() {
+		n++
+	}
+	return n
 }
 
 // Status returns config, platform diagnostics, active session snapshot, MCP command, and recent actions.
@@ -163,6 +190,7 @@ func (m *Manager) Status(ctx context.Context) Status {
 		ConfigWarning: warn,
 		Diagnostics:   diag,
 		Session:       sessCopy,
+		Browser:       m.BrowserStatus(ctx),
 		MCPCommand:    mcpCmd,
 		RecentActions: actions,
 	}
@@ -181,11 +209,16 @@ func (m *Manager) UpdateConfig(ctx context.Context, patch ConfigPatch) (Config, 
 	m.limiter.SetLimit(next.RateLimitPerSec)
 	m.budget.SetLimit(next.MaxStepsPerTurn)
 	shouldStop := !next.Enabled && m.handle != nil
+	shouldStopBrowser := !next.Enabled && m.browser != nil
 	m.mu.Unlock()
 
 	if shouldStop {
 		_ = m.StopSession(ctx, "disabled")
 	}
+	if shouldStopBrowser {
+		_ = m.StopInternalBrowser(ctx, "disabled")
+	}
+	m.emitTabsUpdated()
 	m.signalWake()
 	return next, nil
 }
@@ -386,9 +419,20 @@ func (m *Manager) LatestFrame(ctx context.Context, forceCapture bool) (Frame, er
 		m.mu.Unlock()
 		return Frame{}, ErrDisabled
 	}
+	viewSrc := m.viewSource
 	h := m.handle
 	sess := m.session
 	cached := m.lastFrame
+	m.mu.Unlock()
+
+	if viewSrc == ViewSourceBrowser {
+		if !forceCapture && cached != nil && (strings.HasPrefix(cached.SessionID, "ext:") || strings.HasPrefix(cached.SessionID, "int:")) {
+			return *cached, nil
+		}
+		f, _, err := m.captureActiveBrowserFrame(ctx, false)
+		return f, err
+	}
+	m.mu.Lock()
 	if h == nil || sess == nil || !h.Alive() {
 		m.mu.Unlock()
 		return Frame{}, ErrNoSession
@@ -428,9 +472,39 @@ func (m *Manager) SetStream(watching bool, paused bool) SessionInfo {
 // SetTakeover switches the lease between user Take Over and agent control.
 func (m *Manager) SetTakeover(active bool, reason string) (SessionInfo, error) {
 	m.mu.Lock()
-	if m.handle == nil || m.session == nil || !m.handle.Alive() {
+	viewSrc := m.viewSource
+	hasSandbox := m.handle != nil && m.session != nil && m.handle.Alive()
+	if !hasSandbox && viewSrc != ViewSourceBrowser {
 		m.mu.Unlock()
 		return SessionInfo{}, ErrNoSession
+	}
+	if active {
+		m.browserLease = LeaseUser
+	} else {
+		if m.browserFrozen && !hasSandbox {
+			m.browserFrozen = false
+		}
+		m.browserLease = LeaseAgent
+	}
+	if !hasSandbox {
+		state := StateRunning
+		owner := LeaseAgent
+		if active {
+			state = StateTakeover
+			owner = LeaseUser
+		}
+		cp := SessionInfo{
+			ID:             m.activeTabID,
+			Mode:           ViewSourceBrowser,
+			State:          state,
+			LeaseOwner:     owner,
+			TakeoverReason: sanitizeActionText(reason, 200),
+			LastActivityAt: m.nowFn().Unix(),
+		}
+		m.mu.Unlock()
+		m.emitTabsUpdated()
+		m.bumpBurst()
+		return cp, nil
 	}
 	if active {
 		m.session.State = StateTakeover
@@ -441,6 +515,7 @@ func (m *Manager) SetTakeover(active bool, reason string) (SessionInfo, error) {
 			m.mu.Unlock()
 			return SessionInfo{}, ErrFrozen
 		}
+		m.browserFrozen = false
 		m.session.State = StateRunning
 		m.session.LeaseOwner = LeaseAgent
 		m.session.TakeoverReason = ""
@@ -497,24 +572,49 @@ func (m *Manager) RequestTakeover(reason string) (SessionInfo, error) {
 	return cp, nil
 }
 
-// PanicStop immediately freezes the sandbox and revokes agent lease; optionally terminates Xvfb.
+// PanicStop immediately freezes sandbox/browser input, detaches all Chrome extension debuggers,
+// and optionally terminates Xvfb and the internal browser.
 func (m *Manager) PanicStop(ctx context.Context, terminate bool) (SessionInfo, error) {
+	if m.bridge != nil {
+		dctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		m.bridge.DetachAll(dctx)
+		cancel()
+	}
 	if terminate {
 		m.mu.Lock()
+		m.browserFrozen = false
+		m.browserLease = LeaseNone
 		var cp SessionInfo
 		if m.session != nil {
 			cp = *m.session
 			cp.State = StateStopped
 			cp.LeaseOwner = LeaseNone
+		} else {
+			cp = SessionInfo{ID: "browser", Mode: ViewSourceBrowser, State: StateStopped, LeaseOwner: LeaseNone}
 		}
 		m.mu.Unlock()
+		_ = m.StopInternalBrowser(ctx, "panic stop terminated browser")
 		err := m.StopSession(ctx, "panic stop terminated sandbox")
+		m.emitTabsUpdated()
 		return cp, err
 	}
 	m.mu.Lock()
+	m.browserFrozen = true
+	m.browserLease = LeaseNone
 	if m.handle == nil || m.session == nil {
+		cp := SessionInfo{
+			ID:             "browser",
+			Mode:           ViewSourceBrowser,
+			State:          StateFrozen,
+			LeaseOwner:     LeaseNone,
+			TakeoverReason: "frozen by panic stop",
+			LastActivityAt: m.nowFn().Unix(),
+		}
 		m.mu.Unlock()
-		return SessionInfo{}, ErrNoSession
+		m.recordAction(cp.ID, "user", "panic_stop", -1, -1, "panic stop froze browser and detached tabs", "")
+		m.emitTabsUpdated()
+		m.notifyChange()
+		return cp, nil
 	}
 	m.session.State = StateFrozen
 	m.session.LeaseOwner = LeaseNone
@@ -526,12 +626,19 @@ func (m *Manager) PanicStop(ctx context.Context, terminate bool) (SessionInfo, e
 
 	m.recordAction(cp.ID, "user", "panic_stop", -1, -1, "panic stop froze sandbox input", "")
 	m.emitSessionUpdated(cp)
+	m.emitTabsUpdated()
 	m.notifyChange()
 	return cp, nil
 }
 
 // ExecuteInput validates and executes a normalized input event for either "agent" or "user".
 func (m *Manager) ExecuteInput(ctx context.Context, actor string, req InputRequest) (ActionEvent, error) {
+	m.mu.Lock()
+	viewSrc := m.viewSource
+	m.mu.Unlock()
+	if viewSrc == ViewSourceBrowser {
+		return m.executeBrowserInput(ctx, actor, req)
+	}
 	h, sid, err := m.requireActionHandle(actor, true)
 	if err != nil {
 		return ActionEvent{}, err
@@ -803,7 +910,10 @@ func (m *Manager) frameLoop() {
 		default:
 		}
 		m.mu.Lock()
-		active := m.handle != nil && m.session != nil && m.cfg.Enabled && m.viewerCount > 0 && !m.streamPaused && m.session.State != StateFrozen
+		viewSrc := m.viewSource
+		hasSandbox := m.handle != nil && m.session != nil && m.session.State != StateFrozen
+		browserActive := viewSrc == ViewSourceBrowser && !m.browserFrozen && (m.browser != nil && m.browser.Alive() || (m.cfg.BrowserExtensionEnabled && m.bridge != nil && m.bridge.ClientCount() > 0))
+		active := m.cfg.Enabled && m.viewerCount > 0 && !m.streamPaused && ((viewSrc == ViewSourceBrowser && browserActive) || (viewSrc != ViewSourceBrowser && hasSandbox))
 		h := m.handle
 		var sid string
 		if m.session != nil {
@@ -814,7 +924,7 @@ func (m *Manager) frameLoop() {
 		burst := m.nowFn().Before(m.burstUntil)
 		m.mu.Unlock()
 
-		if !active || h == nil {
+		if !active {
 			select {
 			case <-m.stopCh:
 				return
@@ -824,7 +934,16 @@ func (m *Manager) frameLoop() {
 		}
 
 		ctx, cancel := context.WithTimeout(context.Background(), toolActionTimeout)
-		f, changed, err := m.captureAndEncode(ctx, h, sid, true)
+		var (
+			f       Frame
+			changed bool
+			err     error
+		)
+		if viewSrc == ViewSourceBrowser {
+			f, changed, err = m.captureActiveBrowserFrame(ctx, true)
+		} else if h != nil {
+			f, changed, err = m.captureAndEncode(ctx, h, sid, true)
+		}
 		cancel()
 		if err == nil && changed {
 			m.enqueueFrame(f)

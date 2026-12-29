@@ -177,6 +177,118 @@ func MCPToolDefinitions() []mcpToolDef {
 				"additionalProperties": false,
 			},
 		},
+		{
+			Name:        "browser_tabs",
+			Description: "List controllable browser tabs from both the user's Chrome Companion extension (ext:*) and the internal persistent browser (int:*), including @tab:<slug> markers.",
+			InputSchema: emptySchema,
+		},
+		{
+			Name:        "browser_open",
+			Description: "Open a new http/https tab in either the Chrome extension or internal persistent browser (starts internal browser automatically if needed).",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"source": map[string]any{"type": "string", "enum": []string{"extension", "internal"}},
+					"url":    map[string]any{"type": "string"},
+				},
+				"additionalProperties": false,
+			},
+		},
+		{
+			Name:        "browser_observe",
+			Description: "Capture a compact DOM/interactive element snapshot (@e1..@e80) and optional JPEG screenshot for a browser tab.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"tab_id":             map[string]any{"type": "string"},
+					"include_screenshot": map[string]any{"type": "boolean", "default": true},
+				},
+				"additionalProperties": false,
+			},
+		},
+		{
+			Name:        "browser_click",
+			Description: "Click an @eN element ref from browser_observe or normalized coordinates (0..1000) in a browser tab.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"tab_id": map[string]any{"type": "string"},
+					"ref":    map[string]any{"type": "string"},
+					"x":      map[string]any{"type": "integer", "minimum": 0, "maximum": 1000},
+					"y":      map[string]any{"type": "integer", "minimum": 0, "maximum": 1000},
+					"button": map[string]any{"type": "string", "enum": []string{"left", "middle", "right"}, "default": "left"},
+					"count":  map[string]any{"type": "integer", "minimum": 1, "maximum": 2, "default": 1},
+				},
+				"additionalProperties": false,
+			},
+		},
+		{
+			Name:        "browser_type",
+			Description: "Optionally focus an @eN element ref, optionally clear it, and insert literal text into a browser tab via CDP.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"tab_id": map[string]any{"type": "string"},
+					"ref":    map[string]any{"type": "string"},
+					"text":   map[string]any{"type": "string"},
+					"clear":  map[string]any{"type": "boolean", "default": false},
+				},
+				"required":             []string{"text"},
+				"additionalProperties": false,
+			},
+		},
+		{
+			Name:        "browser_key",
+			Description: "Send a validated key or shortcut (e.g., Enter, Tab, Escape, ctrl+l) to a browser tab.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"tab_id": map[string]any{"type": "string"},
+					"keys":   map[string]any{"type": "string"},
+				},
+				"required":             []string{"keys"},
+				"additionalProperties": false,
+			},
+		},
+		{
+			Name:        "browser_scroll",
+			Description: "Scroll a browser tab at normalized coordinates (0..1000).",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"tab_id":  map[string]any{"type": "string"},
+					"x":       map[string]any{"type": "integer", "minimum": 0, "maximum": 1000},
+					"y":       map[string]any{"type": "integer", "minimum": 0, "maximum": 1000},
+					"delta_x": map[string]any{"type": "integer", "default": 0},
+					"delta_y": map[string]any{"type": "integer", "default": 0},
+				},
+				"additionalProperties": false,
+			},
+		},
+		{
+			Name:        "browser_navigate",
+			Description: "Navigate a browser tab to a validated http:// or https:// URL.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"tab_id": map[string]any{"type": "string"},
+					"url":    map[string]any{"type": "string"},
+				},
+				"required":             []string{"url"},
+				"additionalProperties": false,
+			},
+		},
+		{
+			Name:        "browser_console",
+			Description: "Read recent bounded console/runtime error entries captured from a browser tab.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"tab_id": map[string]any{"type": "string"},
+				},
+				"additionalProperties": false,
+			},
+		},
 	}
 }
 
@@ -384,6 +496,77 @@ func callMCPTool(ctx context.Context, client IPCClient, name string, rawArgs jso
 				Text: fmt.Sprintf("Takeover requested (%s). Stop issuing GUI actions until the user hands back control.", sess.TakeoverReason),
 			}},
 		}
+
+	case "browser_tabs":
+		var st BrowserStatus
+		if err := client.Call(ctx, "browser_tabs", nil, &st); err != nil {
+			return errResult(err.Error())
+		}
+		return textResult(st)
+
+	case "browser_open":
+		var tab BrowserTab
+		if err := client.Call(ctx, "browser_open", args, &tab); err != nil {
+			return errResult(err.Error())
+		}
+		return textResult(tab)
+
+	case "browser_observe":
+		var obs BrowserObservation
+		if err := client.Call(ctx, "browser_observe", args, &obs); err != nil {
+			return errResult(err.Error())
+		}
+		blocks := []mcpContentBlock{{Type: "text", Text: obs.Snapshot}}
+		if obs.Frame != nil && obs.Frame.DataBase64 != "" {
+			blocks = append(blocks, mcpContentBlock{
+				Type:     "image",
+				Data:     obs.Frame.DataBase64,
+				MimeType: obs.Frame.MimeType,
+			})
+		}
+		return mcpToolResult{Content: blocks}
+
+	case "browser_click":
+		var evt ActionEvent
+		if err := client.Call(ctx, "browser_click", args, &evt); err != nil {
+			return errResult(err.Error())
+		}
+		return textResult(evt)
+
+	case "browser_type":
+		var evt ActionEvent
+		if err := client.Call(ctx, "browser_type", args, &evt); err != nil {
+			return errResult(err.Error())
+		}
+		return textResult(evt)
+
+	case "browser_key":
+		var evt ActionEvent
+		if err := client.Call(ctx, "browser_key", args, &evt); err != nil {
+			return errResult(err.Error())
+		}
+		return textResult(evt)
+
+	case "browser_scroll":
+		var evt ActionEvent
+		if err := client.Call(ctx, "browser_scroll", args, &evt); err != nil {
+			return errResult(err.Error())
+		}
+		return textResult(evt)
+
+	case "browser_navigate":
+		var out map[string]any
+		if err := client.Call(ctx, "browser_navigate", args, &out); err != nil {
+			return errResult(err.Error())
+		}
+		return textResult(out)
+
+	case "browser_console":
+		var out map[string]any
+		if err := client.Call(ctx, "browser_console", args, &out); err != nil {
+			return errResult(err.Error())
+		}
+		return textResult(out)
 
 	default:
 		return errResult("unknown tool: " + name)

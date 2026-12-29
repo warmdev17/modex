@@ -118,6 +118,28 @@
 - **Browser isolation:** Browser launches always pass a fresh `--user-data-dir=<sessionDir>/browser-profile` (or `-profile` for Firefox) and validate URLs to `http://` or `https://` only.
 - **MIT-MAGIC-COOKIE-1 written directly:** Go writes the binary `Xauthority` record (`0600`) with 16 random bytes from `crypto/rand` without requiring the external `xauth` CLI.
 - **Process groups & stale boot cleanup:** All sandbox processes run under `internal/procgroup`. Each session writes `meta.json` (`pgid`, `display`, `created_at`). On host boot, `CleanupStale` checks `/proc/<pid>/cmdline` to verify the orphaned PGID leader actually contains `Xvfb` before terminating, then removes stale temp dirs.
+
+---
+
+## 7. Unified CDP Browser Control & `@tab` Targeting
+
+Both browser paths share one CDP action/observation surface in `internal/computeruse/` and stream into the same **Computer View** on Desktop and Android:
+
+| Source | Prefix | Transport | Profile & Isolation |
+|---|---|---|---|
+| **Internal Persistent Browser** | `int:<targetId>` | Headless Chrome (`--headless=new --remote-debugging-port=0 --remote-debugging-address=127.0.0.1`) over `github.com/coder/websocket` | Dedicated `<stateDir>/computeruse/browser-profile` when `persistent_browser_profile: true` (default), ephemeral temp dir when `false`; short `0700` `/tmp/mcu-*` runtime dir on Linux to satisfy `AF_UNIX` 108-byte `sun_path` |
+| **User Chrome Companion Extension** | `ext:<tabId>` | Manifest V3 extension (`extensions/chrome-companion/`) using `chrome.debugger` + Native Messaging (`modex __browser-bridge`) -> mode-`0600` `<stateDir>/browser-bridge.sock` | Zero open debug port; per-tab opt-in sharing or explicit `@tab:` auto-attach; instant `detach_all` on Panic Stop |
+
+### Unified `BrowserTab` & `@tab:<slug>` Prompt Injection
+- Each tab exposes a deterministic unique marker `@tab:<slug>` (lowercase `[a-z0-9-]`, max 48 chars, e.g., `@tab:ext-42-github-com` or `@tab:int-1-localhost-3000`).
+- Desktop (`Composer.tsx`) and Android (`ReferencePicker.kt` / `PromptComposer.kt`) surface live browser tabs inside the existing `@` autocomplete picker without adding new parameters to `ChatPane`.
+- In `cmd/modex-host/agent_chat.go`, `injectBrowserTabReferences` strips `kind: "browser_tab"` from `references` (so no backend rejects unknown reference kinds), auto-pins the first matched tab, and appends a concise `[Modex Browser Target]` block on `turn/start` and `turn/steer` across **all** agents (Codex, Antigravity, Claude Code, OpenCode).
+
+### Additional Host RPCs & MCP Tools
+- **RPCs (`computer/*`):** `computer/tabs/list`, `computer/browser/start`, `computer/browser/stop`, `computer/browser/open`, `computer/browser/select`, `computer/browser/navigate`, `computer/browser/close_tab`, `computer/browser/clear_profile`, `computer/view/source`.
+- **Event:** `computer/tabs/updated` — live internal + extension tab list and active view source.
+- **MCP tools (`modex __computer-mcp`):** `browser_tabs`, `browser_open`, `browser_observe`, `browser_click`, `browser_type`, `browser_key`, `browser_scroll`, `browser_navigate`, `browser_console`.
+- **Zero-Trust guardrails:** master `config.enabled` stays `false` by default; navigation validates `http://` / `https://` only; Panic Stop detaches every extension debugger immediately and optionally terminates Internal Browser & `Xvfb`.
 - **Idle auto-reap:** Default `900s` (15 minutes) idle timeout tears down `Xvfb` and all children cleanly to reclaim host RAM.
 - **Lease & Panic Stop:**
   - User **Take Over** sets `lease_owner = "user"`; agent MCP mutating calls fail with `takeover_active` until handed back.
