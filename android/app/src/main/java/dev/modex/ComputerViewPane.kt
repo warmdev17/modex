@@ -50,8 +50,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
@@ -74,8 +72,6 @@ private val ANDROID_COMPUTER_QUICK_KEYS = listOf(
 )
 
 internal fun shouldCollapseComputerViewChrome(compactLandscape: Boolean): Boolean = compactLandscape
-
-internal fun formatComputerLogButtonLabel(count: Int): String = if (count > 0) "Log $count" else "Log"
 
 @Composable
 internal fun ComputerViewPane(
@@ -107,12 +103,11 @@ internal fun ComputerViewPane(
     var browserUrl by rememberSaveable { mutableStateOf("") }
     var typeText by rememberSaveable { mutableStateOf("") }
     var clipText by rememberSaveable { mutableStateOf("") }
-    var showActions by rememberSaveable { mutableStateOf(false) }
     var launchRefreshNonce by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(isBrowserMode, activeTab?.id, activeTab?.url) {
-        if (isBrowserMode && !activeTab?.url.isNullOrBlank()) {
-            browserUrl = activeTab!!.url
+        if (isBrowserMode) {
+            browserUrl = activeTab?.url.orEmpty()
         }
     }
 
@@ -607,30 +602,6 @@ internal fun ComputerViewPane(
                         ) {
                             Text(tr("Keys", "Phím"), maxLines = 1)
                         }
-                        val logCount = state.recentActions.size
-                        val logDesc = tr("Action log ($logCount)", "Nhật ký thao tác ($logCount)")
-                        FilledTonalButton(
-                            onClick = { showActions = !showActions },
-                            shape = CircleShape,
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                            colors = if (showActions) {
-                                ButtonDefaults.filledTonalButtonColors(
-                                    containerColor = palette.accent.copy(alpha = if (palette.isDark) 0.24f else 0.16f),
-                                    contentColor = palette.accent,
-                                )
-                            } else {
-                                ButtonDefaults.filledTonalButtonColors()
-                            },
-                            modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = logDesc },
-                        ) {
-                            ChatGlyph(
-                                ChatIcon.Activity,
-                                color = if (showActions) palette.accent else palette.text,
-                                glyphSize = 15.dp,
-                            )
-                            Spacer(Modifier.width(5.dp))
-                            Text(formatComputerLogButtonLabel(logCount), maxLines = 1)
-                        }
                         Button(
                             onClick = { showStopSheet = true },
                             enabled = bindings.connected && !state.busy,
@@ -965,86 +936,6 @@ internal fun ComputerViewPane(
                         )
                     }
                 }
-                if (collapseChrome && showActions && state.recentActions.isNotEmpty()) {
-                    Row(
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        state.recentActions.takeLast(8).asReversed().forEach { act ->
-                            ComputerActionChip(act)
-                        }
-                    }
-                }
-            }
-
-            if (!collapseChrome && showActions && state.recentActions.isNotEmpty()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    state.recentActions.takeLast(8).asReversed().forEach { act ->
-                        ComputerActionChip(act)
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-internal fun ComputerActionChip(act: ComputerActionEvent) {
-    val palette = LocalModexPalette.current
-    var thumb by remember(act.seq) { mutableStateOf<ImageBitmap?>(null) }
-    LaunchedEffect(act.seq, act.thumbnailBase64) {
-        val raw = act.thumbnailBase64
-        if (raw.isEmpty()) return@LaunchedEffect
-        thumb = withContext(Dispatchers.Default) {
-            runCatching {
-                val bytes = Base64.decode(raw, Base64.DEFAULT)
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-            }.getOrNull()
-        }
-    }
-    ModexGlassCard(
-        shape = RoundedCornerShape(12.dp),
-        baseColor = palette.surface,
-    ) {
-        Row(
-            modifier = Modifier.padding(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            if (thumb != null) {
-                Image(
-                    bitmap = thumb!!,
-                    contentDescription = act.summary,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.size(width = 60.dp, height = 40.dp).clip(RoundedCornerShape(8.dp)),
-                )
-            }
-            Column(modifier = Modifier.width(120.dp)) {
-                Text(
-                    "${act.actor} · ${act.kind}",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (act.actor == "user") palette.warning else palette.accent,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    act.summary,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = palette.subtext,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
             }
         }
     }

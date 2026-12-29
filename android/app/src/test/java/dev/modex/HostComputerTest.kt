@@ -433,10 +433,98 @@ class HostComputerTest {
     }
 
     @Test
-    fun computerViewChromeCollapseAndLogLabelHelpers() {
+    fun computerViewChromeCollapseHelper() {
         assertTrue(shouldCollapseComputerViewChrome(true))
         assertFalse(shouldCollapseComputerViewChrome(false))
-        assertEquals("Log", formatComputerLogButtonLabel(0))
-        assertEquals("Log 10", formatComputerLogButtonLabel(10))
+    }
+
+    @Test
+    fun closedTabEventClearsStaleFrameResetsTakeoverAndFetchesReplacement() {
+        val sent = mutableListOf<String>()
+        var reqSeq = 1L
+        val ctrl = ComputerUseController(
+            isConnected = { true },
+            isSupported = { true },
+            onRequest = { method, _, _ ->
+                sent.add(method)
+                reqSeq++
+            },
+        )
+        ctrl.refreshStatus()
+        ctrl.applyResponse(
+            1L,
+            "computer/status",
+            JSONObject().put(
+                "result",
+                JSONObject()
+                    .put("config", JSONObject().put("enabled", true))
+                    .put("diagnostics", JSONObject().put("os", "linux").put("ready", true))
+                    .put(
+                        "browser",
+                        JSONObject()
+                            .put("extension_connected", true)
+                            .put("active_tab_id", "ext:20")
+                            .put("view_source", "browser")
+                            .put(
+                                "tabs",
+                                JSONArray()
+                                    .put(JSONObject().put("id", "ext:10").put("source", "extension").put("slug", "ext-10-a").put("title", "A"))
+                                    .put(JSONObject().put("id", "ext:20").put("source", "extension").put("slug", "ext-20-b").put("title", "B")),
+                            ),
+                    ),
+            ),
+        )
+        ctrl.setWatching(true, false)
+        ctrl.setTakeover(true, "")
+        ctrl.applyResponse(
+            sent.size.toLong(),
+            "computer/takeover/set",
+            JSONObject().put("result", JSONObject().put("session", JSONObject().put("id", "ext:20").put("mode", "browser").put("state", "takeover"))),
+        )
+        ctrl.applyEvent(
+            "computer/frame",
+            JSONObject().put("seq", 1L).put("session_id", "ext:20").put("data_base64", "AAAA"),
+        )
+        assertNotNull(ctrl.uiState.frame)
+        assertTrue(ctrl.uiState.browserTakeover)
+        sent.clear()
+
+        // Closing ext:20 rotates to ext:10, clears stale ext:20 frame, and requests a fresh frame.
+        ctrl.applyEvent(
+            "computer/tabs/updated",
+            JSONObject()
+                .put("extension_connected", true)
+                .put("active_tab_id", "ext:10")
+                .put("view_source", "browser")
+                .put(
+                    "tabs",
+                    JSONArray().put(
+                        JSONObject().put("id", "ext:10").put("source", "extension").put("slug", "ext-10-a").put("title", "A"),
+                    ),
+                ),
+        )
+        assertNull(ctrl.uiState.frame)
+        assertEquals("ext:10", ctrl.uiState.browser.activeTabId)
+        assertTrue(ctrl.uiState.browserTakeover)
+        assertEquals(listOf("computer/frame"), sent)
+
+        // Closing the final tab clears frame and resets browserTakeover.
+        ctrl.applyEvent(
+            "computer/frame",
+            JSONObject().put("seq", 2L).put("session_id", "ext:10").put("data_base64", "BBBB"),
+        )
+        assertNotNull(ctrl.uiState.frame)
+        sent.clear()
+        ctrl.applyEvent(
+            "computer/tabs/updated",
+            JSONObject()
+                .put("extension_connected", true)
+                .put("active_tab_id", "")
+                .put("view_source", "browser")
+                .put("tabs", JSONArray()),
+        )
+        assertNull(ctrl.uiState.frame)
+        assertFalse(ctrl.uiState.browserTakeover)
+        assertTrue(sent.isEmpty())
     }
 }

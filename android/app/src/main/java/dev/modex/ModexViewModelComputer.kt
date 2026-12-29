@@ -312,16 +312,24 @@ internal class ComputerUseController(
             "computer/browser/clear_profile",
             "computer/view/source" -> {
                 val br = parseBrowserStatus(res)
-                uiState = uiState.copy(
-                    busy = false,
-                    error = "",
-                    browser = br,
-                    browserTakeover = if (method == "computer/browser/stop" || method == "computer/browser/clear_profile") false else uiState.browserTakeover,
-                    frame = if (method == "computer/browser/stop" || method == "computer/browser/clear_profile") null else uiState.frame,
-                )
-                if (method == "computer/browser/start" || method == "computer/browser/select" || method == "computer/view/source") {
-                    if (uiState.watching && br.viewSource == "browser" && br.isLiveBrowser) {
+                if (method == "computer/tabs/list" || method == "computer/browser/close_tab") {
+                    val (nextState, shouldFetch) = reconcileBrowserStatusUpdate(uiState, br)
+                    uiState = nextState.copy(busy = false, error = "")
+                    if (shouldFetch) {
                         fetchFrame(force = true)
+                    }
+                } else {
+                    uiState = uiState.copy(
+                        busy = false,
+                        error = "",
+                        browser = br,
+                        browserTakeover = if (method == "computer/browser/stop" || method == "computer/browser/clear_profile") false else uiState.browserTakeover,
+                        frame = if (method == "computer/browser/stop" || method == "computer/browser/clear_profile") null else uiState.frame,
+                    )
+                    if (method == "computer/browser/start" || method == "computer/browser/select" || method == "computer/view/source") {
+                        if (uiState.watching && br.viewSource == "browser" && br.isLiveBrowser) {
+                            fetchFrame(force = true)
+                        }
                     }
                 }
             }
@@ -422,8 +430,34 @@ internal class ComputerUseController(
             }
             "computer/tabs/updated" -> {
                 val br = parseBrowserStatus(params)
-                uiState = uiState.copy(browser = br)
+                val (nextState, shouldFetch) = reconcileBrowserStatusUpdate(uiState, br)
+                uiState = nextState
+                if (shouldFetch) {
+                    fetchFrame(force = true)
+                }
             }
         }
     }
+}
+
+internal fun reconcileBrowserStatusUpdate(
+    prev: ComputerUseUiState,
+    nextBrowser: BrowserStatus,
+): Pair<ComputerUseUiState, Boolean> {
+    val liveIds = nextBrowser.tabs.map { it.id }.toSet()
+    val prevFrame = prev.frame
+    val prevFrameIsBrowser = prevFrame != null && (prevFrame.sessionId.startsWith("ext:") || prevFrame.sessionId.startsWith("int:"))
+    val staleBrowserFrame = prevFrameIsBrowser && (
+        prevFrame!!.sessionId !in liveIds ||
+            (nextBrowser.viewSource == "browser" && nextBrowser.activeTabId.isNotEmpty() && prevFrame.sessionId != nextBrowser.activeTabId)
+        )
+    val activeChanged = nextBrowser.viewSource == "browser" && nextBrowser.activeTabId != prev.browser.activeTabId
+    val clearFrame = staleBrowserFrame || (nextBrowser.viewSource == "browser" && !nextBrowser.isLiveBrowser)
+    val nextState = prev.copy(
+        browser = nextBrowser,
+        browserTakeover = if (!nextBrowser.isLiveBrowser) false else prev.browserTakeover,
+        frame = if (clearFrame) null else prev.frame,
+    )
+    val shouldFetch = prev.watching && nextBrowser.viewSource == "browser" && nextBrowser.isLiveBrowser && (staleBrowserFrame || activeChanged)
+    return nextState to shouldFetch
 }
