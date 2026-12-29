@@ -38,7 +38,7 @@ interface ComputerViewPaneProps {
   maximized: boolean;
   status: ComputerUseStatus | null;
   frame: ComputerUseFrame | null;
-  recentActions: ComputerUseAction[];
+  recentActions?: ComputerUseAction[];
   busy: boolean;
   error: string;
   browserTakeover?: boolean;
@@ -70,7 +70,6 @@ export function ComputerViewPane({
   maximized,
   status,
   frame,
-  recentActions,
   busy,
   error,
   browserTakeover = false,
@@ -97,7 +96,6 @@ export function ComputerViewPane({
   const [zoom, setZoom] = useState<'fit' | '100' | '150'>('fit');
   const [showKeyboard, setShowKeyboard] = useState(false);
   const [showClipboard, setShowClipboard] = useState(false);
-  const [showActions, setShowActions] = useState(false);
   const [typeText, setTypeText] = useState('');
   const [clipText, setClipText] = useState('');
   const [clickRing, setClickRing] = useState<{ x: number; y: number; key: number } | null>(null);
@@ -561,30 +559,6 @@ export function ComputerViewPane({
         </div>
       )}
 
-      {showActions && recentActions.length > 0 && (
-        <div className="mx-computer-actions-strip">
-          {recentActions.slice(-8).reverse().map((act) => (
-            <div key={act.seq} className="mx-computer-action-card">
-              {act.thumbnail_base64 && (
-                <img
-                  src={`data:image/jpeg;base64,${act.thumbnail_base64}`}
-                  alt={act.summary}
-                  className="mx-computer-action-thumb"
-                />
-              )}
-              <div style={{ minWidth: 0 }}>
-                <div style={{ fontSize: 11, fontWeight: 600, color: act.actor === 'user' ? 'var(--mx-warn)' : 'var(--mx-accent)' }}>
-                  {act.actor} · {act.kind}
-                </div>
-                <div style={{ fontSize: 11, color: 'var(--mx-subtext)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  {act.summary}
-                </div>
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
-
       {isLive && (
         <footer className="mx-computer-dock">
           <button
@@ -616,14 +590,6 @@ export function ComputerViewPane({
               <span>{t.computerClipboard}</span>
             </button>
           )}
-          <button
-            type="button"
-            className={`mx-btn mx-btn-sm ${showActions ? 'mx-btn-outlined' : ''}`}
-            aria-pressed={showActions}
-            onClick={() => setShowActions((v) => !v)}
-          >
-            <span>{t.computerRecentActions} ({recentActions.length})</span>
-          </button>
           <div style={{ marginLeft: 'auto', display: 'flex', gap: 6 }}>
             <button
               type="button"

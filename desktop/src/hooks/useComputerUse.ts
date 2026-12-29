@@ -56,6 +56,10 @@ export function useComputerUse({
 
   const clientRef = useRef(client);
   clientRef.current = client;
+  const frameRef = useRef<ComputerUseFrame | null>(null);
+  frameRef.current = frame;
+  const activeTabIdRef = useRef('');
+  activeTabIdRef.current = status?.browser?.active_tab_id ?? '';
   const watchingRef = useRef(false);
   watchingRef.current = watching;
   const hiddenRef = useRef(hidden);
@@ -172,7 +176,36 @@ export function useComputerUse({
       if (ev.event === 'computer/tabs/updated') {
         const br = parseBrowserStatus(p);
         if (!br) return;
+        const liveIds = new Set(br.tabs.map((tab) => tab.id));
+        const curFrame = frameRef.current;
+        const isBrowserFrame = Boolean(
+          curFrame && (curFrame.session_id.startsWith('ext:') || curFrame.session_id.startsWith('int:')),
+        );
+        const staleBrowserFrame = Boolean(
+          isBrowserFrame &&
+            curFrame &&
+            (!liveIds.has(curFrame.session_id) ||
+              (br.view_source === 'browser' && br.active_tab_id && curFrame.session_id !== br.active_tab_id)),
+        );
+        const isLiveBr = br.internal_running || (br.extension_connected && br.tabs.length > 0);
+        const activeChanged = br.view_source === 'browser' && (br.active_tab_id ?? '') !== activeTabIdRef.current;
+        if (staleBrowserFrame || (br.view_source === 'browser' && !isLiveBr)) {
+          setFrame(null);
+        }
+        if (!isLiveBr) {
+          setBrowserTakeover(false);
+        }
         setStatus((prev) => (prev ? { ...prev, browser: br } : prev));
+        if (watchingRef.current && !hiddenRef.current && br.view_source === 'browser' && isLiveBr && (staleBrowserFrame || activeChanged)) {
+          void clientRef.current
+            ?.call<{ frame?: ComputerUseFrame }>('computer/frame', { force: true })
+            .then((res) => {
+              if (res?.frame && res.frame.data_base64) {
+                setFrame(res.frame);
+              }
+            })
+            .catch(() => undefined);
+        }
         return;
       }
       if (ev.event === 'computer/takeover_required') {

@@ -187,9 +187,8 @@ describe('Computer Use desktop helpers & UI', () => {
     fireEvent.click(screen.getByRole('button', { name: t.computerPanicStop }));
     await waitFor(() => expect(onPanicStop).toHaveBeenCalledWith(false));
 
-    // Actions drawer renders red-dot thumbnail card.
-    fireEvent.click(screen.getByRole('button', { name: /Actions \(1\)/i }));
-    expect(screen.getByAltText('click (500, 500)')).toBeTruthy();
+    // Action log button and strip have been removed.
+    expect(screen.queryByRole('button', { name: /Actions \(\d+\)/i })).toBeNull();
   });
 
   it('switches to Browser mode, renders tabs, and triggers navigation & internal start', async () => {
