@@ -196,7 +196,7 @@ func MCPToolDefinitions() []mcpToolDef {
 		},
 		{
 			Name:        "browser_observe",
-			Description: "Capture a compact DOM/interactive element snapshot (@e1..@e80) and optional JPEG screenshot for a browser tab.",
+			Description: "Capture a compact DOM/interactive element snapshot (@e1..@e100, prioritizing active dialogs and inputs) and optional JPEG screenshot for a browser tab.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{

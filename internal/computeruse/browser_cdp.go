@@ -216,36 +216,103 @@ func cdpCaptureTabJPEG(ctx context.Context, caller CDPCaller, tabID string, qual
 const browserSnapshotJS = `(() => {
   const vw = Math.max(1, window.innerWidth || document.documentElement.clientWidth || 1280);
   const vh = Math.max(1, window.innerHeight || document.documentElement.clientHeight || 720);
-  const selector = 'a[href],button,input,textarea,select,[role="button"],[role="link"],[role="textbox"],[role="tab"],[role="checkbox"],[role="radio"],[role="combobox"],[contenteditable="true"]';
-  const nodes = Array.from(document.querySelectorAll(selector));
-  const elements = [];
-  for (const el of nodes) {
-    if (elements.length >= 80) break;
+  const isVisibleRect = (el) => {
+    if (!el || el.closest('[aria-hidden="true"]')) return null;
     const style = window.getComputedStyle(el);
-    if (!style || style.display === 'none' || style.visibility === 'hidden' || parseFloat(style.opacity || '1') === 0) continue;
+    if (!style || style.display === 'none' || style.visibility === 'hidden' || parseFloat(style.opacity || '1') === 0) return null;
     const r = el.getBoundingClientRect();
-    if (r.width < 2 || r.height < 2) continue;
-    if (r.bottom < 0 || r.right < 0 || r.top > vh || r.left > vw) continue;
+    if (r.width < 2 || r.height < 2) return null;
+    if (r.bottom < 0 || r.right < 0 || r.top > vh || r.left > vw) return null;
+    return { r, style };
+  };
+  const effectiveZ = (el) => {
+    let cur = el;
+    let maxZ = 0;
+    while (cur && cur.nodeType === 1) {
+      const st = window.getComputedStyle(cur);
+      const z = parseInt(st.zIndex, 10);
+      if (Number.isFinite(z) && z > maxZ) maxZ = z;
+      cur = cur.parentElement;
+    }
+    return maxZ;
+  };
+  const dialogNodes = Array.from(document.querySelectorAll('[role="dialog"],[aria-modal="true"],dialog[open]'));
+  let activeModal = null;
+  let bestZ = -1;
+  let bestOrder = -1;
+  dialogNodes.forEach((d, idx) => {
+    const info = isVisibleRect(d);
+    if (!info || info.r.width < 120 || info.r.height < 80) return;
+    const z = effectiveZ(d);
+    if (z > bestZ || (z === bestZ && idx > bestOrder)) {
+      bestZ = z;
+      bestOrder = idx;
+      activeModal = d;
+    }
+  });
+  const editableSelector = 'input,textarea,select,[role="textbox"],[role="searchbox"],[role="combobox"],[contenteditable="true"],[contenteditable="plaintext-only"]';
+  const selector = 'a[href],button,input,textarea,select,[role="button"],[role="link"],[role="textbox"],[role="searchbox"],[role="tab"],[role="checkbox"],[role="radio"],[role="combobox"],[role="menuitem"],[contenteditable="true"],[contenteditable="plaintext-only"]';
+  const nodes = Array.from(document.querySelectorAll(selector));
+  const candidates = [];
+  const seen = new Set();
+  for (let i = 0; i < nodes.length; i++) {
+    const el = nodes[i];
+    const info = isVisibleRect(el);
+    if (!info) continue;
+    const r = info.r;
     const role = (el.getAttribute('role') || el.tagName.toLowerCase()).slice(0, 24);
     const aria = el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('title') || '';
     const txt = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
     const name = (aria || txt || el.getAttribute('name') || '').slice(0, 80);
+    const rx = Math.round(r.left);
+    const ry = Math.round(r.top);
+    const rw = Math.round(r.width);
+    const rh = Math.round(r.height);
+    const dedupKey = rx + ':' + ry + ':' + rw + ':' + rh + ':' + name.toLowerCase();
+    if (seen.has(dedupKey)) continue;
+    seen.add(dedupKey);
+    const inModal = Boolean(activeModal && activeModal.contains(el));
+    const isEditable = el.matches(editableSelector) || el.isContentEditable;
+    const tier = inModal ? (isEditable ? 0 : 1) : (isEditable ? 2 : 3);
     const isPassword = el.tagName === 'INPUT' && el.type === 'password';
     const val = isPassword ? '' : (typeof el.value === 'string' ? el.value.slice(0, 60) : '');
-    elements.push({
-      ref: '@e' + (elements.length + 1),
+    candidates.push({
+      tier,
+      order: i,
       role,
       name,
       value: val,
-      x: Math.round(r.left),
-      y: Math.round(r.top),
-      width: Math.round(r.width),
-      height: Math.round(r.height),
+      x: rx,
+      y: ry,
+      width: rw,
+      height: rh,
       center_x: Math.max(0, Math.min(1000, Math.round(((r.left + r.width / 2) / vw) * 1000))),
       center_y: Math.max(0, Math.min(1000, Math.round(((r.top + r.height / 2) / vh) * 1000))),
     });
   }
-  const bodyText = (document.body ? document.body.innerText : '').replace(/\s+/g, ' ').trim().slice(0, 1400);
+  candidates.sort((a, b) => (a.tier - b.tier) || (a.order - b.order));
+  const elements = candidates.slice(0, 100).map((c, idx) => ({
+    ref: '@e' + (idx + 1),
+    role: c.role,
+    name: c.name,
+    value: c.value,
+    x: c.x,
+    y: c.y,
+    width: c.width,
+    height: c.height,
+    center_x: c.center_x,
+    center_y: c.center_y,
+  }));
+  let bodyText = '';
+  const pageText = (document.body ? document.body.innerText : '').replace(/\s+/g, ' ').trim();
+  if (activeModal) {
+    const modalText = (activeModal.innerText || activeModal.textContent || '').replace(/\s+/g, ' ').trim();
+    const head = '[Active dialog] ' + modalText.slice(0, 1100);
+    const remain = Math.max(0, 1400 - head.length - 1);
+    bodyText = remain > 40 ? (head + '\n' + pageText.slice(0, Math.min(300, remain))).slice(0, 1400) : head.slice(0, 1400);
+  } else {
+    bodyText = pageText.slice(0, 1400);
+  }
   return {
     title: String(document.title || '').slice(0, 160),
     url: String(location.href || ''),
@@ -390,16 +457,84 @@ func cdpMouseDrag(ctx context.Context, caller CDPCaller, tabID string, x1, y1, x
 	return err
 }
 
+var cdpWheelTimeout = 1500 * time.Millisecond
+
+func browserScrollFallbackJS(px, py, dx, dy int) string {
+	return fmt.Sprintf(`(() => {
+  const vw = Math.max(1, window.innerWidth || document.documentElement.clientWidth || 1280);
+  const vh = Math.max(1, window.innerHeight || document.documentElement.clientHeight || 720);
+  const x = Math.max(0, Math.min(vw - 1, %d));
+  const y = Math.max(0, Math.min(vh - 1, %d));
+  const dx = %d;
+  const dy = %d;
+  const canScroll = (el) => {
+    if (!el || el === document.body || el === document.documentElement) return false;
+    const st = window.getComputedStyle(el);
+    if (!st) return false;
+    const oy = st.overflowY;
+    const ox = st.overflowX;
+    const sy = dy !== 0 && (oy === 'auto' || oy === 'scroll' || oy === 'overlay') && el.scrollHeight > el.clientHeight + 1;
+    const sx = dx !== 0 && (ox === 'auto' || ox === 'scroll' || ox === 'overlay') && el.scrollWidth > el.clientWidth + 1;
+    return sy || sx;
+  };
+  let cur = document.elementFromPoint(x, y);
+  let moved = false;
+  while (cur && cur.nodeType === 1) {
+    if (canScroll(cur)) {
+      const prevTop = cur.scrollTop;
+      const prevLeft = cur.scrollLeft;
+      cur.scrollBy({ left: dx, top: dy, behavior: 'instant' });
+      if (cur.scrollTop !== prevTop || cur.scrollLeft !== prevLeft) {
+        moved = true;
+        break;
+      }
+    }
+    cur = cur.parentElement;
+  }
+  if (!moved) {
+    const se = document.scrollingElement || document.documentElement;
+    const prevTop = se ? se.scrollTop : window.scrollY;
+    const prevLeft = se ? se.scrollLeft : window.scrollX;
+    window.scrollBy({ left: dx, top: dy, behavior: 'instant' });
+    if (se && se.scrollTop === prevTop && se.scrollLeft === prevLeft) {
+      if (dy !== 0) se.scrollTop = prevTop + dy;
+      if (dx !== 0) se.scrollLeft = prevLeft + dx;
+    }
+  }
+  return true;
+})()`, px, py, dx, dy)
+}
+
+func cdpJSScroll(ctx context.Context, caller CDPCaller, tabID string, px, py, dx, dy int) error {
+	_, err := caller.CallCDP(ctx, tabID, "Runtime.evaluate", map[string]any{
+		"expression":    browserScrollFallbackJS(px, py, dx, dy),
+		"returnByValue": true,
+		"awaitPromise":  false,
+	})
+	return err
+}
+
 func cdpMouseWheel(ctx context.Context, caller CDPCaller, tabID string, px, py, dx, dy int) error {
 	// Convert step deltas into smooth pixel wheel deltas matching standard mouse notches.
-	_, err := caller.CallCDP(ctx, tabID, "Input.dispatchMouseEvent", map[string]any{
+	deltaX := dx * 100
+	deltaY := dy * 100
+	wheelCtx, cancel := context.WithTimeout(ctx, cdpWheelTimeout)
+	_, err := caller.CallCDP(wheelCtx, tabID, "Input.dispatchMouseEvent", map[string]any{
 		"type":   "mouseWheel",
 		"x":      px,
 		"y":      py,
-		"deltaX": dx * 100,
-		"deltaY": dy * 100,
+		"deltaX": deltaX,
+		"deltaY": deltaY,
 	})
-	return err
+	cancel()
+	if err == nil {
+		return nil
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	// Heavy/unfocused extension tabs occasionally stall mouseWheel; fall back to instant JS scroll.
+	return cdpJSScroll(ctx, caller, tabID, px, py, deltaX, deltaY)
 }
 
 func cdpInsertText(ctx context.Context, caller CDPCaller, tabID, text string) error {

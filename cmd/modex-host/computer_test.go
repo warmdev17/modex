@@ -76,7 +76,7 @@ func TestComputerUseRPCsAndDrainPolicy(t *testing.T) {
 		"computer/panic_stop", "computer/clipboard/get", "computer/clipboard/set",
 		"computer/tabs/list", "computer/browser/start", "computer/browser/stop",
 		"computer/browser/open", "computer/browser/select", "computer/browser/navigate",
-		"computer/browser/close_tab", "computer/browser/clear_profile", "computer/browser/connect", "computer/view/source",
+		"computer/browser/close_tab", "computer/browser/clear_profile", "computer/browser/connect", "computer/mcp/register", "computer/view/source",
 	}
 	for i, m := range methods {
 		raw := mustJSON(map[string]any{"id": i + 1, "method": m, "params": map[string]any{}})
@@ -98,7 +98,7 @@ func TestComputerUseRPCsAndDrainPolicy(t *testing.T) {
 	dc := newDrainController(50*time.Millisecond, nil, nil)
 	defer dc.Close()
 	dc.SetDraining(true)
-	for _, blocked := range []string{"computer/config/set", "computer/session/start", "computer/session/launch", "computer/input", "computer/clipboard/set", "computer/browser/start", "computer/browser/open", "computer/browser/navigate", "computer/browser/clear_profile", "computer/browser/connect"} {
+	for _, blocked := range []string{"computer/config/set", "computer/session/start", "computer/session/launch", "computer/input", "computer/clipboard/set", "computer/browser/start", "computer/browser/open", "computer/browser/navigate", "computer/browser/clear_profile", "computer/browser/connect", "computer/mcp/register"} {
 		if _, err := dc.Admit(blocked, json.RawMessage(`{}`)); err == nil {
 			t.Fatalf("expected %s blocked while draining", blocked)
 		}
@@ -112,11 +112,19 @@ func TestComputerUseRPCsAndDrainPolicy(t *testing.T) {
 	}
 
 	// End-to-end strict handler validation.
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
 	dir := t.TempDir()
 	mgr := computeruse.NewManager(computeruse.ManagerOptions{
 		StateDir: dir,
 		Backend:  hostFakeBackend{ready: true},
 		MCPCmd:   computerMCPCommand,
+		MCPStatusFn: func(cmd *computeruse.MCPCommandInfo) []computeruse.MCPAgentStatus {
+			return computerMCPStatus(dir, cmd)
+		},
+		MCPRegisterFn: func(agent string, enabled bool, cmd *computeruse.MCPCommandInfo) (computeruse.MCPRegisterResult, error) {
+			return computerMCPRegister(dir, agent, enabled, cmd)
+		},
 	})
 	defer mgr.Close()
 	ctx := context.Background()
@@ -151,6 +159,24 @@ func TestComputerUseRPCsAndDrainPolicy(t *testing.T) {
 	}
 	if _, err := handleComputerCommand(ctx, mgr, bridge.Command{Method: "computer/browser/connect", Params: json.RawMessage(`{"browser_id":"internal"}`)}); err == nil {
 		t.Fatal("expected unsupported browser error for internal")
+	}
+	if _, err := handleComputerCommand(ctx, mgr, bridge.Command{Method: "computer/mcp/register", Params: json.RawMessage(`{"agent":"codex","bogus":1}`)}); err == nil {
+		t.Fatal("expected strict JSON rejection for unknown mcp register param")
+	}
+	regRes, err := handleComputerCommand(ctx, mgr, bridge.Command{Method: "computer/mcp/register", Params: json.RawMessage(`{"agent":"codex","enabled":true}`)})
+	if err != nil {
+		t.Fatalf("computer/mcp/register enable: %v", err)
+	}
+	rr, ok := regRes.(computeruse.MCPRegisterResult)
+	if !ok || !rr.OK || len(rr.Changed) != 1 || rr.Changed[0] != "codex" {
+		t.Fatalf("unexpected mcp register result: %#v", regRes)
+	}
+	rmRes, err := handleComputerCommand(ctx, mgr, bridge.Command{Method: "computer/mcp/register", Params: json.RawMessage(`{"agent":"codex","enabled":false}`)})
+	if err != nil {
+		t.Fatalf("computer/mcp/register disable: %v", err)
+	}
+	if rr2, ok := rmRes.(computeruse.MCPRegisterResult); !ok || !rr2.OK || len(rr2.Changed) != 1 || rr2.Changed[0] != "codex" {
+		t.Fatalf("unexpected mcp unregister result: %#v", rmRes)
 	}
 	if _, err := handleComputerCommand(ctx, mgr, bridge.Command{Method: "computer/panic_stop", Params: json.RawMessage(`{"terminate":true}`)}); err != nil {
 		t.Fatalf("panic_stop: %v", err)

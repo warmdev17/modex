@@ -98,3 +98,45 @@ func TestResolveComputerUseStateDirAndWrapper(t *testing.T) {
 		t.Fatalf("wrapper %q missing expected socket path %q", string(raw), sock)
 	}
 }
+
+func TestComputerInstallMCPCLI(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	stateDir := filepath.Join(t.TempDir(), "modex-phone")
+
+	var out bytes.Buffer
+	deps := wrapperDeps{
+		stdout: &out,
+		stateDirFn: func(flagStateDir string) (string, error) {
+			if flagStateDir != "" {
+				return flagStateDir, nil
+			}
+			return stateDir, nil
+		},
+	}
+
+	if err := runArgs(context.Background(), []string{"computer", "install-mcp", "--agent", "codex", "--state-dir", stateDir}, deps); err != nil {
+		t.Fatalf("install-mcp codex: %v", err)
+	}
+	cxPath := filepath.Join(home, ".codex", "config.toml")
+	raw, err := os.ReadFile(cxPath)
+	if err != nil {
+		t.Fatalf("read codex config: %v", err)
+	}
+	wantSock := filepath.Join(stateDir, "agent-chats", computeruse.SocketFileName)
+	if !strings.Contains(string(raw), "[mcp_servers.modex-computer]") || !strings.Contains(string(raw), wantSock) {
+		t.Fatalf("unexpected codex config:\n%s", string(raw))
+	}
+
+	out.Reset()
+	if err := runArgs(context.Background(), []string{"computer", "install-mcp", "--agent", "codex", "--uninstall", "--state-dir", stateDir}, deps); err != nil {
+		t.Fatalf("uninstall codex: %v", err)
+	}
+	after, err := os.ReadFile(cxPath)
+	if err != nil {
+		t.Fatalf("read codex config after uninstall: %v", err)
+	}
+	if strings.Contains(string(after), "modex-computer") {
+		t.Fatalf("expected modex-computer removed, got:\n%s", string(after))
+	}
+}

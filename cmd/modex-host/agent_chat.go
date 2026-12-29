@@ -220,6 +220,12 @@ func serveAgentChatsWithHostOptions(ctx context.Context, in io.Reader, out io.Wr
 			}
 		},
 		MCPCmd: computerMCPCommand,
+		MCPStatusFn: func(cmd *computeruse.MCPCommandInfo) []computeruse.MCPAgentStatus {
+			return computerMCPStatus(cwd, cmd)
+		},
+		MCPRegisterFn: func(agent string, enabled bool, cmd *computeruse.MCPCommandInfo) (computeruse.MCPRegisterResult, error) {
+			return computerMCPRegister(cwd, agent, enabled, cmd)
+		},
 		OnChange: func() {
 			if dc != nil {
 				dc.NotifyChange()

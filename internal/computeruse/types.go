@@ -281,15 +281,40 @@ type MCPCommandInfo struct {
 	Args    []string `json:"args"`
 }
 
+const ComputerMCPServerName = "modex-computer"
+
+// MCPAgentStatus reports whether modex-computer is registered for a given agent runtime.
+type MCPAgentStatus struct {
+	Agent       string `json:"agent"`
+	Label       string `json:"label"`
+	Installed   bool   `json:"installed"`
+	Registered  bool   `json:"registered"`
+	Disabled    bool   `json:"disabled,omitempty"`
+	NeedsUpdate bool   `json:"needs_update,omitempty"`
+	ConfigPath  string `json:"config_path,omitempty"`
+	Error       string `json:"error,omitempty"`
+}
+
+// MCPRegisterResult is returned by computer/mcp/register.
+type MCPRegisterResult struct {
+	OK      bool             `json:"ok"`
+	Agent   string           `json:"agent"`
+	Enabled bool             `json:"enabled"`
+	Changed []string         `json:"changed"`
+	Note    string           `json:"note"`
+	Agents  []MCPAgentStatus `json:"agents"`
+}
+
 // Status is returned by computer/status.
 type Status struct {
-	Config        Config          `json:"config"`
-	ConfigWarning string          `json:"config_warning,omitempty"`
-	Diagnostics   Diagnostics     `json:"diagnostics"`
-	Session       *SessionInfo    `json:"session"`
-	Browser       BrowserStatus   `json:"browser"`
-	MCPCommand    *MCPCommandInfo `json:"mcp_command,omitempty"`
-	RecentActions []ActionEvent   `json:"recent_actions"`
+	Config        Config           `json:"config"`
+	ConfigWarning string           `json:"config_warning,omitempty"`
+	Diagnostics   Diagnostics      `json:"diagnostics"`
+	Session       *SessionInfo     `json:"session"`
+	Browser       BrowserStatus    `json:"browser"`
+	MCPCommand    *MCPCommandInfo  `json:"mcp_command,omitempty"`
+	MCPAgents     []MCPAgentStatus `json:"mcp_agents,omitempty"`
+	RecentActions []ActionEvent    `json:"recent_actions"`
 }
 
 // VirtualStartOptions configures a new virtual display backend instance.

@@ -2,6 +2,7 @@ package extensions
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -539,5 +540,154 @@ func TestSkillsFrontmatterBlockScalarsAndExternalSymlinkSorting(t *testing.T) {
 		if last := skills[len(skills)-1]; last.ID != extItem.ID {
 			t.Fatalf("expected read-only external symlink sorted last after mutable skills, got last=%+v all=%+v", last, skills)
 		}
+	}
+}
+
+func TestRegisterStdioMCPServerAllRuntimes(t *testing.T) {
+	home := t.TempDir()
+	ws := filepath.Join(t.TempDir(), "repo")
+	if err := os.MkdirAll(ws, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// Pretend only codex, claude, opencode, and antigravity are installed via LookPath.
+	installed := map[string]string{
+		"agy":      "/usr/local/bin/agy",
+		"codex":    "/usr/local/bin/codex",
+		"claude":   "/usr/local/bin/claude",
+		"opencode": "/usr/local/bin/opencode",
+	}
+	look := func(name string) (string, error) {
+		if p, ok := installed[name]; ok {
+			return p, nil
+		}
+		return "", errors.New("not found")
+	}
+
+	// Antigravity symlink -> ~/.gemini/config/mcp_config.json
+	agRealDir := filepath.Join(home, ".gemini", "config")
+	agLinkDir := filepath.Join(home, ".gemini", "antigravity")
+	if err := os.MkdirAll(agRealDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(agLinkDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	agReal := filepath.Join(agRealDir, "mcp_config.json")
+	if err := os.WriteFile(agReal, []byte(`{"mcpServers":{"existing":{"command":"foo","args":["bar"]}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	agLink := filepath.Join(agLinkDir, "mcp_config.json")
+	if err := os.Symlink(agReal, agLink); err != nil {
+		t.Fatal(err)
+	}
+
+	// OpenCode existing config with big numeric id.
+	ocDir := filepath.Join(home, ".config", "opencode")
+	if err := os.MkdirAll(ocDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ocPath := filepath.Join(ocDir, "opencode.json")
+	if err := os.WriteFile(ocPath, []byte(`{"$schema":"https://opencode.ai/config.json","mcp":{"other":{"type":"local","command":["other"],"enabled":true}},"bigId":9007199254740993}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Claude existing config with modex-computer marked disabled for ws.
+	ccPath := filepath.Join(home, ".claude.json")
+	if err := os.WriteFile(ccPath, []byte(`{"mcpServers":{"other":{"type":"stdio","command":"x"}},"projects":{"`+filepath.ToSlash(ws)+`":{"disabledMcpServers":["modex-computer","other"]}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Codex existing CRLF config with comments and sibling table + subtable.
+	cxDir := filepath.Join(home, ".codex")
+	if err := os.MkdirAll(cxDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cxPath := filepath.Join(cxDir, "config.toml")
+	origToml := "# header\r\n[mcp_servers.gitnexus]\r\ncommand = \"/usr/bin/gitnexus\"\r\nargs = [\"mcp\"] # keep comment\r\n\r\n[mcp_servers.gitnexus.tools.query]\r\nenabled = true\r\n"
+	if err := os.WriteFile(cxPath, []byte(origToml), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	opts := Options{HomeDir: home, Workspace: ws, LookPath: look}
+	cmd := "/home/user/.local/bin/modex"
+	args := []string{"__computer-mcp", "--socket", "/tmp/agent-chats/computeruse.sock"}
+
+	res, err := RegisterStdioMCPServer(opts, "all", "modex-computer", cmd, args, true)
+	if err != nil {
+		t.Fatalf("RegisterStdioMCPServer(all, true): %v", err)
+	}
+	if !res.OK || len(res.Changed) != 4 || res.Note != applySessionNote {
+		t.Fatalf("unexpected register result: %+v", res)
+	}
+	for _, a := range res.Agents {
+		if !a.Installed || !a.Registered || a.Disabled || a.NeedsUpdate || a.Error != "" {
+			t.Fatalf("unexpected agent status after register: %+v", a)
+		}
+	}
+
+	// Verify Antigravity symlink was preserved and target received entry.
+	fi, err := os.Lstat(agLink)
+	if err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("expected antigravity symlink preserved, mode=%v err=%v", fi.Mode(), err)
+	}
+	agRaw, _ := os.ReadFile(agReal)
+	if !strings.Contains(string(agRaw), `"existing"`) || !strings.Contains(string(agRaw), `"modex-computer"`) {
+		t.Fatalf("unexpected antigravity target: %s", agRaw)
+	}
+
+	// Verify OpenCode kept bigId and used array command syntax.
+	ocRaw, _ := os.ReadFile(ocPath)
+	if !strings.Contains(string(ocRaw), `9007199254740993`) || !strings.Contains(string(ocRaw), `"type": "local"`) {
+		t.Fatalf("unexpected opencode config: %s", ocRaw)
+	}
+	var ocParsed map[string]any
+	_ = json.Unmarshal(ocRaw, &ocParsed)
+	ocEntry := ocParsed["mcp"].(map[string]any)["modex-computer"].(map[string]any)
+	ocCmdArr, ok := ocEntry["command"].([]any)
+	if !ok || len(ocCmdArr) != 4 || ocCmdArr[0] != cmd || ocCmdArr[3] != args[2] {
+		t.Fatalf("expected opencode command array [bin, ...args], got %#v", ocEntry["command"])
+	}
+
+	// Verify Claude cleared modex-computer from disabledMcpServers while keeping "other".
+	ccRaw, _ := os.ReadFile(ccPath)
+	if strings.Contains(string(ccRaw), `"disabledMcpServers": [\n      "modex-computer"`) || !strings.Contains(string(ccRaw), `"other"`) {
+		t.Fatalf("unexpected claude config: %s", ccRaw)
+	}
+
+	// Verify Codex preserved CRLF, comment, and gitnexus block + subtable.
+	cxRaw, _ := os.ReadFile(cxPath)
+	cxStr := string(cxRaw)
+	if !strings.Contains(cxStr, "\r\n") || !strings.Contains(cxStr, "# keep comment") || !strings.Contains(cxStr, "[mcp_servers.gitnexus.tools.query]") || !strings.Contains(cxStr, "[mcp_servers.modex-computer]") {
+		t.Fatalf("unexpected codex config:\n%s", cxStr)
+	}
+
+	// Changing socket triggers NeedsUpdate across all 4 runtimes.
+	newArgs := []string{"__computer-mcp", "--socket", "/tmp/other/computeruse.sock"}
+	inspected := InspectStdioMCPServer(opts, "modex-computer", cmd, newArgs)
+	for _, a := range inspected {
+		if !a.NeedsUpdate {
+			t.Fatalf("expected NeedsUpdate=true for %s after socket change: %+v", a.Agent, a)
+		}
+	}
+
+	// Remove codex only and verify gitnexus remains intact while modex-computer is gone.
+	rmRes, err := RegisterStdioMCPServer(opts, "codex", "modex-computer", cmd, args, false)
+	if err != nil {
+		t.Fatalf("remove codex: %v", err)
+	}
+	if len(rmRes.Changed) != 1 || rmRes.Changed[0] != "codex" {
+		t.Fatalf("unexpected codex remove result: %+v", rmRes)
+	}
+	cxAfter, _ := os.ReadFile(cxPath)
+	if strings.Contains(string(cxAfter), "modex-computer") || !strings.Contains(string(cxAfter), "[mcp_servers.gitnexus]") {
+		t.Fatalf("unexpected codex config after removal:\n%s", cxAfter)
+	}
+
+	// "all" with zero installed agents returns clear error.
+	emptyHome := t.TempDir()
+	noLook := func(string) (string, error) { return "", errors.New("not found") }
+	if _, err := RegisterStdioMCPServer(Options{HomeDir: emptyHome, LookPath: noLook}, "all", "modex-computer", cmd, args, true); err == nil {
+		t.Fatal("expected error when no agents installed for agent=all")
 	}
 }

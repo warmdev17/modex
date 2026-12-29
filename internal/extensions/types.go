@@ -14,6 +14,30 @@ import (
 type Options struct {
 	HomeDir   string
 	Workspace string
+	LookPath  func(string) (string, error)
+}
+
+// StdioMCPAgentStatus reports installation and registration status for a single stdio MCP server
+// across a supported agent runtime.
+type StdioMCPAgentStatus struct {
+	Agent       string `json:"agent"`
+	Label       string `json:"label"`
+	Installed   bool   `json:"installed"`
+	Registered  bool   `json:"registered"`
+	Disabled    bool   `json:"disabled,omitempty"`
+	NeedsUpdate bool   `json:"needs_update,omitempty"`
+	ConfigPath  string `json:"config_path,omitempty"`
+	Error       string `json:"error,omitempty"`
+}
+
+// RegisterStdioMCPResult is returned after registering or removing a stdio MCP server.
+type RegisterStdioMCPResult struct {
+	OK      bool                  `json:"ok"`
+	Agent   string                `json:"agent"`
+	Enabled bool                  `json:"enabled"`
+	Changed []string              `json:"changed"`
+	Note    string                `json:"note"`
+	Agents  []StdioMCPAgentStatus `json:"agents"`
 }
 
 // MCPServer is a secret-free summary of a configured MCP server.

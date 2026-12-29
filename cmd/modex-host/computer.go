@@ -14,6 +14,7 @@ import (
 
 	"github.com/warmdev/modex/internal/bridge"
 	"github.com/warmdev/modex/internal/computeruse"
+	"github.com/warmdev/modex/internal/extensions"
 )
 
 var browserTabMentionRe = regexp.MustCompile(`(?:^|\s)@tab:([a-zA-Z0-9._-]+)`)
@@ -119,6 +120,66 @@ func computerMCPCommand(stateDir string) *computeruse.MCPCommandInfo {
 		Command: cmdName,
 		Args:    []string{"__computer-mcp", "--socket", sock},
 	}
+}
+
+func mapExtensionMCPAgents(in []extensions.StdioMCPAgentStatus) []computeruse.MCPAgentStatus {
+	out := make([]computeruse.MCPAgentStatus, 0, len(in))
+	for _, a := range in {
+		out = append(out, computeruse.MCPAgentStatus{
+			Agent:       a.Agent,
+			Label:       a.Label,
+			Installed:   a.Installed,
+			Registered:  a.Registered,
+			Disabled:    a.Disabled,
+			NeedsUpdate: a.NeedsUpdate,
+			ConfigPath:  a.ConfigPath,
+			Error:       a.Error,
+		})
+	}
+	return out
+}
+
+func computerMCPStatus(workspace string, cmd *computeruse.MCPCommandInfo) []computeruse.MCPAgentStatus {
+	var command string
+	var args []string
+	if cmd != nil {
+		command = cmd.Command
+		args = cmd.Args
+	}
+	return mapExtensionMCPAgents(extensions.InspectStdioMCPServer(
+		extensions.Options{Workspace: workspace},
+		computeruse.ComputerMCPServerName,
+		command,
+		args,
+	))
+}
+
+func computerMCPRegister(workspace, agent string, enabled bool, cmd *computeruse.MCPCommandInfo) (computeruse.MCPRegisterResult, error) {
+	var command string
+	var args []string
+	if cmd != nil {
+		command = cmd.Command
+		args = cmd.Args
+	}
+	res, err := extensions.RegisterStdioMCPServer(
+		extensions.Options{Workspace: workspace},
+		agent,
+		computeruse.ComputerMCPServerName,
+		command,
+		args,
+		enabled,
+	)
+	if err != nil {
+		return computeruse.MCPRegisterResult{}, err
+	}
+	return computeruse.MCPRegisterResult{
+		OK:      res.OK,
+		Agent:   res.Agent,
+		Enabled: res.Enabled,
+		Changed: res.Changed,
+		Note:    res.Note,
+		Agents:  mapExtensionMCPAgents(res.Agents),
+	}, nil
 }
 
 func handleComputerCommand(ctx context.Context, mgr *computeruse.Manager, cmd bridge.Command) (any, error) {
@@ -360,6 +421,20 @@ func handleComputerCommand(ctx context.Context, mgr *computeruse.Manager, cmd br
 			return nil, err
 		}
 		return mgr.ConnectBrowser(ctx, p.BrowserID)
+
+	case "computer/mcp/register":
+		var p struct {
+			Agent   string `json:"agent"`
+			Enabled *bool  `json:"enabled,omitempty"`
+		}
+		if err := decodeStrictJSONObject(cmd.Params, &p, "computer/mcp/register"); err != nil {
+			return nil, err
+		}
+		enabled := true
+		if p.Enabled != nil {
+			enabled = *p.Enabled
+		}
+		return mgr.RegisterMCP(ctx, p.Agent, enabled)
 
 	case "computer/view/source":
 		var p struct {

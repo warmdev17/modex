@@ -240,3 +240,111 @@ func TestInternalPersistentBrowserLiveCDP(t *testing.T) {
 		t.Fatalf("StopInternalBrowser: %v", err)
 	}
 }
+
+type fakeScrollCaller struct {
+	blockWheel bool
+	sawWheel   atomic.Bool
+	sawEval    atomic.Bool
+	lastExpr   string
+}
+
+func (f *fakeScrollCaller) CallCDP(ctx context.Context, _, method string, params any) (json.RawMessage, error) {
+	if method == "Input.dispatchMouseEvent" {
+		f.sawWheel.Store(true)
+		if f.blockWheel {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		return json.RawMessage(`{}`), nil
+	}
+	if method == "Runtime.evaluate" {
+		f.sawEval.Store(true)
+		if m, ok := params.(map[string]any); ok {
+			if expr, ok := m["expression"].(string); ok {
+				f.lastExpr = expr
+			}
+		}
+		return json.RawMessage(`{"result":{"value":true}}`), nil
+	}
+	return json.RawMessage(`{}`), nil
+}
+
+func TestCDPMouseWheelFallsBackToJSScrollOnTimeout(t *testing.T) {
+	prev := cdpWheelTimeout
+	cdpWheelTimeout = 30 * time.Millisecond
+	t.Cleanup(func() { cdpWheelTimeout = prev })
+
+	fc := &fakeScrollCaller{blockWheel: true}
+	if err := cdpMouseWheel(context.Background(), fc, "ext:1", 400, 300, 0, 5); err != nil {
+		t.Fatalf("expected JS scroll fallback to succeed, got %v", err)
+	}
+	if !fc.sawWheel.Load() || !fc.sawEval.Load() {
+		t.Fatalf("expected both wheel attempt and JS fallback, wheel=%v eval=%v", fc.sawWheel.Load(), fc.sawEval.Load())
+	}
+	if !strings.Contains(fc.lastExpr, "scrollBy") || !strings.Contains(fc.lastExpr, "500") {
+		t.Fatalf("unexpected scroll fallback JS: %s", fc.lastExpr)
+	}
+}
+
+func TestBrowserSnapshotPrioritizesActiveDialogAndInputs(t *testing.T) {
+	if _, err := findBrowserBinary(); err != nil {
+		t.Skip("no Chromium-based browser installed")
+	}
+	var links strings.Builder
+	for i := 0; i < 90; i++ {
+		links.WriteString(`<a href="#x">Feed Link</a> `)
+	}
+	html := `<!doctype html><html><head><title>ModalTest</title></head><body>` +
+		links.String() +
+		`<div role="dialog" aria-modal="true" style="position:fixed;left:80px;top:60px;width:500px;height:360px;z-index:100;background:#fff">` +
+		`<p>Dialog headline here</p>` +
+		`<div role="textbox" contenteditable="true" aria-label="Write a comment" style="width:300px;height:40px"></div>` +
+		`<button style="width:80px;height:32px">Post</button>` +
+		`</div></body></html>`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte(html))
+	}))
+	defer srv.Close()
+
+	stateDir := filepath.Join(t.TempDir(), "agent-chats")
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	mgr := NewManager(ManagerOptions{StateDir: stateDir, Backend: &fakeBackend{ready: true}})
+	defer mgr.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	en := true
+	_, _ = mgr.UpdateConfig(ctx, ConfigPatch{Enabled: &en})
+
+	st, err := mgr.StartInternalBrowser(ctx, srv.URL)
+	if err != nil {
+		t.Fatalf("StartInternalBrowser: %v", err)
+	}
+	tabID := st.Tabs[0].ID
+
+	var obs BrowserObservation
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		obs, err = mgr.ObserveBrowserTab(ctx, tabID, false)
+		if err == nil && strings.Contains(obs.Snapshot, "Write a comment") {
+			break
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
+	if err != nil || len(obs.Elements) < 2 {
+		t.Fatalf("expected prioritized modal elements, err=%v obs=%s", err, obs.Snapshot)
+	}
+	if obs.Elements[0].Ref != "@e1" || obs.Elements[0].Name != "Write a comment" {
+		t.Fatalf("expected modal textbox as @e1, got %+v", obs.Elements[0])
+	}
+	if obs.Elements[1].Ref != "@e2" || obs.Elements[1].Name != "Post" {
+		t.Fatalf("expected modal button as @e2, got %+v", obs.Elements[1])
+	}
+	if !strings.Contains(obs.Snapshot, "[Active dialog] Dialog headline here") {
+		t.Fatalf("expected [Active dialog] excerpt, got:\n%s", obs.Snapshot)
+	}
+	_ = mgr.StopInternalBrowser(ctx, "test done")
+}

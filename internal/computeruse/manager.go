@@ -24,12 +24,14 @@ const (
 // Manager owns the Computer Use config, single virtual sandbox session,
 // Zero-Trust lease/panic-stop state machine, frame broadcaster, and action log.
 type Manager struct {
-	stateDir  string
-	workspace string
-	backend   Backend
-	emitFn    func(method string, payload any)
-	mcpCmdFn  func(stateDir string) *MCPCommandInfo
-	onChange  func()
+	stateDir      string
+	workspace     string
+	backend       Backend
+	emitFn        func(method string, payload any)
+	mcpCmdFn      func(stateDir string) *MCPCommandInfo
+	mcpStatusFn   func(cmd *MCPCommandInfo) []MCPAgentStatus
+	mcpRegisterFn func(agent string, enabled bool, cmd *MCPCommandInfo) (MCPRegisterResult, error)
+	onChange      func()
 
 	mu            sync.Mutex
 	cfg           Config
@@ -67,12 +69,14 @@ type Manager struct {
 
 // ManagerOptions configures Manager dependencies.
 type ManagerOptions struct {
-	StateDir  string
-	Workspace string
-	Backend   Backend
-	Emit      func(method string, payload any)
-	MCPCmd    func(stateDir string) *MCPCommandInfo
-	OnChange  func()
+	StateDir      string
+	Workspace     string
+	Backend       Backend
+	Emit          func(method string, payload any)
+	MCPCmd        func(stateDir string) *MCPCommandInfo
+	MCPStatusFn   func(cmd *MCPCommandInfo) []MCPAgentStatus
+	MCPRegisterFn func(agent string, enabled bool, cmd *MCPCommandInfo) (MCPRegisterResult, error)
+	OnChange      func()
 }
 
 // NewManager creates a Manager, loads persisted config (defaulting to disabled on missing/corrupt),
@@ -84,12 +88,14 @@ func NewManager(opts ManagerOptions) *Manager {
 	}
 	cfg, warn := LoadConfig(opts.StateDir)
 	m := &Manager{
-		stateDir:   opts.StateDir,
-		workspace:  opts.Workspace,
-		backend:    backend,
-		emitFn:     opts.Emit,
-		mcpCmdFn:   opts.MCPCmd,
-		onChange:   opts.OnChange,
+		stateDir:      opts.StateDir,
+		workspace:     opts.Workspace,
+		backend:       backend,
+		emitFn:        opts.Emit,
+		mcpCmdFn:      opts.MCPCmd,
+		mcpStatusFn:   opts.MCPStatusFn,
+		mcpRegisterFn: opts.MCPRegisterFn,
+		onChange:      opts.OnChange,
 		cfg:        cfg,
 		cfgWarning: warn,
 		limiter:    NewRateLimiter(cfg.RateLimitPerSec),
@@ -185,6 +191,10 @@ func (m *Manager) Status(ctx context.Context) Status {
 	if m.mcpCmdFn != nil {
 		mcpCmd = m.mcpCmdFn(m.stateDir)
 	}
+	var mcpAgents []MCPAgentStatus
+	if m.mcpStatusFn != nil {
+		mcpAgents = m.mcpStatusFn(mcpCmd)
+	}
 	return Status{
 		Config:        cfg,
 		ConfigWarning: warn,
@@ -192,8 +202,24 @@ func (m *Manager) Status(ctx context.Context) Status {
 		Session:       sessCopy,
 		Browser:       m.BrowserStatus(ctx),
 		MCPCommand:    mcpCmd,
+		MCPAgents:     mcpAgents,
 		RecentActions: actions,
 	}
+}
+
+// RegisterMCP registers or removes the modex-computer stdio MCP server for the requested agent(s).
+func (m *Manager) RegisterMCP(_ context.Context, agent string, enabled bool) (MCPRegisterResult, error) {
+	if m.mcpRegisterFn == nil {
+		return MCPRegisterResult{}, errors.New("MCP registration is unavailable on this host")
+	}
+	var mcpCmd *MCPCommandInfo
+	if m.mcpCmdFn != nil {
+		mcpCmd = m.mcpCmdFn(m.stateDir)
+	}
+	if enabled && (mcpCmd == nil || strings.TrimSpace(mcpCmd.Command) == "") {
+		return MCPRegisterResult{}, errors.New("computer use MCP command is unavailable")
+	}
+	return m.mcpRegisterFn(agent, enabled, mcpCmd)
 }
 
 // UpdateConfig merges patch, persists config atomically, and stops any live sandbox if disabled.
