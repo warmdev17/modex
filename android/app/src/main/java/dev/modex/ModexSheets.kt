@@ -1114,8 +1114,13 @@ internal fun WorkspaceFilePicker(
     val pickerDesc = tr("Workspace file picker", "Trình chọn tệp workspace")
     val filteredRefs = if (onSelectReference != null) {
         references.filter { ref ->
-            query.isBlank() || ref.name.contains(query, true) || ref.title.contains(query, true)
-        }.take(6)
+            query.isBlank() ||
+                (ref.kind == "browser_tab" && (query.equals("tab", true) || query.startsWith("tab:", true) && ref.marker.contains(query, true))) ||
+                ref.name.contains(query, true) ||
+                ref.title.contains(query, true) ||
+                ref.description.contains(query, true) ||
+                ref.marker.contains(query, true)
+        }.sortedBy { if (it.kind == "browser_tab") 0 else 1 }.take(8)
     } else emptyList()
     val pickerShape = RoundedCornerShape(20.dp)
     val uiStyle = LocalModexUiStyle.current
@@ -1197,7 +1202,8 @@ internal fun WorkspaceFilePicker(
                 if (filteredRefs.isNotEmpty() && onSelectReference != null) {
                     item(key = "refs-header") {
                         Text(
-                            tr("SKILLS & PLUGINS", "KỸ NĂNG & PLUGIN"),
+                            if (filteredRefs.any { it.kind == "browser_tab" }) tr("TABS, SKILLS & PLUGINS", "TAB, KỸ NĂNG & PLUGIN")
+                            else tr("SKILLS & PLUGINS", "KỸ NĂNG & PLUGIN"),
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = palette.subtext,
@@ -1216,10 +1222,16 @@ internal fun WorkspaceFilePicker(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                ChatGlyph(if (ref.kind == "plugin") ChatIcon.Plugin else ChatIcon.Skill, color = palette.subtext)
+                                val glyph = when (ref.kind) {
+                                    "browser_tab" -> ChatIcon.Computer
+                                    "plugin" -> ChatIcon.Plugin
+                                    else -> ChatIcon.Skill
+                                }
+                                ChatGlyph(glyph, color = if (ref.kind == "browser_tab") palette.accent else palette.subtext)
                                 Column(Modifier.weight(1f)) {
                                     Text(ref.marker, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall, color = palette.accent, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    if (ref.description.isNotBlank()) Text(ref.description, style = MaterialTheme.typography.bodySmall, color = palette.subtext, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    val sub = if (ref.kind == "browser_tab") listOf(ref.scope, ref.title, ref.description).filter { it.isNotBlank() }.joinToString(" · ") else ref.description
+                                    if (sub.isNotBlank()) Text(sub, style = MaterialTheme.typography.bodySmall, color = palette.subtext, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
                         }

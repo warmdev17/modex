@@ -95,4 +95,48 @@ class HostComputerTest {
         assertNull(ctrl.uiState.takeoverAlert)
         assertTrue(ctrl.uiState.recentActions.isEmpty())
     }
+
+    @Test
+    fun browserStatusAndTabMentionsMapAndInsertCleanly() {
+        val rawBrowser = JSONObject()
+            .put("internal_running", true)
+            .put("extension_connected", true)
+            .put("extension_clients", 1)
+            .put("active_tab_id", "ext:42")
+            .put("view_source", "browser")
+            .put("persistent_profile", true)
+            .put("profile_exists", true)
+            .put(
+                "tabs",
+                JSONArray().put(
+                    JSONObject()
+                        .put("id", "ext:42")
+                        .put("source", "extension")
+                        .put("slug", "ext-42-github-com")
+                        .put("marker", "@tab:ext-42-github-com")
+                        .put("title", "GitHub PR")
+                        .put("url", "https://github.com/warmdev/modex")
+                        .put("shared", true)
+                        .put("attached", true)
+                        .put("active", true),
+                ),
+            )
+        val br = parseBrowserStatus(rawBrowser)
+        assertTrue(br.internalRunning)
+        assertTrue(br.extensionConnected)
+        assertTrue(br.isLiveBrowser)
+        assertEquals("browser", br.viewSource)
+        assertEquals(1, br.tabs.size)
+
+        val refs = browserTabsToPromptReferences(br.tabs)
+        assertEquals(1, refs.size)
+        assertEquals("browser_tab", refs[0].kind)
+        assertEquals("@tab:ext-42-github-com", refs[0].marker)
+        assertEquals("Chrome", refs[0].scope)
+
+        val q = referenceQuery("Check @tab", 10)
+        assertNotNull(q)
+        val (inserted, _) = insertReference("Check @tab", q!!, refs[0])
+        assertEquals("Check @tab:ext-42-github-com ", inserted)
+    }
 }

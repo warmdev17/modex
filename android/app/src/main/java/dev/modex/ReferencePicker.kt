@@ -21,7 +21,9 @@ internal fun ReferencePicker(
     onSelect: (PromptReference) -> Unit
 ) {
     val matches = catalog.entries.filter { entry ->
-        query.isBlank() || listOf(entry.name, entry.title, entry.description, entry.scope, entry.pluginId).any { it.contains(query, ignoreCase = true) }
+        query.isBlank() ||
+            (entry.kind == "browser_tab" && (query.equals("tab", true) || query.startsWith("tab:", true) && entry.marker.contains(query, true))) ||
+            listOf(entry.name, entry.title, entry.description, entry.scope, entry.pluginId, entry.marker).any { it.contains(query, true) }
     }
     val palette = LocalModexPalette.current
     val uiStyle = LocalModexUiStyle.current
@@ -69,6 +71,7 @@ internal fun ReferencePicker(
                 item(key = "kind:$kind") {
                     Text(
                         when (kind) {
+                            "browser_tab" -> tr("Browser tabs", "Tab trình duyệt")
                             "skill" -> tr("Skills", "Kỹ năng")
                             "plugin" -> tr("Plugins", "Plugin")
                             else -> kind.replaceFirstChar { it.titlecase() }
@@ -81,6 +84,7 @@ internal fun ReferencePicker(
                 items(entries, key = { it.kind + ":" + it.path }) { entry ->
                     val enabled = entry.enabled && (selected.size < 8 || selected.any { it.kind == entry.kind && it.name == entry.name })
                     val kindVi = when (entry.kind) {
+                        "browser_tab" -> "tab trình duyệt"
                         "skill" -> "kỹ năng"
                         "plugin" -> "plugin"
                         else -> entry.kind
@@ -88,7 +92,12 @@ internal fun ReferencePicker(
                     val selectEntryDesc = tr("Select ${entry.kind} ${entry.name}", "Chọn $kindVi ${entry.name}")
                     Surface(onClick = { onSelect(entry) }, enabled = enabled, color = rowBg, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth().semantics { contentDescription = selectEntryDesc }) {
                         Row(Modifier.padding(horizontal = 4.dp, vertical = 8.dp).heightIn(min = 48.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                            CompositionLocalProvider(LocalContentColor provides if (enabled) palette.accent else palette.subtext) { ChatGlyph(if (entry.kind == "plugin") ChatIcon.Plugin else ChatIcon.Skill) }
+                            val icon = when (entry.kind) {
+                                "browser_tab" -> ChatIcon.Computer
+                                "plugin" -> ChatIcon.Plugin
+                                else -> ChatIcon.Skill
+                            }
+                            CompositionLocalProvider(LocalContentColor provides if (enabled) palette.accent else palette.subtext) { ChatGlyph(icon) }
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(entry.title, style = MaterialTheme.typography.bodyMedium, color = if (enabled) palette.text else palette.subtext, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 if (entry.description.isNotBlank()) Text(entry.description, style = MaterialTheme.typography.bodySmall, color = palette.subtext, maxLines = 2, overflow = TextOverflow.Ellipsis)

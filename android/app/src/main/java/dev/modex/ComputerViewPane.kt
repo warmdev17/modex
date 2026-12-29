@@ -12,6 +12,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -24,6 +25,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -31,6 +33,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -77,8 +80,13 @@ internal fun ComputerViewPane(
     val palette = LocalModexPalette.current
     val state = bindings.state
     val session = state.session
-    val isLive = session?.isLive == true
-    val isTakeover = session?.isTakeover == true
+    val browser = state.browser
+    val isBrowserMode = browser.viewSource == "browser"
+    val tabs = browser.tabs
+    val activeTab = tabs.firstOrNull { it.id == browser.activeTabId } ?: tabs.firstOrNull()
+    val hasBrowserLive = browser.isLiveBrowser
+    val isLive = if (isBrowserMode) hasBrowserLive else session?.isLive == true
+    val isTakeover = if (isBrowserMode) (state.browserTakeover || session?.isTakeover == true) else session?.isTakeover == true
     val isFrozen = session?.isFrozen == true
     val lifecycleOwner = LocalLifecycleOwner.current
 
@@ -86,10 +94,17 @@ internal fun ComputerViewPane(
     var showLaunchSheet by rememberSaveable { mutableStateOf(false) }
     var showStopSheet by rememberSaveable { mutableStateOf(false) }
     var launchUrl by rememberSaveable { mutableStateOf("") }
+    var browserUrl by rememberSaveable { mutableStateOf("") }
     var typeText by rememberSaveable { mutableStateOf("") }
     var clipText by rememberSaveable { mutableStateOf("") }
     var showActions by rememberSaveable { mutableStateOf(false) }
-    var launchRefreshNonce by remember { mutableStateOf(0) }
+    var launchRefreshNonce by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(isBrowserMode, activeTab?.id, activeTab?.url) {
+        if (isBrowserMode && !activeTab?.url.isNullOrBlank()) {
+            browserUrl = activeTab!!.url
+        }
+    }
 
     LaunchedEffect(launchRefreshNonce) {
         if (launchRefreshNonce > 0) {
@@ -128,7 +143,7 @@ internal fun ComputerViewPane(
     }
 
     // Automatically start/pause frame stream with pane visibility and Android lifecycle.
-    LaunchedEffect(bindings.connected, state.config.enabled, session?.id) {
+    LaunchedEffect(bindings.connected, state.config.enabled, session?.id, browser.viewSource, browser.activeTabId, isLive) {
         if (bindings.connected && state.config.enabled && isLive) {
             bindings.onSetWatching(true, false)
         }
@@ -252,7 +267,7 @@ internal fun ComputerViewPane(
                 showDivider = false,
             ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 8.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 10.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
@@ -261,7 +276,7 @@ internal fun ComputerViewPane(
                         description = tr("Back", "Quay lại"),
                         onClick = onBack,
                     )
-                    Column(modifier = Modifier.weight(1f).padding(horizontal = 4.dp)) {
+                    Column(modifier = Modifier.weight(1f).padding(horizontal = 8.dp)) {
                         Text(
                             tr("Computer View", "Màn hình máy ảo"),
                             style = MaterialTheme.typography.titleSmall,
@@ -271,18 +286,30 @@ internal fun ComputerViewPane(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            if (session != null) "${session.display.ifBlank { "sandbox" }} · $stateLabel" else stateLabel,
+                            when {
+                                isBrowserMode && activeTab != null -> "${if (activeTab.source == "extension") "Chrome" else "Internal"} · $stateLabel"
+                                isBrowserMode -> "${tr("Browser", "Trình duyệt")} · $stateLabel"
+                                session != null -> "${session.display.ifBlank { "sandbox" }} · $stateLabel"
+                                else -> stateLabel
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = stateColor,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    if (isLive && !isFrozen) {
+                    if (!isBrowserMode && isLive && !isFrozen) {
                         ModexHeaderCircleButton(
                             icon = ChatIcon.New,
                             description = tr("Launch app", "Mở app"),
                             onClick = { showLaunchSheet = true },
+                        )
+                    }
+                    if (isBrowserMode && state.config.enabled) {
+                        ModexHeaderCircleButton(
+                            icon = ChatIcon.New,
+                            description = tr("New tab", "Tab mới"),
+                            onClick = { bindings.onOpenBrowserTab("", "") },
                         )
                     }
                     ModexHeaderCircleButton(
@@ -394,6 +421,7 @@ internal fun ComputerViewPane(
                             onClick = { bindings.onSetTakeover(!isTakeover, "") },
                             enabled = bindings.connected && !state.busy && !isFrozen,
                             shape = CircleShape,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = if (isTakeover) palette.warning else palette.accent,
                                 contentColor = palette.onAccent,
@@ -408,6 +436,7 @@ internal fun ComputerViewPane(
                         FilledTonalButton(
                             onClick = { showKeyboard = !showKeyboard },
                             shape = CircleShape,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                             modifier = Modifier.heightIn(min = 48.dp),
                         ) {
                             Text(tr("Keys", "Phím"), maxLines = 1)
@@ -415,6 +444,7 @@ internal fun ComputerViewPane(
                         FilledTonalButton(
                             onClick = { showActions = !showActions },
                             shape = CircleShape,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                             modifier = Modifier.heightIn(min = 48.dp),
                         ) {
                             Text("${state.recentActions.size}", maxLines = 1)
@@ -423,6 +453,7 @@ internal fun ComputerViewPane(
                             onClick = { showStopSheet = true },
                             enabled = bindings.connected && !state.busy,
                             shape = CircleShape,
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = palette.danger,
                                 contentColor = Color.White,
@@ -440,6 +471,101 @@ internal fun ComputerViewPane(
         Column(
             modifier = Modifier.fillMaxSize().padding(innerPadding),
         ) {
+            if (state.config.enabled) {
+                Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
+                    ModexSegmentedControl(
+                        options = listOf(
+                            "browser" to tr("Browser", "Trình duyệt"),
+                            "sandbox" to tr("Desktop", "Máy ảo"),
+                        ),
+                        selected = if (isBrowserMode) "browser" else "sandbox",
+                        onSelect = { src -> bindings.onSetViewSource(src, activeTab?.id.orEmpty()) },
+                    )
+                }
+            }
+
+            if (state.config.enabled && isBrowserMode && tabs.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 12.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    tabs.forEach { tab ->
+                        val selectedTab = tab.id == activeTab?.id
+                        ModexGlassCard(
+                            shape = CircleShape,
+                            baseColor = if (selectedTab) palette.accent.copy(alpha = 0.22f) else palette.surface,
+                            modifier = Modifier.clickable { bindings.onSelectBrowserTab(tab.id) },
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    if (tab.source == "extension") "Chrome" else "Int",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = palette.accent,
+                                    maxLines = 1,
+                                )
+                                Text(
+                                    tab.title.ifBlank { tab.url.ifBlank { tab.slug } },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (selectedTab) palette.text else palette.subtext,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.heightIn(max = 20.dp),
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(20.dp)
+                                        .clip(CircleShape)
+                                        .clickable { bindings.onCloseBrowserTab(tab.id) },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    ChatGlyph(ChatIcon.Close, color = palette.subtext, glyphSize = 12.dp)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (state.config.enabled && isBrowserMode && isLive) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    ModexTextField(
+                        label = "URL",
+                        value = browserUrl,
+                        onValueChange = { browserUrl = it },
+                        placeholder = "https://…",
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    FilledTonalButton(
+                        onClick = {
+                            val target = browserUrl.trim()
+                            if (target.isNotEmpty()) {
+                                if (activeTab != null) bindings.onNavigateBrowserTab(target, activeTab.id)
+                                else bindings.onStartInternalBrowser(target)
+                            }
+                        },
+                        enabled = bindings.connected && !state.busy && browserUrl.isNotBlank(),
+                        shape = CircleShape,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Text(tr("Go", "Đi"), maxLines = 1)
+                    }
+                }
+            }
+
             if (state.error.isNotBlank()) {
                 Text(
                     state.error,
@@ -481,8 +607,8 @@ internal fun ComputerViewPane(
                                     tapY = localY,
                                     viewWidth = viewSize.width.toFloat(),
                                     viewHeight = viewSize.height.toFloat(),
-                                    frameWidth = state.frame?.width ?: session.width,
-                                    frameHeight = state.frame?.height ?: session.height,
+                                    frameWidth = state.frame?.width ?: session?.width ?: 1280,
+                                    frameHeight = state.frame?.height ?: session?.height ?: 720,
                                 ) ?: return@detectTapGestures
                                 tapMarker = pos
                                 bindings.onSendInput(
@@ -505,8 +631,8 @@ internal fun ComputerViewPane(
                                     tapY = localY,
                                     viewWidth = viewSize.width.toFloat(),
                                     viewHeight = viewSize.height.toFloat(),
-                                    frameWidth = state.frame?.width ?: session.width,
-                                    frameHeight = state.frame?.height ?: session.height,
+                                    frameWidth = state.frame?.width ?: session?.width ?: 1280,
+                                    frameHeight = state.frame?.height ?: session?.height ?: 720,
                                 ) ?: return@detectTapGestures
                                 tapMarker = pos
                                 bindings.onSendInput(
@@ -557,15 +683,33 @@ internal fun ComputerViewPane(
                         ) {
                             ChatGlyph(ChatIcon.Computer, color = palette.accent, glyphSize = 36.dp)
                             Text(
-                                tr("Sandbox stopped", "Sandbox đã dừng"),
+                                if (isBrowserMode) tr("No browser tabs yet", "Chưa có tab trình duyệt")
+                                else tr("Sandbox stopped", "Sandbox đã dừng"),
                                 style = MaterialTheme.typography.titleSmall,
                                 color = Color(0xFFCDD6F4),
                             )
-                            Button(
-                                onClick = bindings.onStartSandbox,
-                                enabled = bindings.connected && !state.busy,
-                            ) {
-                                Text(tr("Start sandbox", "Bật sandbox"))
+                            if (isBrowserMode) {
+                                Text(
+                                    tr(
+                                        "Start the internal persistent browser or share a tab with the Chrome Companion extension.",
+                                        "Bật trình duyệt nội bộ lưu phiên hoặc chia sẻ tab qua Chrome Companion extension.",
+                                    ),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color(0xFFA6ADC8),
+                                )
+                                Button(
+                                    onClick = { bindings.onStartInternalBrowser(browserUrl.trim()) },
+                                    enabled = bindings.connected && !state.busy,
+                                ) {
+                                    Text(tr("Start Internal Browser", "Bật trình duyệt nội bộ"))
+                                }
+                            } else {
+                                Button(
+                                    onClick = bindings.onStartSandbox,
+                                    enabled = bindings.connected && !state.busy,
+                                ) {
+                                    Text(tr("Start sandbox", "Bật sandbox"))
+                                }
                             }
                         }
                     }
@@ -583,7 +727,7 @@ internal fun ComputerViewPane(
                                     translationY = pan.y
                                 },
                         )
-                        if (isLive && !isFrozen && session?.apps.isNullOrEmpty()) {
+                        if (!isBrowserMode && isLive && !isFrozen && session?.apps.isNullOrEmpty()) {
                             ModexGlassCard(
                                 shape = CircleShape,
                                 baseColor = palette.mantle,
@@ -802,16 +946,22 @@ internal fun ComputerInlineBanner(
                 )
             }
             if (alert == null && sess?.isLive == true) {
-                Spacer(modifier = Modifier.width(2.dp))
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(palette.danger.copy(alpha = 0.16f))
-                        .clickable { bindings.onPanicStop(false) },
-                    contentAlignment = Alignment.Center,
+                val actionDesc = if (sess.isFrozen) tr("Terminate sandbox", "Tắt hẳn sandbox") else tr("Freeze sandbox", "Đóng băng sandbox")
+                FilledIconButton(
+                    onClick = { bindings.onPanicStop(sess.isFrozen) },
+                    shape = CircleShape,
+                    colors = IconButtonDefaults.filledIconButtonColors(
+                        containerColor = palette.danger,
+                        contentColor = Color.White,
+                    ),
+                    modifier = Modifier.size(40.dp),
                 ) {
-                    ChatGlyph(ChatIcon.Stop, color = palette.danger, glyphSize = 14.dp)
+                    ChatGlyph(
+                        if (sess.isFrozen) ChatIcon.Delete else ChatIcon.Stop,
+                        description = actionDesc,
+                        color = Color.White,
+                        glyphSize = 16.dp,
+                    )
                 }
             }
         }

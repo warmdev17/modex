@@ -1694,10 +1694,24 @@ private fun WorkspaceMainScaffold(
             commandsAvailable = sessionCapabilities.supportsCommands,
             commandsEnabled = sessionCapabilities.supportsCommands && connected && selected.isNotBlank() && !chat.historyLoading,
             draftKey = activeDraftThread,
-            referenceCatalog = composer.referenceCatalog, referencesLoading = composer.referencesLoading,
-            referenceStatus = composer.referenceStatus, referencesAvailable = sessionCapabilities.references,
-            referenceEnabled = sessionCapabilities.references && connected && selected.isNotBlank() && !chat.historyLoading,
-            chosenReferences = if (sessionCapabilities.references) chosenReferences else emptyList(),
+            referenceCatalog = run {
+                val tabRefs = remember(computerBindings.state.browser.tabs) {
+                    browserTabsToPromptReferences(computerBindings.state.browser.tabs)
+                }
+                remember(composer.referenceCatalog, tabRefs) {
+                    if (tabRefs.isEmpty()) composer.referenceCatalog
+                    else ReferenceCatalog(
+                        entries = tabRefs + composer.referenceCatalog.entries,
+                        supportedKinds = (listOf("browser_tab") + composer.referenceCatalog.supportedKinds).distinct(),
+                        issues = composer.referenceCatalog.issues,
+                    )
+                }
+            },
+            referencesLoading = composer.referencesLoading,
+            referenceStatus = composer.referenceStatus,
+            referencesAvailable = sessionCapabilities.references || computerBindings.state.browser.tabs.isNotEmpty(),
+            referenceEnabled = (sessionCapabilities.references || computerBindings.state.browser.tabs.isNotEmpty()) && connected && !chat.historyLoading && (selected.isNotBlank() || computerBindings.state.browser.tabs.isNotEmpty()),
+            chosenReferences = if (sessionCapabilities.references || computerBindings.state.browser.tabs.isNotEmpty()) chosenReferences else emptyList(),
             onRefreshReferences = composer.onRefreshReferences,
             workspaceFilesAvailable = sessionCapabilities.workspaceFiles && activeWorkspace.isNotBlank() && attachmentsEnabled,
             workspaceFiles = composer.workspaceFiles, workspaceFilesLoading = composer.workspaceFilesLoading,

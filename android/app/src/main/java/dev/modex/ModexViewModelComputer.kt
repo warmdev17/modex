@@ -119,6 +119,73 @@ internal class ComputerUseController(
         uiState = uiState.copy(lastClipboardText = text)
     }
 
+    fun startInternalBrowser(url: String = "") {
+        if (!isConnected() || !isSupported()) return
+        val params = JSONObject().apply {
+            if (url.isNotBlank()) put("url", url.trim())
+        }
+        val id = onRequest("computer/browser/start", params, "computer") ?: return
+        pending[id] = "computer/browser/start"
+        uiState = uiState.copy(busy = true, error = "")
+    }
+
+    fun stopInternalBrowser() {
+        if (!isConnected() || !isSupported()) return
+        val id = onRequest("computer/browser/stop", JSONObject(), "computer") ?: return
+        pending[id] = "computer/browser/stop"
+        uiState = uiState.copy(busy = true, error = "")
+    }
+
+    fun openBrowserTab(source: String = "", url: String = "") {
+        if (!isConnected() || !isSupported()) return
+        val params = JSONObject().apply {
+            if (source.isNotBlank()) put("source", source)
+            if (url.isNotBlank()) put("url", url.trim())
+        }
+        val id = onRequest("computer/browser/open", params, "computer") ?: return
+        pending[id] = "computer/browser/open"
+        uiState = uiState.copy(busy = true, error = "")
+    }
+
+    fun selectBrowserTab(tabId: String) {
+        if (!isConnected() || !isSupported() || tabId.isBlank()) return
+        val id = onRequest("computer/browser/select", JSONObject().put("tab_id", tabId), "computer") ?: return
+        pending[id] = "computer/browser/select"
+    }
+
+    fun navigateBrowserTab(url: String, tabId: String = "") {
+        if (!isConnected() || !isSupported() || url.isBlank()) return
+        val params = JSONObject().put("url", url.trim()).apply {
+            if (tabId.isNotBlank()) put("tab_id", tabId)
+        }
+        val id = onRequest("computer/browser/navigate", params, "computer") ?: return
+        pending[id] = "computer/browser/navigate"
+        uiState = uiState.copy(busy = true, error = "")
+    }
+
+    fun closeBrowserTab(tabId: String) {
+        if (!isConnected() || !isSupported() || tabId.isBlank()) return
+        val id = onRequest("computer/browser/close_tab", JSONObject().put("tab_id", tabId), "computer") ?: return
+        pending[id] = "computer/browser/close_tab"
+    }
+
+    fun clearBrowserProfile() {
+        if (!isConnected() || !isSupported()) return
+        val id = onRequest("computer/browser/clear_profile", JSONObject(), "computer") ?: return
+        pending[id] = "computer/browser/clear_profile"
+        uiState = uiState.copy(busy = true, error = "")
+    }
+
+    fun setViewSource(source: String, tabId: String = "") {
+        if (!isConnected() || !isSupported()) return
+        val params = JSONObject().put("source", source).apply {
+            if (tabId.isNotBlank()) put("tab_id", tabId)
+        }
+        val id = onRequest("computer/view/source", params, "computer") ?: return
+        pending[id] = "computer/view/source"
+        uiState = uiState.copy(frame = null)
+    }
+
     fun dismissTakeoverAlert() {
         uiState = uiState.copy(takeoverAlert = null)
     }
@@ -135,12 +202,15 @@ internal class ComputerUseController(
             "computer/status" -> {
                 val parsed = parseComputerStatus(res)
                 if (parsed != null) {
+                    val hasAnyLive = parsed.session != null ||
+                        (parsed.browser.viewSource == "browser" && parsed.browser.isLiveBrowser)
                     uiState = parsed.copy(
                         loading = false,
                         busy = false,
-                        watching = uiState.watching && parsed.session != null,
-                        frame = if (parsed.session != null) uiState.frame else null,
+                        watching = uiState.watching && hasAnyLive,
+                        frame = if (hasAnyLive) uiState.frame else null,
                         takeoverAlert = if (parsed.session != null) uiState.takeoverAlert else null,
+                        browserTakeover = uiState.browserTakeover,
                         lastClipboardText = uiState.lastClipboardText,
                     )
                 } else {
@@ -190,11 +260,13 @@ internal class ComputerUseController(
             }
             "computer/takeover/set" -> {
                 val sess = parseComputerSession(res?.optJSONObject("session"))
+                val nextTakeover = sess?.isTakeover == true
                 uiState = uiState.copy(
                     busy = false,
                     error = "",
-                    session = sess ?: uiState.session,
-                    takeoverAlert = if (sess?.isTakeover == true) uiState.takeoverAlert else null,
+                    session = if (sess != null && sess.mode == "virtual_sandbox") sess else uiState.session,
+                    browserTakeover = nextTakeover,
+                    takeoverAlert = if (nextTakeover) uiState.takeoverAlert else null,
                 )
             }
             "computer/panic_stop" -> {
@@ -203,15 +275,47 @@ internal class ComputerUseController(
                 uiState = uiState.copy(
                     busy = false,
                     error = "",
-                    session = if (stopped) null else sess,
+                    session = if (sess != null && sess.mode == "virtual_sandbox" && !stopped) sess else if (stopped) null else uiState.session,
                     frame = if (stopped) null else uiState.frame,
                     takeoverAlert = null,
+                    browserTakeover = false,
                     watching = if (stopped) false else uiState.watching,
                 )
             }
             "computer/clipboard/get" -> {
                 val txt = res?.optString("text").orEmpty()
                 uiState = uiState.copy(lastClipboardText = txt)
+            }
+            "computer/tabs/list",
+            "computer/browser/start",
+            "computer/browser/stop",
+            "computer/browser/select",
+            "computer/browser/navigate",
+            "computer/browser/close_tab",
+            "computer/browser/clear_profile",
+            "computer/view/source" -> {
+                val br = parseBrowserStatus(res)
+                uiState = uiState.copy(
+                    busy = false,
+                    error = "",
+                    browser = br,
+                    browserTakeover = if (method == "computer/browser/stop" || method == "computer/browser/clear_profile") false else uiState.browserTakeover,
+                    frame = if (method == "computer/browser/stop" || method == "computer/browser/clear_profile") null else uiState.frame,
+                )
+                if (method == "computer/browser/start" || method == "computer/browser/select" || method == "computer/view/source") {
+                    if (uiState.watching && br.viewSource == "browser" && br.isLiveBrowser) {
+                        fetchFrame(force = true)
+                    }
+                }
+            }
+            "computer/browser/open" -> {
+                val brObj = res?.optJSONObject("browser")
+                uiState = uiState.copy(
+                    busy = false,
+                    error = "",
+                    browser = if (brObj != null) parseBrowserStatus(brObj) else uiState.browser,
+                )
+                if (uiState.watching) fetchFrame(force = true)
             }
             else -> {
                 uiState = uiState.copy(loading = false, busy = false)
@@ -245,6 +349,10 @@ internal class ComputerUseController(
             "computer/takeover_required" -> {
                 val alert = parseComputerTakeoverAlert(params) ?: return
                 uiState = uiState.copy(takeoverAlert = alert)
+            }
+            "computer/tabs/updated" -> {
+                val br = parseBrowserStatus(params)
+                uiState = uiState.copy(browser = br)
             }
         }
     }

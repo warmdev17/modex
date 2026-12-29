@@ -18,6 +18,15 @@ internal val COMPUTER_RPC_METHODS: Set<String> = setOf(
     "computer/panic_stop",
     "computer/clipboard/get",
     "computer/clipboard/set",
+    "computer/tabs/list",
+    "computer/browser/start",
+    "computer/browser/stop",
+    "computer/browser/open",
+    "computer/browser/select",
+    "computer/browser/navigate",
+    "computer/browser/close_tab",
+    "computer/browser/clear_profile",
+    "computer/view/source",
 )
 
 internal const val MAX_COMPUTER_ACTIONS = 30
@@ -35,7 +44,39 @@ internal data class ComputerConfig(
     val streamIdleFps: Int = 1,
     val streamJpegQuality: Int = 68,
     val maxFrameBytes: Int = 153600,
+    val persistentBrowserProfile: Boolean = true,
+    val browserExtensionEnabled: Boolean = true,
 )
+
+@Immutable
+internal data class BrowserTab(
+    val id: String,
+    val source: String = "internal",
+    val slug: String,
+    val marker: String = "@tab:$slug",
+    val title: String = "",
+    val url: String = "",
+    val shared: Boolean = false,
+    val attached: Boolean = false,
+    val active: Boolean = false,
+)
+
+@Immutable
+internal data class BrowserStatus(
+    val internalRunning: Boolean = false,
+    val extensionConnected: Boolean = false,
+    val extensionClients: Int = 0,
+    val activeTabId: String = "",
+    val viewSource: String = "sandbox",
+    val tabs: List<BrowserTab> = emptyList(),
+    val persistentProfile: Boolean = true,
+    val profileExists: Boolean = false,
+    val extensionPath: String = "",
+    val extensionInstallCmd: String = "modex browser install-extension",
+) {
+    val isLiveBrowser: Boolean
+        get() = internalRunning || (extensionConnected && tabs.isNotEmpty())
+}
 
 @Immutable
 internal data class ComputerToolCheck(
@@ -127,6 +168,8 @@ internal data class ComputerUseUiState(
     val config: ComputerConfig = ComputerConfig(),
     val diagnostics: ComputerDiagnostics = ComputerDiagnostics(),
     val session: ComputerSessionInfo? = null,
+    val browser: BrowserStatus = BrowserStatus(),
+    val browserTakeover: Boolean = false,
     val mcpCommand: String = "",
     val frame: ComputerFrame? = null,
     val recentActions: List<ComputerActionEvent> = emptyList(),
@@ -153,6 +196,14 @@ internal data class ComputerUseBindings(
     val onPanicStop: (Boolean) -> Unit = {},
     val onClipboardGet: () -> Unit = {},
     val onClipboardSet: (String) -> Unit = {},
+    val onStartInternalBrowser: (String) -> Unit = {},
+    val onStopInternalBrowser: () -> Unit = {},
+    val onOpenBrowserTab: (String, String) -> Unit = { _, _ -> },
+    val onSelectBrowserTab: (String) -> Unit = {},
+    val onNavigateBrowserTab: (String, String) -> Unit = { _, _ -> },
+    val onCloseBrowserTab: (String) -> Unit = {},
+    val onClearBrowserProfile: () -> Unit = {},
+    val onSetViewSource: (String, String) -> Unit = { _, _ -> },
     val onDismissTakeoverAlert: () -> Unit = {},
     val onOpenComputerView: () -> Unit = {},
     val onOpenHostSettings: () -> Unit = {},
@@ -173,8 +224,62 @@ internal fun parseComputerConfig(obj: JSONObject?): ComputerConfig {
         streamIdleFps = obj.optInt("stream_idle_fps", 1),
         streamJpegQuality = obj.optInt("stream_jpeg_quality", 68),
         maxFrameBytes = obj.optInt("max_frame_bytes", 153600),
+        persistentBrowserProfile = obj.optBoolean("persistent_browser_profile", true),
+        browserExtensionEnabled = obj.optBoolean("browser_extension_enabled", true),
     )
 }
+
+internal fun parseBrowserStatus(obj: JSONObject?): BrowserStatus {
+    if (obj == null) return BrowserStatus()
+    val arr = obj.optJSONArray("tabs") ?: JSONArray()
+    val tabs = buildList {
+        for (i in 0 until arr.length()) {
+            val t = arr.optJSONObject(i) ?: continue
+            val id = t.optString("id").trim()
+            val slug = t.optString("slug").trim()
+            if (id.isEmpty() || slug.isEmpty()) continue
+            add(
+                BrowserTab(
+                    id = id,
+                    source = if (t.optString("source") == "extension") "extension" else "internal",
+                    slug = slug,
+                    marker = t.optString("marker").trim().ifEmpty { "@tab:$slug" },
+                    title = t.optString("title").trim(),
+                    url = t.optString("url").trim(),
+                    shared = t.optBoolean("shared", false),
+                    attached = t.optBoolean("attached", false),
+                    active = t.optBoolean("active", false),
+                ),
+            )
+        }
+    }
+    return BrowserStatus(
+        internalRunning = obj.optBoolean("internal_running", false),
+        extensionConnected = obj.optBoolean("extension_connected", false),
+        extensionClients = obj.optInt("extension_clients", 0),
+        activeTabId = obj.optString("active_tab_id").trim(),
+        viewSource = if (obj.optString("view_source") == "browser") "browser" else "sandbox",
+        tabs = tabs,
+        persistentProfile = obj.optBoolean("persistent_profile", true),
+        profileExists = obj.optBoolean("profile_exists", false),
+        extensionPath = obj.optString("extension_path").trim(),
+        extensionInstallCmd = obj.optString("extension_install_cmd").trim().ifEmpty { "modex browser install-extension" },
+    )
+}
+
+internal fun browserTabsToPromptReferences(tabs: List<BrowserTab>): List<PromptReference> =
+    tabs.map { tab ->
+        PromptReference(
+            kind = "browser_tab",
+            name = tab.slug,
+            path = "tab://${tab.id}",
+            title = tab.title.ifBlank { tab.url.ifBlank { tab.slug } },
+            description = tab.url,
+            scope = if (tab.source == "extension") "Chrome" else "Internal",
+            enabled = true,
+            marker = tab.marker,
+        )
+    }
 
 internal fun parseComputerDiagnostics(obj: JSONObject?): ComputerDiagnostics {
     if (obj == null) return ComputerDiagnostics()
@@ -310,6 +415,7 @@ internal fun parseComputerStatus(obj: JSONObject?): ComputerUseUiState? {
         configWarning = obj.optString("config_warning").trim(),
         diagnostics = parseComputerDiagnostics(diagObj),
         session = sess,
+        browser = parseBrowserStatus(obj.optJSONObject("browser")),
         mcpCommand = mcpCmd,
         recentActions = actions,
         hasLoadedStatus = true,

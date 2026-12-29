@@ -799,6 +799,14 @@ internal fun HostWorkspace(
                 onPanicStop = vm::panicStopComputer,
                 onClipboardGet = vm::getComputerClipboard,
                 onClipboardSet = vm::setComputerClipboard,
+                onStartInternalBrowser = vm::startInternalBrowser,
+                onStopInternalBrowser = vm::stopInternalBrowser,
+                onOpenBrowserTab = vm::openBrowserTab,
+                onSelectBrowserTab = vm::selectBrowserTab,
+                onNavigateBrowserTab = vm::navigateBrowserTab,
+                onCloseBrowserTab = vm::closeBrowserTab,
+                onClearBrowserProfile = vm::clearBrowserProfile,
+                onSetViewSource = vm::setComputerViewSource,
                 onDismissTakeoverAlert = vm::dismissComputerTakeoverAlert,
                 onOpenHostSettings = { connectionSettings = true },
                 openPaneNonce = pendingOpenComputerNonce,
@@ -940,6 +948,7 @@ internal fun HostWorkspace(
                 pendingOpenComputerNonce++
             },
             onPanicStopComputer = vm::panicStopComputer,
+            onClearBrowserProfile = vm::clearBrowserProfile,
         )
     }
     pendingShare?.takeIf { !it.isExpired() && (it.text.isNotBlank() || it.uris.isNotEmpty()) }?.let { payload ->

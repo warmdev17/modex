@@ -41,6 +41,7 @@ internal fun HostComputerCard(
     onUpdateConfig: (JSONObject) -> Unit,
     onOpenComputerView: () -> Unit,
     onPanicStop: (Boolean) -> Unit,
+    onClearBrowserProfile: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     if (!supported) return
@@ -155,6 +156,75 @@ internal fun HostComputerCard(
                     onUpdateConfig(JSONObject().put("use_window_manager", wm))
                 },
             )
+
+            SheetSwitchRow(
+                title = tr("Persistent browser profile", "Lưu profile trình duyệt nội bộ"),
+                subtitle = tr(
+                    "Keeps logins in a dedicated Modex profile (separate from your Chrome)",
+                    "Giữ phiên đăng nhập trong profile riêng của Modex (tách biệt Chrome cá nhân)",
+                ),
+                checked = state.config.persistentBrowserProfile,
+                enabled = connected && !state.busy && state.hasLoadedStatus,
+                onCheckedChange = { persist ->
+                    onUpdateConfig(JSONObject().put("persistent_browser_profile", persist))
+                },
+            )
+
+            if (state.browser.profileExists) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    TextButton(
+                        onClick = onClearBrowserProfile,
+                        enabled = connected && !state.busy,
+                    ) {
+                        Text(tr("Clear saved profile", "Xóa profile đã lưu"), color = palette.danger, maxLines = 1)
+                    }
+                }
+            }
+
+            HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(if (state.browser.extensionConnected) palette.success else palette.warning),
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        tr("Chrome Companion extension", "Chrome Companion extension"),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.text,
+                    )
+                    Text(
+                        if (state.browser.extensionConnected) tr("Connected · ${state.browser.tabs.count { it.source == "extension" }} tabs", "Đã kết nối · ${state.browser.tabs.count { it.source == "extension" }} tab")
+                        else state.browser.extensionInstallCmd,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = if (state.browser.extensionConnected) FontFamily.Default else FontFamily.Monospace,
+                        color = palette.subtext,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                val copyExtDesc = tr("Copy extension install command", "Sao chép lệnh cài extension")
+                IconButton(
+                    onClick = {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        cm?.setPrimaryClip(ClipData.newPlainText("modex-browser-ext", state.browser.extensionInstallCmd))
+                    },
+                    modifier = Modifier.size(48.dp).semantics { contentDescription = copyExtDesc },
+                ) {
+                    ChatGlyph(ChatIcon.Copy, color = palette.accent, glyphSize = 16.dp)
+                }
+            }
 
             if (state.diagnostics.tools.isNotEmpty()) {
                 HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
