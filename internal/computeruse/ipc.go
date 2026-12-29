@@ -222,6 +222,17 @@ func (m *Manager) dispatchIPC(ctx context.Context, req IPCRequest) (any, error) 
 			return nil, err
 		}
 		return map[string]any{"entries": m.BrowserConsole(ctx, p.TabID)}, nil
+	case "browser_network":
+		var p struct {
+			TabID       string `json:"tab_id"`
+			FailedOnly  bool   `json:"failed_only"`
+			URLContains string `json:"url_contains"`
+			Limit       int    `json:"limit"`
+		}
+		if err := decodeIPCParams(req.Params, &p); err != nil {
+			return nil, err
+		}
+		return map[string]any{"entries": m.BrowserNetwork(ctx, p.TabID, p.FailedOnly, p.URLContains, p.Limit)}, nil
 	case "browser_wait":
 		var p struct {
 			TabID       string `json:"tab_id"`

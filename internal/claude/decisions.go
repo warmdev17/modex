@@ -39,6 +39,7 @@ func isReadOnlyModexComputerTool(toolName string) bool {
 		"mcp__modex-computer__browser_observe",
 		"mcp__modex-computer__browser_wait",
 		"mcp__modex-computer__browser_console",
+		"mcp__modex-computer__browser_network",
 		"mcp__modex-computer__computer_observe",
 		"mcp__modex-computer__computer_request_takeover":
 		return true

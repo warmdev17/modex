@@ -290,6 +290,20 @@ func MCPToolDefinitions() []mcpToolDef {
 			},
 		},
 		{
+			Name:        "browser_network",
+			Description: "Read up to 50 recent sanitized network requests captured from a browser tab (method, URL with secret query params redacted, status, timing, error text; never headers or bodies).",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"tab_id":       map[string]any{"type": "string"},
+					"failed_only":  map[string]any{"type": "boolean", "default": false},
+					"url_contains": map[string]any{"type": "string"},
+					"limit":        map[string]any{"type": "integer", "minimum": 1, "maximum": 50, "default": 50},
+				},
+				"additionalProperties": false,
+			},
+		},
+		{
 			Name:        "browser_wait",
 			Description: "Wait for visible text, a CSS selector, a URL substring, and/or document readyState on a browser tab (default timeout 5000ms, max 15000ms).",
 			InputSchema: map[string]any{
@@ -659,6 +673,13 @@ func callMCPTool(ctx context.Context, client IPCClient, name string, rawArgs jso
 	case "browser_console":
 		var out map[string]any
 		if err := client.Call(ctx, "browser_console", args, &out); err != nil {
+			return errResult(err.Error())
+		}
+		return textResult(out)
+
+	case "browser_network":
+		var out map[string]any
+		if err := client.Call(ctx, "browser_network", args, &out); err != nil {
 			return errResult(err.Error())
 		}
 		return textResult(out)

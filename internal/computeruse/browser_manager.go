@@ -997,6 +997,39 @@ func (m *Manager) BrowserConsole(_ context.Context, tabID string) []BrowserConso
 	return out
 }
 
+// BrowserNetwork returns bounded, header/body-free network entries captured for tabID.
+func (m *Manager) BrowserNetwork(_ context.Context, tabID string, failedOnly bool, urlContains string, limit int) []BrowserNetworkEntry {
+	var all []BrowserNetworkEntry
+	if m.bridge != nil {
+		all = append(all, m.bridge.Network(tabID)...)
+	}
+	m.mu.Lock()
+	br := m.browser
+	m.mu.Unlock()
+	if br != nil {
+		all = append(all, br.Network(tabID)...)
+	}
+	needle := strings.ToLower(strings.TrimSpace(urlContains))
+	out := make([]BrowserNetworkEntry, 0, len(all))
+	for _, e := range all {
+		if failedOnly && !e.Failed && e.Status < 400 {
+			continue
+		}
+		if needle != "" && !strings.Contains(strings.ToLower(e.URL), needle) {
+			continue
+		}
+		out = append(out, e)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].TimestampMs < out[j].TimestampMs })
+	if limit <= 0 || limit > MaxBrowserNetworkEntries {
+		limit = MaxBrowserNetworkEntries
+	}
+	if len(out) > limit {
+		out = out[len(out)-limit:]
+	}
+	return out
+}
+
 // ResolveTaggedTabs matches @tab slugs or raw tab IDs against live internal & extension tabs.
 func (m *Manager) ResolveTaggedTabs(tokens []string) []BrowserTab {
 	if len(tokens) == 0 {

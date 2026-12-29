@@ -81,7 +81,7 @@ func injectBrowserTabReferences(mgr *computeruse.Manager, raw json.RawMessage) j
 			b.WriteString("\n\n")
 		}
 		b.WriteString("[Modex Browser Target]\n")
-		b.WriteString("The user tagged these live browser tab(s). Use Modex browser MCP tools (browser_observe, browser_click, browser_type, browser_key, browser_scroll, browser_navigate, browser_wait, browser_select, browser_fill_form, browser_upload, browser_console) targeting the exact tab_id below:\n")
+		b.WriteString("The user tagged these live browser tab(s). Use Modex browser MCP tools (browser_observe, browser_click, browser_type, browser_key, browser_scroll, browser_navigate, browser_wait, browser_select, browser_fill_form, browser_upload, browser_console, browser_network) targeting the exact tab_id below:\n")
 		b.WriteString("If a click opens a new tab, follow the returned opened_tab_id (or call browser_tabs).\n")
 		for _, t := range tabs {
 			brand := computeruse.NormalizeBrowserBrand(t.Brand)

@@ -17,6 +17,8 @@ const (
 	DefaultExtensionID       = "hcigamnkpkhfdhjkeneogiapeobdceip"
 	BrowserBridgeSocketName  = "browser-bridge.sock"
 	MaxBrowserConsoleEntries = 100
+	MaxBrowserNetworkEntries = 50
+	MaxTotalNetworkEntries   = 200
 	MaxTabSlugLen            = 48
 )
 
@@ -68,6 +70,7 @@ type BrowserElementRef struct {
 	Name    string `json:"name"`
 	Value   string `json:"value,omitempty"`
 	NewTab  bool   `json:"new_tab,omitempty"`
+	Context string `json:"context,omitempty"`
 	X       int    `json:"x"`        // pixel left
 	Y       int    `json:"y"`        // pixel top
 	Width   int    `json:"width"`    // pixel width
@@ -83,6 +86,134 @@ type BrowserConsoleEntry struct {
 	Text        string `json:"text"`
 	URL         string `json:"url,omitempty"`
 	TimestampMs int64  `json:"timestamp_ms"`
+}
+
+// BrowserNetworkEntry stores sanitized request/response metadata for a tab.
+// Headers and bodies are intentionally never captured (Zero-Trust).
+type BrowserNetworkEntry struct {
+	TabID        string `json:"tab_id"`
+	RequestID    string `json:"request_id"`
+	Method       string `json:"method"`
+	URL          string `json:"url"`
+	ResourceType string `json:"resource_type,omitempty"`
+	Status       int    `json:"status,omitempty"`
+	StatusText   string `json:"status_text,omitempty"`
+	MimeType     string `json:"mime_type,omitempty"`
+	DurationMs   int64  `json:"duration_ms,omitempty"`
+	Failed       bool   `json:"failed,omitempty"`
+	ErrorText    string `json:"error_text,omitempty"`
+	TimestampMs  int64  `json:"timestamp_ms"`
+}
+
+var sensitiveQueryKeys = map[string]bool{
+	"token": true, "access_token": true, "id_token": true, "refresh_token": true,
+	"api_key": true, "apikey": true, "key": true, "secret": true,
+	"password": true, "passwd": true, "code": true, "auth": true,
+	"sig": true, "signature": true, "session": true, "jwt": true,
+}
+
+func isSensitiveQueryKey(k string) bool {
+	low := strings.ToLower(strings.TrimSpace(k))
+	if sensitiveQueryKeys[low] {
+		return true
+	}
+	for _, sub := range []string{"token", "secret", "password", "apikey", "api_key"} {
+		if strings.Contains(low, sub) {
+			return true
+		}
+	}
+	return false
+}
+
+// SanitizeNetworkURL strips userinfo credentials, redacts sensitive query param values,
+// and bounds URL length for Zero-Trust telemetry storage.
+func SanitizeNetworkURL(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return truncateUTF8(trimmed, 512)
+	}
+	u.User = nil
+	if u.RawQuery != "" {
+		q := u.Query()
+		changed := false
+		for k, vals := range q {
+			if isSensitiveQueryKey(k) {
+				redacted := make([]string, len(vals))
+				for i := range redacted {
+					redacted[i] = "[REDACTED]"
+				}
+				q[k] = redacted
+				changed = true
+			}
+		}
+		if changed {
+			u.RawQuery = q.Encode()
+		}
+	}
+	// Restore unescaped brackets only for readability of [REDACTED] if encoded.
+	out := strings.ReplaceAll(u.String(), "%5BREDACTED%5D", "[REDACTED]")
+	return truncateUTF8(out, 512)
+}
+
+func upsertBrowserNetworkEntry(buf []BrowserNetworkEntry, entry BrowserNetworkEntry) []BrowserNetworkEntry {
+	for i := len(buf) - 1; i >= 0; i-- {
+		if buf[i].TabID == entry.TabID && buf[i].RequestID == entry.RequestID && entry.RequestID != "" {
+			if entry.Method == "" {
+				entry.Method = buf[i].Method
+			}
+			if entry.URL == "" {
+				entry.URL = buf[i].URL
+			}
+			if entry.ResourceType == "" {
+				entry.ResourceType = buf[i].ResourceType
+			}
+			if entry.Status == 0 {
+				entry.Status = buf[i].Status
+			}
+			if entry.StatusText == "" {
+				entry.StatusText = buf[i].StatusText
+			}
+			if entry.MimeType == "" {
+				entry.MimeType = buf[i].MimeType
+			}
+			if entry.DurationMs == 0 {
+				entry.DurationMs = buf[i].DurationMs
+			}
+			if !entry.Failed && buf[i].Failed {
+				entry.Failed = true
+			}
+			if entry.ErrorText == "" {
+				entry.ErrorText = buf[i].ErrorText
+			}
+			buf[i] = entry
+			return buf
+		}
+	}
+	buf = append(buf, entry)
+	// Enforce MaxBrowserNetworkEntries per tab.
+	if entry.TabID != "" {
+		tabCount := 0
+		oldestIdx := -1
+		for i := range buf {
+			if buf[i].TabID == entry.TabID {
+				if oldestIdx < 0 {
+					oldestIdx = i
+				}
+				tabCount++
+			}
+		}
+		if tabCount > MaxBrowserNetworkEntries && oldestIdx >= 0 {
+			buf = append(buf[:oldestIdx], buf[oldestIdx+1:]...)
+		}
+	}
+	if len(buf) > MaxTotalNetworkEntries {
+		buf = append([]BrowserNetworkEntry(nil), buf[len(buf)-MaxTotalNetworkEntries:]...)
+	}
+	return buf
 }
 
 // BrowserObservation combines tab metadata, compact @eN interactive snapshot, page text excerpt,

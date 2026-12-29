@@ -820,3 +820,230 @@ func TestBrowserWaitSelectFillFormAndUpload(t *testing.T) {
 		<-done
 	}
 }
+
+func TestSanitizeNetworkURL(t *testing.T) {
+	got := SanitizeNetworkURL("https://alice:secretpass@api.example.com/v1/items?page=2&api_key=abc123&access_token=xyz&sort=asc&code=999")
+	if strings.Contains(got, "alice") || strings.Contains(got, "secretpass") || strings.Contains(got, "abc123") || strings.Contains(got, "xyz") || strings.Contains(got, "999") {
+		t.Fatalf("SanitizeNetworkURL leaked secret: %q", got)
+	}
+	if !strings.Contains(got, "page=2") || !strings.Contains(got, "sort=asc") || !strings.Contains(got, "api_key=[REDACTED]") || !strings.Contains(got, "access_token=[REDACTED]") || !strings.Contains(got, "code=[REDACTED]") {
+		t.Fatalf("SanitizeNetworkURL lost expected structure: %q", got)
+	}
+	longURL := "https://example.com/" + strings.Repeat("a", 700)
+	if len(SanitizeNetworkURL(longURL)) > 512 {
+		t.Fatalf("expected truncated URL <= 512 bytes")
+	}
+}
+
+func TestExtensionBridgeNetworkInspector(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix domain socket browser bridge is not used on Windows")
+	}
+	dir, err := os.MkdirTemp("/tmp", "mcu-net-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	mgr := NewManager(ManagerOptions{StateDir: dir, Backend: &fakeBackend{ready: true}})
+	defer mgr.Close()
+	en := true
+	_, _ = mgr.UpdateConfig(context.Background(), ConfigPatch{Enabled: &en})
+	sock, err := mgr.StartBrowserBridge()
+	if err != nil {
+		t.Fatalf("StartBrowserBridge: %v", err)
+	}
+	cExt, err := net.Dial("unix", sock)
+	if err != nil {
+		t.Fatalf("dial bridge: %v", err)
+	}
+	defer cExt.Close()
+
+	enc := json.NewEncoder(cExt)
+	_ = enc.Encode(map[string]any{"type": "hello", "version": "0.1.0", "brand": "chrome"})
+	_ = enc.Encode(map[string]any{
+		"type": "tabs_snapshot", "brand": "chrome",
+		"tabs": []map[string]any{{"tab_id": 55, "title": "Net", "url": "https://example.test", "shared": true, "attached": true, "active": true}},
+	})
+	now := time.Now().UnixMilli()
+	// Upsert same request_id (responseReceived -> loadingFinished).
+	_ = enc.Encode(map[string]any{
+		"type": "network_event", "tab_id": 55, "request_id": "req-1", "http_method": "post",
+		"url": "https://u:p@example.test/api/data?token=topsecret&page=1", "resource_type": "Fetch",
+		"status": 201, "status_text": "Created", "mime_type": "application/json", "timestamp_ms": now,
+	})
+	_ = enc.Encode(map[string]any{
+		"type": "network_event", "tab_id": 55, "request_id": "req-1", "http_method": "POST",
+		"url": "https://example.test/api/data?token=topsecret&page=1", "status": 201, "duration_ms": 42, "timestamp_ms": now + 10,
+	})
+	// Failed request.
+	_ = enc.Encode(map[string]any{
+		"type": "network_event", "tab_id": 55, "request_id": "req-err", "http_method": "GET",
+		"url": "https://example.test/api/boom", "failed": true, "error_text": "net::ERR_FAILED", "timestamp_ms": now + 20,
+	})
+	// Emit 60 more requests to verify 50-entry per-tab ring buffer bound.
+	for i := 0; i < 60; i++ {
+		_ = enc.Encode(map[string]any{
+			"type": "network_event", "tab_id": 55, "request_id": "flood-" + string(rune('a'+i%26)) + string(rune('0'+i/26)),
+			"http_method": "GET", "url": "https://example.test/static/item", "status": 200, "timestamp_ms": now + 100 + int64(i),
+		})
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if len(mgr.BrowserNetwork(context.Background(), "ext:55", false, "", 50)) == MaxBrowserNetworkEntries {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	all := mgr.BrowserNetwork(context.Background(), "ext:55", false, "", 50)
+	if len(all) != MaxBrowserNetworkEntries {
+		t.Fatalf("expected capped %d entries, got %d", MaxBrowserNetworkEntries, len(all))
+	}
+	// Verify redaction on a fresh tab and failed_only/url_contains filtering.
+	_ = enc.Encode(map[string]any{
+		"type": "network_event", "tab_id": 56, "request_id": "r-secret", "http_method": "GET",
+		"url": "https://admin:pw@example.test/api/users?api_key=leakme&page=3", "status": 500, "timestamp_ms": now + 500,
+	})
+	_ = enc.Encode(map[string]any{
+		"type": "network_event", "tab_id": 56, "request_id": "r-ok", "http_method": "GET",
+		"url": "https://example.test/api/health", "status": 200, "timestamp_ms": now + 501,
+	})
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if len(mgr.BrowserNetwork(context.Background(), "ext:56", false, "", 10)) == 2 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	failed := mgr.BrowserNetwork(context.Background(), "ext:56", true, "users", 10)
+	if len(failed) != 1 || failed[0].Status != 500 || strings.Contains(failed[0].URL, "leakme") || strings.Contains(failed[0].URL, "admin") || !strings.Contains(failed[0].URL, "api_key=[REDACTED]") {
+		t.Fatalf("unexpected filtered/sanitized network entries: %+v", failed)
+	}
+	// Closing ext:56 purges its network buffer.
+	_ = enc.Encode(map[string]any{"type": "tab_closed", "tab_id": 56, "was_shared": true, "was_attached": true, "timestamp_ms": now + 600})
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if len(mgr.BrowserNetwork(context.Background(), "ext:56", false, "", 10)) == 0 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if left := mgr.BrowserNetwork(context.Background(), "ext:56", false, "", 10); len(left) != 0 {
+		t.Fatalf("expected ext:56 network buffer purged on tab_closed, got %+v", left)
+	}
+}
+
+func TestBrowserShadowDOMIframeDedupAndNetworkLiveCDP(t *testing.T) {
+	if _, err := findBrowserBinary(); err != nil {
+		t.Skip("no Chromium-based browser installed")
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/ok", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	})
+	mux.HandleFunc("/api/fail", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`boom`))
+	})
+	mux.HandleFunc("/frame", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte(`<!doctype html><html><body style="margin:0;padding:8px"><button id="fb" onclick="parent.document.title='IframeClicked'">FrameBtn</button></body></html>`))
+	})
+	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
+		var likes strings.Builder
+		for i := 0; i < 10; i++ {
+			likes.WriteString(`<button style="margin:2px">Like</button>`)
+		}
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte(`<!doctype html><html><head><title>P2Test</title></head><body>` +
+			likes.String() +
+			`<div id="host"></div>` +
+			`<iframe title="SubFrame" src="/frame" style="width:260px;height:80px;border:4px solid #333;padding:6px"></iframe>` +
+			`<script>
+const root = document.getElementById('host').attachShadow({mode:'open'});
+root.innerHTML = '<button id="sbtn" onclick="document.title=\'ShadowClicked\'">ShadowGo</button>' +
+  '<select id="ssel"><option value="free">Free</option><option value="pro">Pro</option></select>' +
+  '<input id="schk" type="checkbox">';
+fetch('/api/ok?api_key=supersecret&page=2').catch(() => {});
+fetch('/api/fail').catch(() => {});
+</script></body></html>`))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	mgr := NewManager(ManagerOptions{StateDir: t.TempDir(), Backend: &fakeBackend{ready: true}})
+	defer mgr.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	en := true
+	_, _ = mgr.UpdateConfig(ctx, ConfigPatch{Enabled: &en})
+
+	st, err := mgr.StartInternalBrowser(ctx, "")
+	if err != nil {
+		t.Fatalf("StartInternalBrowser: %v", err)
+	}
+	defer func() { _ = mgr.StopInternalBrowser(ctx, "test done") }()
+	tabID := st.Tabs[0].ID
+	if err := mgr.NavigateBrowserTab(ctx, "agent", tabID, srv.URL); err != nil {
+		t.Fatalf("NavigateBrowserTab: %v", err)
+	}
+
+	var obs BrowserObservation
+	deadline := time.Now().Add(6 * time.Second)
+	for time.Now().Before(deadline) {
+		obs, err = mgr.ObserveBrowserTab(ctx, tabID, false)
+		if err == nil && strings.Contains(obs.Snapshot, "ShadowGo") && strings.Contains(obs.Snapshot, "FrameBtn") {
+			break
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
+	if err != nil || !strings.Contains(obs.Snapshot, "ShadowGo") || !strings.Contains(obs.Snapshot, "FrameBtn") {
+		t.Fatalf("expected Shadow DOM + iframe controls in snapshot, err=%v snap=\n%s", err, obs.Snapshot)
+	}
+	if !strings.Contains(obs.Snapshot, "(+7 more [button] \"Like\")") {
+		t.Fatalf("expected 10 repetitive Like buttons collapsed (+7 more), snap=\n%s", obs.Snapshot)
+	}
+	var selRef, frameRef string
+	for _, el := range obs.Elements {
+		if el.Role == "select" && el.Context == "shadow" {
+			selRef = el.Ref
+		}
+		if el.Name == "FrameBtn" && strings.HasPrefix(el.Context, "iframe") {
+			frameRef = el.Ref
+		}
+	}
+	if selRef == "" || frameRef == "" {
+		t.Fatalf("missing shadow select (%q) or iframe btn (%q) in %+v", selRef, frameRef, obs.Elements)
+	}
+	sr, err := mgr.SelectBrowserOption(ctx, "agent", tabID, selRef, []string{"pro"}, nil)
+	if err != nil || len(sr.Selected) != 1 || sr.Selected[0] != "pro" {
+		t.Fatalf("SelectBrowserOption inside shadow DOM failed: %+v err=%v", sr, err)
+	}
+	if _, err := mgr.ClickBrowserTab(ctx, "agent", tabID, frameRef, 0, 0, "left", 1); err != nil {
+		t.Fatalf("ClickBrowserTab inside iframe failed: %v", err)
+	}
+	time.Sleep(200 * time.Millisecond)
+	obs2, err := mgr.ObserveBrowserTab(ctx, tabID, false)
+	if err != nil || obs2.Title != "IframeClicked" {
+		t.Fatalf("expected IframeClicked after clicking %s, got %q err=%v", frameRef, obs2.Title, err)
+	}
+
+	// Verify browser_network captured sanitized /api/ok and failed /api/fail.
+	var okEntries, failEntries []BrowserNetworkEntry
+	deadline = time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		okEntries = mgr.BrowserNetwork(ctx, tabID, false, "/api/ok", 20)
+		failEntries = mgr.BrowserNetwork(ctx, tabID, true, "/api/fail", 20)
+		if len(okEntries) > 0 && len(failEntries) > 0 {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if len(okEntries) == 0 || strings.Contains(okEntries[0].URL, "supersecret") || !strings.Contains(okEntries[0].URL, "api_key=[REDACTED]") || !strings.Contains(okEntries[0].URL, "page=2") {
+		t.Fatalf("expected sanitized /api/ok network entry, got %+v", okEntries)
+	}
+	if len(failEntries) == 0 || failEntries[0].Status != 500 {
+		t.Fatalf("expected /api/fail 500 network entry, got %+v", failEntries)
+	}
+}

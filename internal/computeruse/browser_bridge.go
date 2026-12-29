@@ -34,9 +34,18 @@ type extBridgeEnvelope struct {
 	Level       string          `json:"level,omitempty"`
 	Text        string          `json:"text,omitempty"`
 	URL         string          `json:"url,omitempty"`
-	WasShared   bool            `json:"was_shared,omitempty"`
-	WasAttached bool            `json:"was_attached,omitempty"`
-	TimestampMs int64           `json:"timestamp_ms,omitempty"`
+	WasShared    bool            `json:"was_shared,omitempty"`
+	WasAttached  bool            `json:"was_attached,omitempty"`
+	RequestID    string          `json:"request_id,omitempty"`
+	HTTPMethod   string          `json:"http_method,omitempty"`
+	ResourceType string          `json:"resource_type,omitempty"`
+	Status       int             `json:"status,omitempty"`
+	StatusText   string          `json:"status_text,omitempty"`
+	MimeType     string          `json:"mime_type,omitempty"`
+	DurationMs   int64           `json:"duration_ms,omitempty"`
+	Failed       bool            `json:"failed,omitempty"`
+	ErrorText    string          `json:"error_text,omitempty"`
+	TimestampMs  int64           `json:"timestamp_ms,omitempty"`
 }
 
 type extTabPayload struct {
@@ -101,6 +110,7 @@ type browserBridge struct {
 	mu      sync.Mutex
 	clients map[int64]*bridgeClient
 	console []BrowserConsoleEntry
+	network []BrowserNetworkEntry
 	closeFn func() error
 }
 
@@ -150,6 +160,18 @@ func (bb *browserBridge) Console(tabID string) []BrowserConsoleEntry {
 	defer bb.mu.Unlock()
 	var out []BrowserConsoleEntry
 	for _, entry := range bb.console {
+		if tabID == "" || entry.TabID == tabID {
+			out = append(out, entry)
+		}
+	}
+	return out
+}
+
+func (bb *browserBridge) Network(tabID string) []BrowserNetworkEntry {
+	bb.mu.Lock()
+	defer bb.mu.Unlock()
+	var out []BrowserNetworkEntry
+	for _, entry := range bb.network {
 		if tabID == "" || entry.TabID == tabID {
 			out = append(out, entry)
 		}
@@ -482,6 +504,36 @@ func (bb *browserBridge) serveStream(r io.Reader, w io.Writer, closeFn func() er
 					bb.onChange()
 				}
 			}
+		case "network_event":
+			if env.URL != "" {
+				cleanURL := SanitizeNetworkURL(env.URL)
+				if cleanURL != "" {
+					ts := env.TimestampMs
+					if ts <= 0 {
+						ts = time.Now().UnixMilli()
+					}
+					tabID := ""
+					if env.TabID > 0 {
+						tabID = "ext:" + strconv.Itoa(env.TabID)
+					}
+					bb.mu.Lock()
+					bb.network = upsertBrowserNetworkEntry(bb.network, BrowserNetworkEntry{
+						TabID:        tabID,
+						RequestID:    env.RequestID,
+						Method:       strings.ToUpper(strings.TrimSpace(env.HTTPMethod)),
+						URL:          cleanURL,
+						ResourceType: truncateUTF8(env.ResourceType, 32),
+						Status:       env.Status,
+						StatusText:   truncateUTF8(env.StatusText, 64),
+						MimeType:     truncateUTF8(env.MimeType, 96),
+						DurationMs:   env.DurationMs,
+						Failed:       env.Failed,
+						ErrorText:    truncateUTF8(env.ErrorText, 160),
+						TimestampMs:  ts,
+					})
+					bb.mu.Unlock()
+				}
+			}
 		case "tab_closed":
 			if env.TabID > 0 {
 				closedID := "ext:" + strconv.Itoa(env.TabID)
@@ -494,6 +546,15 @@ func (bb *browserBridge) serveStream(r io.Reader, w io.Writer, closeFn func() er
 				}
 				cl.tabs = kept
 				cl.mu.Unlock()
+				bb.mu.Lock()
+				keptNet := bb.network[:0]
+				for _, ne := range bb.network {
+					if ne.TabID != closedID {
+						keptNet = append(keptNet, ne)
+					}
+				}
+				bb.network = keptNet
+				bb.mu.Unlock()
 				if bb.onTabClosed != nil {
 					bb.onTabClosed(closedID)
 				} else if bb.onChange != nil {

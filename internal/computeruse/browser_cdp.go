@@ -234,93 +234,250 @@ func cdpCaptureTabJPEGWithOptions(ctx context.Context, caller CDPCaller, tabID s
 	return data, w, h, nil
 }
 
+const deepElementFromPointJS = `const deepElementFromPoint = (startX, startY) => {
+  let doc = document;
+  let x = startX;
+  let y = startY;
+  let hit = null;
+  for (let depth = 0; depth < 8; depth++) {
+    let cur = null;
+    try { cur = doc.elementFromPoint(x, y); } catch { break; }
+    if (!cur) break;
+    hit = cur;
+    if (cur.shadowRoot && typeof cur.shadowRoot.elementFromPoint === 'function') {
+      try {
+        const inner = cur.shadowRoot.elementFromPoint(x, y);
+        if (inner && inner !== cur) {
+          doc = cur.shadowRoot;
+          continue;
+        }
+      } catch {}
+    }
+    if (cur.tagName === 'IFRAME') {
+      try {
+        const fdoc = cur.contentDocument;
+        const fwin = cur.contentWindow;
+        if (fdoc && fwin) {
+          const fr = cur.getBoundingClientRect();
+          const view = doc.defaultView || (doc.ownerDocument && doc.ownerDocument.defaultView) || window;
+          const st = view.getComputedStyle(cur);
+          const dx = (parseFloat(st.borderLeftWidth) || 0) + (parseFloat(st.paddingLeft) || 0);
+          const dy = (parseFloat(st.borderTopWidth) || 0) + (parseFloat(st.paddingTop) || 0);
+          x = x - fr.left - dx;
+          y = y - fr.top - dy;
+          doc = fdoc;
+          continue;
+        }
+      } catch {}
+    }
+    break;
+  }
+  return { hit, doc };
+};`
+
 const browserSnapshotJS = `(() => {
   const vw = Math.max(1, window.innerWidth || document.documentElement.clientWidth || 1280);
   const vh = Math.max(1, window.innerHeight || document.documentElement.clientHeight || 720);
-  const isVisibleRect = (el) => {
-    if (!el || el.closest('[aria-hidden="true"]')) return null;
-    const style = window.getComputedStyle(el);
-    if (!style || style.display === 'none' || style.visibility === 'hidden' || parseFloat(style.opacity || '1') === 0) return null;
-    const r = el.getBoundingClientRect();
-    if (r.width < 2 || r.height < 2) return null;
-    if (r.bottom < 0 || r.right < 0 || r.top > vh || r.left > vw) return null;
-    return { r, style };
+  const maxVisited = 2500;
+  const maxShadowDepth = 6;
+  const maxFrameDepth = 3;
+  const editableSelector = 'input,textarea,select,[role="textbox"],[role="searchbox"],[role="combobox"],[contenteditable="true"],[contenteditable="plaintext-only"]';
+  const interactiveSelector = 'a[href],button,input,textarea,select,[role="button"],[role="link"],[role="textbox"],[role="searchbox"],[role="tab"],[role="checkbox"],[role="radio"],[role="combobox"],[role="menuitem"],[contenteditable="true"],[contenteditable="plaintext-only"]';
+  const isDialogNode = (el) => {
+    if (!el || el.nodeType !== 1) return false;
+    const role = el.getAttribute('role');
+    if (role === 'dialog' || el.getAttribute('aria-modal') === 'true') return true;
+    return el.tagName === 'DIALOG' && el.hasAttribute('open');
   };
-  const effectiveZ = (el) => {
+  const isAriaHidden = (el) => {
+    let cur = el;
+    while (cur) {
+      if (cur.nodeType === 1 && cur.getAttribute && cur.getAttribute('aria-hidden') === 'true') return true;
+      cur = cur.parentNode || cur.host || null;
+    }
+    return false;
+  };
+  const isInComposed = (target, node) => {
+    let cur = node;
+    while (cur) {
+      if (cur === target) return true;
+      cur = cur.parentNode || cur.host || null;
+    }
+    return false;
+  };
+  const effectiveZ = (el, win) => {
     let cur = el;
     let maxZ = 0;
-    while (cur && cur.nodeType === 1) {
-      const st = window.getComputedStyle(cur);
-      const z = parseInt(st.zIndex, 10);
-      if (Number.isFinite(z) && z > maxZ) maxZ = z;
-      cur = cur.parentElement;
+    while (cur) {
+      if (cur.nodeType === 1) {
+        try {
+          const st = win.getComputedStyle(cur);
+          const z = parseInt(st.zIndex, 10);
+          if (Number.isFinite(z) && z > maxZ) maxZ = z;
+        } catch {}
+      }
+      cur = cur.parentNode || cur.host || null;
     }
     return maxZ;
   };
-  const dialogNodes = Array.from(document.querySelectorAll('[role="dialog"],[aria-modal="true"],dialog[open]'));
+  let visited = 0;
+  let order = 0;
+  const rawCandidates = [];
+  const dialogCandidates = [];
+  const extraTextParts = [];
+  const seen = new Set();
+
+  const walkElement = (el, win, offX, offY, frameDepth, shadowDepth, ctxLabel) => {
+    if (!el || el.nodeType !== 1 || visited >= maxVisited) return;
+    if (el.id === '__modex_overlay_host__') return;
+    visited++;
+    let st = null;
+    try { st = win.getComputedStyle(el); } catch {}
+    if (st && st.display === 'none') return;
+
+    const r = el.getBoundingClientRect();
+    const visibleSelf = !st || (st.visibility !== 'hidden' && parseFloat(st.opacity || '1') !== 0);
+    const gx = r.left + offX;
+    const gy = r.top + offY;
+    const inViewport = r.width >= 2 && r.height >= 2 && (gx + r.width) >= 0 && (gy + r.height) >= 0 && gy <= vh && gx <= vw;
+
+    if (visibleSelf && inViewport && !isAriaHidden(el)) {
+      if (isDialogNode(el) && r.width >= 120 && r.height >= 80) {
+        dialogCandidates.push({ el, z: effectiveZ(el, win), order: order++ });
+      }
+      let matchesInteractive = false;
+      try { matchesInteractive = el.matches(interactiveSelector); } catch {}
+      if (matchesInteractive) {
+        const role = (el.getAttribute('role') || el.tagName.toLowerCase()).slice(0, 24);
+        const aria = el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('title') || '';
+        const txt = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+        const name = (aria || txt || el.getAttribute('name') || '').slice(0, 80);
+        const rx = Math.round(gx);
+        const ry = Math.round(gy);
+        const rw = Math.round(r.width);
+        const rh = Math.round(r.height);
+        const dedupKey = rx + ':' + ry + ':' + rw + ':' + rh + ':' + name.toLowerCase();
+        if (!seen.has(dedupKey)) {
+          seen.add(dedupKey);
+          let isEditable = false;
+          try { isEditable = el.matches(editableSelector) || Boolean(el.isContentEditable); } catch {}
+          const isPassword = el.tagName === 'INPUT' && el.type === 'password';
+          const val = isPassword ? '' : (typeof el.value === 'string' ? el.value.slice(0, 60) : '');
+          let newTab = false;
+          try {
+            const targetAttr = el.getAttribute('target') || '';
+            newTab = Boolean(targetAttr.toLowerCase() === '_blank' || (el.closest && el.closest('a[target="_blank"]')));
+          } catch {}
+          rawCandidates.push({
+            el,
+            isEditable,
+            order: order++,
+            role,
+            name,
+            value: val,
+            new_tab: newTab,
+            context: ctxLabel || '',
+            x: rx,
+            y: ry,
+            width: rw,
+            height: rh,
+            center_x: Math.max(0, Math.min(1000, Math.round(((gx + r.width / 2) / vw) * 1000))),
+            center_y: Math.max(0, Math.min(1000, Math.round(((gy + r.height / 2) / vh) * 1000))),
+          });
+        }
+      }
+    }
+
+    if (el.shadowRoot && shadowDepth < maxShadowDepth) {
+      const sLabel = ctxLabel || 'shadow';
+      if (extraTextParts.length < 6) {
+        try {
+          const stxt = (el.shadowRoot.textContent || '').replace(/\s+/g, ' ').trim();
+          if (stxt) extraTextParts.push(stxt.slice(0, 220));
+        } catch {}
+      }
+      const sChildren = el.shadowRoot.children;
+      for (let i = 0; i < sChildren.length && visited < maxVisited; i++) {
+        walkElement(sChildren[i], win, offX, offY, frameDepth, shadowDepth + 1, sLabel);
+      }
+    }
+
+    if (el.tagName === 'IFRAME' && frameDepth < maxFrameDepth && visibleSelf && inViewport) {
+      try {
+        const fdoc = el.contentDocument;
+        const fwin = el.contentWindow;
+        if (fdoc && fdoc.documentElement && fwin) {
+          const dx = st ? ((parseFloat(st.borderLeftWidth) || 0) + (parseFloat(st.paddingLeft) || 0)) : 0;
+          const dy = st ? ((parseFloat(st.borderTopWidth) || 0) + (parseFloat(st.paddingTop) || 0)) : 0;
+          const rawTitle = (el.getAttribute('title') || el.getAttribute('name') || '').replace(/\s+/g, ' ').trim().slice(0, 24);
+          const fLabel = rawTitle ? ('iframe:' + rawTitle) : 'iframe';
+          if (extraTextParts.length < 6 && fdoc.body) {
+            const ftxt = (fdoc.body.innerText || fdoc.body.textContent || '').replace(/\s+/g, ' ').trim();
+            if (ftxt) extraTextParts.push(ftxt.slice(0, 260));
+          }
+          walkElement(fdoc.documentElement, fwin, gx + dx, gy + dy, frameDepth + 1, shadowDepth, fLabel);
+        }
+      } catch {}
+    }
+
+    const children = el.children;
+    for (let i = 0; i < children.length && visited < maxVisited; i++) {
+      walkElement(children[i], win, offX, offY, frameDepth, shadowDepth, ctxLabel);
+    }
+  };
+
+  if (document.documentElement) {
+    walkElement(document.documentElement, window, 0, 0, 0, 0, '');
+  }
+
   let activeModal = null;
   let bestZ = -1;
   let bestOrder = -1;
-  dialogNodes.forEach((d, idx) => {
-    const info = isVisibleRect(d);
-    if (!info || info.r.width < 120 || info.r.height < 80) return;
-    const z = effectiveZ(d);
-    if (z > bestZ || (z === bestZ && idx > bestOrder)) {
-      bestZ = z;
-      bestOrder = idx;
-      activeModal = d;
+  for (const d of dialogCandidates) {
+    if (d.z > bestZ || (d.z === bestZ && d.order > bestOrder)) {
+      bestZ = d.z;
+      bestOrder = d.order;
+      activeModal = d.el;
     }
-  });
-  const editableSelector = 'input,textarea,select,[role="textbox"],[role="searchbox"],[role="combobox"],[contenteditable="true"],[contenteditable="plaintext-only"]';
-  const selector = 'a[href],button,input,textarea,select,[role="button"],[role="link"],[role="textbox"],[role="searchbox"],[role="tab"],[role="checkbox"],[role="radio"],[role="combobox"],[role="menuitem"],[contenteditable="true"],[contenteditable="plaintext-only"]';
-  const nodes = Array.from(document.querySelectorAll(selector));
-  const candidates = [];
-  const seen = new Set();
-  for (let i = 0; i < nodes.length; i++) {
-    const el = nodes[i];
-    const info = isVisibleRect(el);
-    if (!info) continue;
-    const r = info.r;
-    const role = (el.getAttribute('role') || el.tagName.toLowerCase()).slice(0, 24);
-    const aria = el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('title') || '';
-    const txt = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
-    const name = (aria || txt || el.getAttribute('name') || '').slice(0, 80);
-    const rx = Math.round(r.left);
-    const ry = Math.round(r.top);
-    const rw = Math.round(r.width);
-    const rh = Math.round(r.height);
-    const dedupKey = rx + ':' + ry + ':' + rw + ':' + rh + ':' + name.toLowerCase();
-    if (seen.has(dedupKey)) continue;
-    seen.add(dedupKey);
-    const inModal = Boolean(activeModal && activeModal.contains(el));
-    const isEditable = el.matches(editableSelector) || el.isContentEditable;
-    const tier = inModal ? (isEditable ? 0 : 1) : (isEditable ? 2 : 3);
-    const isPassword = el.tagName === 'INPUT' && el.type === 'password';
-    const val = isPassword ? '' : (typeof el.value === 'string' ? el.value.slice(0, 60) : '');
-    const targetAttr = (el.getAttribute && el.getAttribute('target')) || '';
-    const newTab = Boolean(targetAttr.toLowerCase() === '_blank' || (el.closest && el.closest('a[target="_blank"]')));
-    candidates.push({
-      tier,
-      order: i,
-      role,
-      name,
-      value: val,
-      new_tab: newTab,
-      x: rx,
-      y: ry,
-      width: rw,
-      height: rh,
-      center_x: Math.max(0, Math.min(1000, Math.round(((r.left + r.width / 2) / vw) * 1000))),
-      center_y: Math.max(0, Math.min(1000, Math.round(((r.top + r.height / 2) / vh) * 1000))),
-    });
   }
-  candidates.sort((a, b) => (a.tier - b.tier) || (a.order - b.order));
-  const elements = candidates.slice(0, 100).map((c, idx) => ({
+
+  const ranked = rawCandidates.map((c) => {
+    const inModal = Boolean(activeModal && isInComposed(activeModal, c.el));
+    const tier = inModal ? (c.isEditable ? 0 : 1) : (c.isEditable ? 2 : 3);
+    return { ...c, tier };
+  });
+  ranked.sort((a, b) => (a.tier - b.tier) || (a.order - b.order));
+
+  // Repetitive-feed dedup: keep modal/editable controls untouched; cap identical tier-3 (role, name) at 3.
+  const kept = [];
+  const repCounts = new Map();
+  const collapsed = new Map();
+  for (const c of ranked) {
+    if (c.tier === 3 && c.name) {
+      const key = c.role + '|' + c.name.trim().toLowerCase();
+      const count = repCounts.get(key) || 0;
+      repCounts.set(key, count + 1);
+      if (count >= 3) {
+        const entry = collapsed.get(key) || { role: c.role, name: c.name.trim(), count: 0 };
+        entry.count++;
+        collapsed.set(key, entry);
+        continue;
+      }
+    }
+    kept.push(c);
+  }
+  const collapsedNotes = Array.from(collapsed.values())
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 6)
+    .map((e) => '(+' + e.count + ' more [' + e.role + '] "' + e.name.slice(0, 40) + '")');
+
+  const elements = kept.slice(0, 100).map((c, idx) => ({
     ref: '@e' + (idx + 1),
     role: c.role,
     name: c.name,
     value: c.value,
     new_tab: Boolean(c.new_tab),
+    context: c.context || '',
     x: c.x,
     y: c.y,
     width: c.width,
@@ -337,6 +494,10 @@ const browserSnapshotJS = `(() => {
     bodyText = remain > 40 ? (head + '\n' + pageText.slice(0, Math.min(300, remain))).slice(0, 1400) : head.slice(0, 1400);
   } else {
     bodyText = pageText.slice(0, 1400);
+    if (bodyText.length < 600 && extraTextParts.length > 0) {
+      const merged = (bodyText ? bodyText + ' ' : '') + extraTextParts.join(' ');
+      bodyText = merged.slice(0, 1400);
+    }
   }
   return {
     title: String(document.title || '').slice(0, 160),
@@ -344,6 +505,7 @@ const browserSnapshotJS = `(() => {
     width: Math.round(vw),
     height: Math.round(vh),
     text: bodyText,
+    collapsed_notes: collapsedNotes,
     elements,
   };
 })()`
@@ -364,8 +526,9 @@ func cdpSnapshotTab(ctx context.Context, caller CDPCaller, tabID string) (Browse
 				URL      string              `json:"url"`
 				Width    int                 `json:"width"`
 				Height   int                 `json:"height"`
-				Text     string              `json:"text"`
-				Elements []BrowserElementRef `json:"elements"`
+				Text           string              `json:"text"`
+				CollapsedNotes []string            `json:"collapsed_notes"`
+				Elements       []BrowserElementRef `json:"elements"`
 			} `json:"value"`
 		} `json:"result"`
 	}
@@ -391,11 +554,17 @@ func cdpSnapshotTab(ctx context.Context, caller CDPCaller, tabID string) (Browse
 				line += fmt.Sprintf(" value=%q", el.Value)
 			}
 			extra := ""
+			if el.Context != "" {
+				extra += fmt.Sprintf(" [%s]", el.Context)
+			}
 			if el.NewTab {
-				extra = " [opens new tab]"
+				extra += " [opens new tab]"
 			}
 			fmt.Fprintf(&b, "%s (%d,%d)%s\n", line, el.CenterX, el.CenterY, extra)
 		}
+	}
+	if len(v.CollapsedNotes) > 0 {
+		fmt.Fprintf(&b, "Collapsed repetitive controls: %s\n", strings.Join(v.CollapsedNotes, ", "))
 	}
 	if v.Text != "" {
 		b.WriteString("\nVisible text excerpt:\n")
@@ -506,7 +675,9 @@ func browserScrollFallbackJS(px, py, dx, dy int) string {
     const sx = dx !== 0 && (ox === 'auto' || ox === 'scroll' || ox === 'overlay') && el.scrollWidth > el.clientWidth + 1;
     return sy || sx;
   };
-  let cur = document.elementFromPoint(x, y);
+  %s
+  const deep = deepElementFromPoint(x, y);
+  let cur = deep.hit;
   let moved = false;
   while (cur && cur.nodeType === 1) {
     if (canScroll(cur)) {
@@ -518,7 +689,7 @@ func browserScrollFallbackJS(px, py, dx, dy int) string {
         break;
       }
     }
-    cur = cur.parentElement;
+    cur = cur.parentElement || (cur.parentNode && cur.parentNode.host) || null;
   }
   if (!moved) {
     const se = document.scrollingElement || document.documentElement;
@@ -531,7 +702,7 @@ func browserScrollFallbackJS(px, py, dx, dy int) string {
     }
   }
   return true;
-})()`, px, py, dx, dy)
+})()`, px, py, dx, dy, deepElementFromPointJS)
 }
 
 func cdpJSScroll(ctx context.Context, caller CDPCaller, tabID string, px, py, dx, dy int) error {
@@ -871,7 +1042,8 @@ func cdpSelectOption(ctx context.Context, caller CDPCaller, tabID string, px, py
   const vh = Math.max(1, window.innerHeight || document.documentElement.clientHeight || 720);
   const x = Math.max(0, Math.min(vw - 1, %d));
   const y = Math.max(0, Math.min(vh - 1, %d));
-  const hit = document.elementFromPoint(x, y);
+  %s
+  const hit = deepElementFromPoint(x, y).hit;
   const sel = hit && hit.closest ? hit.closest('select') : null;
   if (!sel || sel.tagName !== 'SELECT') {
     return { error: 'element is not a <select> dropdown' };
@@ -912,7 +1084,7 @@ func cdpSelectOption(ctx context.Context, caller CDPCaller, tabID string, px, py
   sel.dispatchEvent(new Event('input', { bubbles: true }));
   sel.dispatchEvent(new Event('change', { bubbles: true }));
   return { selected: matched };
-})()`, px, py, string(valsJSON), string(lblsJSON))
+})()`, px, py, deepElementFromPointJS, string(valsJSON), string(lblsJSON))
 
 	raw, err := caller.CallCDP(ctx, tabID, "Runtime.evaluate", map[string]any{
 		"expression":    expr,
@@ -943,14 +1115,15 @@ func cdpReadCheckedAt(ctx context.Context, caller CDPCaller, tabID string, px, p
 	expr := fmt.Sprintf(`(() => {
   const vw = Math.max(1, window.innerWidth || document.documentElement.clientWidth || 1280);
   const vh = Math.max(1, window.innerHeight || document.documentElement.clientHeight || 720);
-  const hit = document.elementFromPoint(Math.max(0, Math.min(vw - 1, %d)), Math.max(0, Math.min(vh - 1, %d)));
+  %s
+  const hit = deepElementFromPoint(Math.max(0, Math.min(vw - 1, %d)), Math.max(0, Math.min(vh - 1, %d))).hit;
   if (!hit) return { ok: false };
   const inp = (hit.tagName === 'INPUT') ? hit : (hit.closest && hit.closest('input[type="checkbox"],input[type="radio"]'));
   if (inp && typeof inp.checked === 'boolean') return { ok: true, checked: inp.checked };
   const aria = hit.getAttribute && hit.getAttribute('aria-checked');
   if (aria === 'true' || aria === 'false') return { ok: true, checked: aria === 'true' };
   return { ok: false };
-})()`, px, py)
+})()`, deepElementFromPointJS, px, py)
 	raw, err := caller.CallCDP(ctx, tabID, "Runtime.evaluate", map[string]any{
 		"expression":    expr,
 		"returnByValue": true,
@@ -980,7 +1153,10 @@ func cdpUploadFiles(ctx context.Context, caller CDPCaller, tabID string, px, py 
 	expr := fmt.Sprintf(`(() => {
   const vw = Math.max(1, window.innerWidth || document.documentElement.clientWidth || 1280);
   const vh = Math.max(1, window.innerHeight || document.documentElement.clientHeight || 720);
-  const hit = document.elementFromPoint(Math.max(0, Math.min(vw - 1, %d)), Math.max(0, Math.min(vh - 1, %d)));
+  %s
+  const deep = deepElementFromPoint(Math.max(0, Math.min(vw - 1, %d)), Math.max(0, Math.min(vh - 1, %d)));
+  const hit = deep.hit;
+  const doc = deep.doc || document;
   if (!hit) return null;
   if (hit.tagName === 'INPUT' && String(hit.type || '').toLowerCase() === 'file') return hit;
   if (hit.closest) {
@@ -989,7 +1165,7 @@ func cdpUploadFiles(ctx context.Context, caller CDPCaller, tabID string, px, py 
     const lbl = hit.closest('label');
     if (lbl) {
       if (lbl.htmlFor) {
-        const byId = document.getElementById(lbl.htmlFor);
+        const byId = (doc.getElementById ? doc.getElementById(lbl.htmlFor) : document.getElementById(lbl.htmlFor));
         if (byId && byId.tagName === 'INPUT' && String(byId.type || '').toLowerCase() === 'file') return byId;
       }
       const nested = lbl.querySelector('input[type="file"]');
@@ -997,7 +1173,7 @@ func cdpUploadFiles(ctx context.Context, caller CDPCaller, tabID string, px, py 
     }
   }
   return hit.querySelector ? hit.querySelector('input[type="file"]') : null;
-})()`, px, py)
+})()`, deepElementFromPointJS, px, py)
 
 	evalRaw, err := caller.CallCDP(ctx, tabID, "Runtime.evaluate", map[string]any{
 		"expression":    expr,
