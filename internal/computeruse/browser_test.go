@@ -1508,3 +1508,181 @@ func TestUnsharedTabDoesNotAutoAttachAndAttachBrowserTab(t *testing.T) {
 	_ = cExt.Close()
 	<-done
 }
+
+func TestReleaseAgentBrowserControlDetachedAndPanicStopRecovery(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix domain socket browser bridge is not used on Windows")
+	}
+	dir, err := os.MkdirTemp("/tmp", "mcu-release-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+
+	mgr := NewManager(ManagerOptions{
+		StateDir: dir,
+		Backend:  &fakeBackend{ready: true},
+	})
+	defer mgr.Close()
+	ctx := context.Background()
+	en := true
+	_, _ = mgr.UpdateConfig(ctx, ConfigPatch{Enabled: &en})
+
+	sock, err := mgr.StartBrowserBridge()
+	if err != nil {
+		t.Fatalf("StartBrowserBridge: %v", err)
+	}
+	cExt, err := net.Dial("unix", sock)
+	if err != nil {
+		t.Fatalf("dial bridge: %v", err)
+	}
+	defer cExt.Close()
+
+	enc := json.NewEncoder(cExt)
+	var mu sync.Mutex
+	var detachedIDs []float64
+	var detachAllCount int
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		dec := json.NewDecoder(cExt)
+		for {
+			var req map[string]any
+			if err := dec.Decode(&req); err != nil {
+				return
+			}
+			if req["type"] == "pong" {
+				continue
+			}
+			method, _ := req["method"].(string)
+			params, _ := req["params"].(map[string]any)
+			switch method {
+			case "detach_tab":
+				mu.Lock()
+				if tid, ok := params["tab_id"].(float64); ok {
+					detachedIDs = append(detachedIDs, tid)
+				}
+				mu.Unlock()
+				_ = enc.Encode(map[string]any{"id": req["id"], "result": map[string]any{"detached": true}})
+			case "detach_all":
+				mu.Lock()
+				detachAllCount++
+				mu.Unlock()
+				_ = enc.Encode(map[string]any{"id": req["id"], "result": map[string]any{"detached": 2}})
+			case "attach_tab":
+				_ = enc.Encode(map[string]any{"id": req["id"], "result": map[string]any{"tab_id": params["tab_id"], "shared": true, "attached": true}})
+			default:
+				_ = enc.Encode(map[string]any{"id": req["id"], "result": map[string]any{}})
+			}
+		}
+	}()
+
+	_ = enc.Encode(map[string]any{"type": "hello", "version": ExpectedExtensionVersion, "brand": "chrome"})
+	_ = enc.Encode(map[string]any{
+		"type": "tabs_snapshot",
+		"tabs": []map[string]any{
+			{"tab_id": 21, "title": "Agent Tab", "url": "https://agent.test", "shared": true, "attached": true, "active": true},
+			{"tab_id": 22, "title": "User Tab", "url": "https://user.test", "shared": true, "attached": true, "active": false},
+		},
+	})
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if len(mgr.BrowserStatus(ctx).Tabs) == 2 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	// Mark ext:21 agent-controlled; ext:22 is user-only.
+	if _, _, err := mgr.requireBrowserCaller("agent", "ext:21", false); err != nil {
+		t.Fatalf("requireBrowserCaller agent: %v", err)
+	}
+	mgr.mu.Lock()
+	mgr.lastFrame = &Frame{Seq: 1, SessionID: "ext:21", DataBase64: "AAAA"}
+	mgr.hasLastHash = true
+	mgr.mu.Unlock()
+
+	// Active user takeover must NOT be detached by ReleaseAgentBrowserControl.
+	if _, err := mgr.SetTakeover(true, "user editing"); err != nil {
+		t.Fatalf("SetTakeover(true): %v", err)
+	}
+	mgr.ReleaseAgentBrowserControl(ctx, "turn completed")
+	mu.Lock()
+	if len(detachedIDs) != 0 {
+		mu.Unlock()
+		t.Fatalf("expected user takeover to preserve attached tabs, got %v", detachedIDs)
+	}
+	mu.Unlock()
+
+	// Hand back to agent, re-mark ext:21, then release: only ext:21 detaches and lastFrame clears.
+	if _, err := mgr.SetTakeover(false, ""); err != nil {
+		t.Fatalf("SetTakeover(false): %v", err)
+	}
+	if _, _, err := mgr.requireBrowserCaller("agent", "ext:21", false); err != nil {
+		t.Fatalf("requireBrowserCaller agent retry: %v", err)
+	}
+	mgr.ReleaseAgentBrowserControl(ctx, "turn completed")
+	mu.Lock()
+	gotDetached := append([]float64(nil), detachedIDs...)
+	mu.Unlock()
+	if len(gotDetached) != 1 || gotDetached[0] != 21 {
+		t.Fatalf("expected only agent tab 21 detached, got %v", gotDetached)
+	}
+	mgr.mu.Lock()
+	lf := mgr.lastFrame
+	mgr.mu.Unlock()
+	if lf != nil {
+		t.Fatalf("expected lastFrame cleared after release, got %+v", lf)
+	}
+	if mgr.isTabStreamable("ext:21") {
+		t.Fatal("expected ext:21 non-streamable immediately after detach")
+	}
+	if !mgr.isTabStreamable("ext:22") {
+		t.Fatal("expected user-only ext:22 to remain streamable")
+	}
+
+	// Extension detached event synchronously clears Shared/Attached and lastFrame.
+	mgr.mu.Lock()
+	mgr.lastFrame = &Frame{Seq: 2, SessionID: "ext:22", DataBase64: "BBBB"}
+	mgr.mu.Unlock()
+	_ = enc.Encode(map[string]any{"type": "detached", "tab_id": 22, "reason": "user_stopped"})
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if !mgr.isTabStreamable("ext:22") {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if mgr.isTabStreamable("ext:22") {
+		t.Fatal("expected detached event to clear Shared/Attached on ext:22")
+	}
+
+	// PanicStop(false) sets BrowserStatus.Frozen=true, detaches all, and clears lastFrame; AttachBrowserTab recovers cleanly.
+	mgr.mu.Lock()
+	mgr.lastFrame = &Frame{Seq: 3, SessionID: "ext:21", DataBase64: "CCCC"}
+	mgr.mu.Unlock()
+	if _, err := mgr.PanicStop(ctx, false); err != nil {
+		t.Fatalf("PanicStop(false): %v", err)
+	}
+	if !mgr.BrowserStatus(ctx).Frozen {
+		t.Fatal("expected BrowserStatus.Frozen=true after PanicStop(false)")
+	}
+	mu.Lock()
+	gotAll := detachAllCount
+	mu.Unlock()
+	if gotAll == 0 {
+		t.Fatal("expected PanicStop(false) to call detach_all")
+	}
+	stAfterAttach, err := mgr.AttachBrowserTab(ctx, "ext:21")
+	if err != nil {
+		t.Fatalf("AttachBrowserTab recovery from frozen failed: %v", err)
+	}
+	if stAfterAttach.Frozen {
+		t.Fatal("expected AttachBrowserTab to clear Frozen state")
+	}
+	if !mgr.isTabStreamable("ext:21") {
+		t.Fatal("expected ext:21 streamable immediately after AttachBrowserTab")
+	}
+	_ = cExt.Close()
+	<-done
+}

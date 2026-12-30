@@ -273,6 +273,7 @@ func serveAgentChatsWithHostOptions(ctx context.Context, in io.Reader, out io.Wr
 	_, _ = cuMgr.StartIPC()
 	_, _ = cuMgr.StartBrowserBridge()
 	defer cuMgr.Close()
+	browserTracker := newTurnBrowserTracker()
 	if coord != nil {
 		coord.SetDrainGate(dc.IsDraining, func() (func(), error) {
 			return dc.Admit("turn/start", nil)
@@ -411,6 +412,16 @@ func serveAgentChatsWithHostOptions(ctx context.Context, in io.Reader, out io.Wr
 			notifyEmit := wrappedEmit
 			wrappedEmit = func(method string, params json.RawMessage) {
 				notifyEmit(method, params)
+				if method == "item/started" || method == "item/completed" {
+					if payloadUsesComputerTools(params) {
+						browserTracker.MarkThreadUsedBrowser(extractTurnThreadID(params))
+					}
+				}
+				if method == "turn/completed" {
+					if browserTracker.MarkTurnEnded(extractTurnThreadID(params)) && cuMgr != nil {
+						go cuMgr.ReleaseAgentBrowserControl(context.Background(), "turn completed")
+					}
+				}
 				if method == "turn/completed" || method == "decision/resolved" || method == "orchestrator/run/updated" || method == "orchestrator/run/deleted" {
 					dc.NotifyChange()
 				}
@@ -464,6 +475,12 @@ func serveAgentChatsWithHostOptions(ctx context.Context, in io.Reader, out io.Wr
 				cmd.Params = lowered
 			}
 			cmd.Params = injectBrowserTabReferences(cuMgr, cmd.Params)
+			browserTracker.MarkTurnStarted(extractTurnThreadID(cmd.Params), payloadUsesComputerTools(cmd.Params))
+		}
+		if cmd.Method == "turn/interrupt" && cuMgr != nil {
+			if browserTracker.MarkTurnEnded(extractTurnThreadID(cmd.Params)) {
+				go cuMgr.ReleaseAgentBrowserControl(context.Background(), "turn interrupted")
+			}
 		}
 		enricher.ObserveCommand(cmd)
 		res, callErr := handler(ctx, cmd, wrappedEmit)

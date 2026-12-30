@@ -35,6 +35,7 @@ type extBridgeEnvelope struct {
 	Level       string          `json:"level,omitempty"`
 	Text        string          `json:"text,omitempty"`
 	URL         string          `json:"url,omitempty"`
+	Reason      string          `json:"reason,omitempty"`
 	WasShared    bool            `json:"was_shared,omitempty"`
 	WasAttached  bool            `json:"was_attached,omitempty"`
 	RequestID    string          `json:"request_id,omitempty"`
@@ -116,6 +117,7 @@ type browserBridge struct {
 	onChange        func()
 	onTabOpened     func(childID, openerID, title, url string)
 	onTabClosed     func(tabID string)
+	onTabDetached   func(tabID, reason string)
 	onElementPicked func(tabID string, info cdpPickedElementInfo)
 	policyFn        func() ([]string, []string)
 
@@ -424,6 +426,16 @@ func (bb *browserBridge) DetachTab(ctx context.Context, rawTabID string) error {
 		return nil
 	}
 	_, err = bb.callClient(ctx, cl, "detach_tab", map[string]any{"tab_id": numID})
+	targetID := "ext:" + rawTabID
+	cl.mu.Lock()
+	for i := range cl.tabs {
+		if cl.tabs[i].ID == targetID {
+			cl.tabs[i].Shared = false
+			cl.tabs[i].Attached = false
+			break
+		}
+	}
+	cl.mu.Unlock()
 	return err
 }
 
@@ -436,6 +448,12 @@ func (bb *browserBridge) DetachAll(ctx context.Context) {
 	bb.mu.Unlock()
 	for _, cl := range clients {
 		_, _ = bb.callClient(ctx, cl, "detach_all", map[string]any{})
+		cl.mu.Lock()
+		for i := range cl.tabs {
+			cl.tabs[i].Shared = false
+			cl.tabs[i].Attached = false
+		}
+		cl.mu.Unlock()
 	}
 }
 
@@ -688,6 +706,22 @@ func (bb *browserBridge) serveStream(r io.Reader, w io.Writer, closeFn func() er
 				go bb.onElementPicked(tabID, info)
 			}
 		case "detached":
+			if env.TabID > 0 {
+				detachedID := "ext:" + strconv.Itoa(env.TabID)
+				cl.mu.Lock()
+				for i := range cl.tabs {
+					if cl.tabs[i].ID == detachedID {
+						cl.tabs[i].Shared = false
+						cl.tabs[i].Attached = false
+						break
+					}
+				}
+				cl.mu.Unlock()
+				if bb.onTabDetached != nil {
+					bb.onTabDetached(detachedID, env.Reason)
+					continue
+				}
+			}
 			if bb.onChange != nil {
 				bb.onChange()
 			}

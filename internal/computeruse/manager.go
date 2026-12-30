@@ -50,9 +50,10 @@ type Manager struct {
 	bridge          *browserBridge
 	viewSource      string
 	activeTabID     string
-	browserLease    string
-	browserFrozen   bool
-	browserRefs     map[string]map[string]BrowserElementRef
+	browserLease        string
+	browserFrozen       bool
+	agentControlledTabs map[string]bool
+	browserRefs         map[string]map[string]BrowserElementRef
 	recentChildTabs map[string]spawnedChildTab
 	tabWaiters      map[string][]chan spawnedChildTab
 	closedTabs      map[string]time.Time
@@ -116,9 +117,10 @@ func NewManager(opts ManagerOptions) *Manager {
 		wakeCh:       make(chan struct{}, 1),
 		stopCh:       make(chan struct{}),
 		nowFn:        time.Now,
-		viewSource:      ViewSourceSandbox,
-		browserLease:    LeaseAgent,
-		browserRefs:     make(map[string]map[string]BrowserElementRef),
+		viewSource:          ViewSourceSandbox,
+		browserLease:        LeaseAgent,
+		agentControlledTabs: make(map[string]bool),
+		browserRefs:         make(map[string]map[string]BrowserElementRef),
 		recentChildTabs: make(map[string]spawnedChildTab),
 		tabWaiters:      make(map[string][]chan spawnedChildTab),
 		closedTabs:      make(map[string]time.Time),
@@ -130,6 +132,7 @@ func NewManager(opts ManagerOptions) *Manager {
 	})
 	m.bridge.onTabOpened = m.handleBrowserTabOpened
 	m.bridge.onTabClosed = m.handleBrowserTabClosed
+	m.bridge.onTabDetached = m.handleBrowserTabDetached
 	m.bridge.onElementPicked = m.handleExtensionElementPicked
 	m.bridge.policyFn = func() ([]string, []string) {
 		m.mu.Lock()
@@ -676,6 +679,9 @@ func (m *Manager) PanicStop(ctx context.Context, terminate bool) (SessionInfo, e
 		m.mu.Lock()
 		m.browserFrozen = false
 		m.browserLease = LeaseNone
+		m.lastFrame = nil
+		m.hasLastHash = false
+		m.agentControlledTabs = make(map[string]bool)
 		var cp SessionInfo
 		if m.session != nil {
 			cp = *m.session
@@ -687,12 +693,16 @@ func (m *Manager) PanicStop(ctx context.Context, terminate bool) (SessionInfo, e
 		m.mu.Unlock()
 		_ = m.StopInternalBrowser(ctx, "panic stop terminated browser")
 		err := m.StopSession(ctx, "panic stop terminated sandbox")
+		m.emitSessionUpdated(cp)
 		m.emitTabsUpdated()
 		return cp, err
 	}
 	m.mu.Lock()
 	m.browserFrozen = true
 	m.browserLease = LeaseNone
+	m.lastFrame = nil
+	m.hasLastHash = false
+	m.agentControlledTabs = make(map[string]bool)
 	if m.handle == nil || m.session == nil {
 		cp := SessionInfo{
 			ID:             "browser",
@@ -704,6 +714,7 @@ func (m *Manager) PanicStop(ctx context.Context, terminate bool) (SessionInfo, e
 		}
 		m.mu.Unlock()
 		m.recordAction(cp.ID, "user", "panic_stop", -1, -1, "panic stop froze browser and detached tabs", "")
+		m.emitSessionUpdated(cp)
 		m.emitTabsUpdated()
 		m.notifyChange()
 		return cp, nil

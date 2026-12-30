@@ -23,6 +23,7 @@ func (m *Manager) BrowserStatus(_ context.Context) BrowserStatus {
 	br := m.browser
 	activeTab := m.activeTabID
 	viewSrc := m.viewSource
+	browserFrozen := m.browserFrozen
 	ws := m.workspace
 	stateDir := m.stateDir
 	m.mu.Unlock()
@@ -107,6 +108,7 @@ func (m *Manager) BrowserStatus(_ context.Context) BrowserStatus {
 		ExtensionClients:         extClients,
 		ActiveTabID:              activeTab,
 		ViewSource:               viewSrc,
+		Frozen:                   cfg.Enabled && browserFrozen,
 		Tabs:                     tabs,
 		PersistentProfile:        cfg.PersistentBrowserProfile,
 		ProfileExists:            profExists,
@@ -264,6 +266,9 @@ func (m *Manager) StopInternalBrowser(_ context.Context, reason string) error {
 	if m.handle != nil && m.viewSource == ViewSourceBrowser && m.bridge.ClientCount() == 0 {
 		m.viewSource = ViewSourceSandbox
 	}
+	if m.handle == nil {
+		m.browserFrozen = false
+	}
 	m.mu.Unlock()
 
 	var err error
@@ -321,6 +326,8 @@ func (m *Manager) SelectBrowserTab(tabID string) (BrowserStatus, error) {
 		return BrowserStatus{}, fmt.Errorf("invalid tab_id: %s", tabID)
 	}
 	m.mu.Lock()
+	m.browserFrozen = false
+	delete(m.agentControlledTabs, tabID)
 	m.activeTabID = tabID
 	m.viewSource = ViewSourceBrowser
 	m.hasLastHash = false
@@ -345,7 +352,6 @@ func (m *Manager) AttachBrowserTab(ctx context.Context, tabID string) (BrowserSt
 	}
 	m.mu.Lock()
 	enabled := m.cfg.Enabled
-	frozen := m.browserFrozen
 	extEnabled := m.cfg.BrowserExtensionEnabled
 	deny := append([]string(nil), m.cfg.DomainDenylist...)
 	allow := append([]string(nil), m.cfg.DomainAllowlist...)
@@ -353,9 +359,6 @@ func (m *Manager) AttachBrowserTab(ctx context.Context, tabID string) (BrowserSt
 	m.mu.Unlock()
 	if !enabled {
 		return BrowserStatus{}, ErrDisabled
-	}
-	if frozen {
-		return BrowserStatus{}, ErrFrozen
 	}
 	if src == BrowserSourceExtension {
 		if !extEnabled {
@@ -403,6 +406,8 @@ func (m *Manager) AttachBrowserTab(ctx context.Context, tabID string) (BrowserSt
 		}
 	}
 	m.mu.Lock()
+	m.browserFrozen = false
+	delete(m.agentControlledTabs, tabID)
 	m.activeTabID = tabID
 	m.viewSource = ViewSourceBrowser
 	m.hasLastHash = false
@@ -522,6 +527,12 @@ func (m *Manager) OpenBrowserTab(ctx context.Context, actor, source, rawURL stri
 		return BrowserTab{}, err
 	}
 	m.mu.Lock()
+	if actor == "agent" && tab.Source == BrowserSourceExtension {
+		if m.agentControlledTabs == nil {
+			m.agentControlledTabs = make(map[string]bool)
+		}
+		m.agentControlledTabs[tab.ID] = true
+	}
 	m.activeTabID = tab.ID
 	m.viewSource = ViewSourceBrowser
 	m.hasLastHash = false
@@ -552,6 +563,7 @@ func (m *Manager) CloseBrowserTab(ctx context.Context, tabID string) error {
 	}
 	m.mu.Lock()
 	delete(m.browserRefs, tabID)
+	delete(m.agentControlledTabs, tabID)
 	delete(m.recentChildTabs, tabID)
 	for k, v := range m.recentChildTabs {
 		if v.TabID == tabID {
@@ -1281,6 +1293,9 @@ func (m *Manager) handleBrowserTabOpened(childID, openerID, title, url string) {
 	}
 	if openerID != "" {
 		m.recentChildTabs[openerID] = child
+		if m.agentControlledTabs[openerID] && strings.HasPrefix(childID, "ext:") {
+			m.agentControlledTabs[childID] = true
+		}
 		if list := m.tabWaiters[openerID]; len(list) > 0 {
 			waiters = append([]chan spawnedChildTab(nil), list...)
 		}
@@ -1304,6 +1319,7 @@ func (m *Manager) handleBrowserTabClosed(tabID string) {
 	now := m.nowFn()
 	m.mu.Lock()
 	delete(m.browserRefs, tabID)
+	delete(m.agentControlledTabs, tabID)
 	delete(m.recentChildTabs, tabID)
 	for k, v := range m.recentChildTabs {
 		if v.TabID == tabID {
@@ -1337,6 +1353,68 @@ func (m *Manager) handleBrowserTabClosed(tabID string) {
 	m.reconcileBrowserTabs()
 	m.emitTabsUpdated()
 	m.signalWake()
+}
+
+func (m *Manager) handleBrowserTabDetached(tabID, _ string) {
+	m.mu.Lock()
+	delete(m.agentControlledTabs, tabID)
+	if m.lastFrame != nil && m.lastFrame.SessionID == tabID {
+		m.lastFrame = nil
+		m.hasLastHash = false
+	}
+	m.browserLease = LeaseAgent
+	m.mu.Unlock()
+
+	m.reconcileBrowserTabs()
+	m.emitTabsUpdated()
+	m.signalWake()
+}
+
+// ReleaseAgentBrowserControl detaches extension tabs that were controlled by an agent turn,
+// clears any browser freeze left behind by a completed/interrupted turn, and hands control back
+// to the user. User-only attached tabs and active user takeover sessions are preserved.
+func (m *Manager) ReleaseAgentBrowserControl(ctx context.Context, _ string) {
+	m.mu.Lock()
+	wasFrozen := m.browserFrozen
+	m.browserFrozen = false
+	tabs := make([]string, 0, len(m.agentControlledTabs))
+	for tabID := range m.agentControlledTabs {
+		tabs = append(tabs, tabID)
+	}
+	m.agentControlledTabs = make(map[string]bool)
+	userTakeover := m.browserLease == LeaseUser
+	if !userTakeover {
+		m.browserLease = LeaseAgent
+	}
+	bb := m.bridge
+	m.mu.Unlock()
+
+	detachedAny := false
+	if !userTakeover && len(tabs) > 0 && bb != nil {
+		dctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		detachedSet := make(map[string]bool, len(tabs))
+		for _, tabID := range tabs {
+			if src, rawID, ok := ParseBrowserTabID(tabID); ok && src == BrowserSourceExtension {
+				_ = bb.DetachTab(dctx, rawID)
+				detachedSet[tabID] = true
+				detachedAny = true
+			}
+		}
+		cancel()
+		if len(detachedSet) > 0 {
+			m.mu.Lock()
+			if m.lastFrame != nil && detachedSet[m.lastFrame.SessionID] {
+				m.lastFrame = nil
+				m.hasLastHash = false
+			}
+			m.mu.Unlock()
+		}
+	}
+	if wasFrozen || detachedAny {
+		m.reconcileBrowserTabs()
+		m.emitTabsUpdated()
+		m.signalWake()
+	}
 }
 
 func (m *Manager) reconcileBrowserTabs() {
@@ -1569,6 +1647,14 @@ func (m *Manager) requireBrowserCaller(actor, tabID string, mutating bool) (CDPC
 		}
 	}
 	if src == BrowserSourceExtension {
+		if actor == "agent" {
+			m.mu.Lock()
+			if m.agentControlledTabs == nil {
+				m.agentControlledTabs = make(map[string]bool)
+			}
+			m.agentControlledTabs[resolved] = true
+			m.mu.Unlock()
+		}
 		return m.bridge, resolved, nil
 	}
 	return br, resolved, nil

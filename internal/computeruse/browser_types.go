@@ -306,6 +306,7 @@ type BrowserStatus struct {
 	ExtensionClients    int                `json:"extension_clients"`
 	ActiveTabID         string             `json:"active_tab_id,omitempty"`
 	ViewSource          string             `json:"view_source"`
+	Frozen              bool               `json:"frozen,omitempty"`
 	Tabs                []BrowserTab       `json:"tabs"`
 	PersistentProfile   bool               `json:"persistent_profile"`
 	ProfileExists       bool               `json:"profile_exists"`

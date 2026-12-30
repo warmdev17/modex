@@ -11,11 +11,121 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"sync"
 
 	"github.com/warmdev/modex/internal/bridge"
 	"github.com/warmdev/modex/internal/computeruse"
 	"github.com/warmdev/modex/internal/extensions"
 )
+
+var computerToolKeywords = []string{
+	"modex-computer",
+	"[modex browser target]",
+	"[modex picked element]",
+	"browser_observe",
+	"browser_click",
+	"browser_type",
+	"browser_key",
+	"browser_scroll",
+	"browser_navigate",
+	"browser_wait",
+	"browser_select",
+	"browser_fill_form",
+	"browser_upload",
+	"browser_console",
+	"browser_network",
+	"browser_tabs",
+	"computer_observe",
+	"computer_click",
+	"computer_type",
+	"computer_key",
+	"computer_scroll",
+	"computer_start_sandbox",
+	"computer_launch_app",
+	"computer_request_takeover",
+}
+
+func extractTurnThreadID(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var p struct {
+		ThreadIDSnake  string `json:"thread_id"`
+		ThreadIDCamel  string `json:"threadId"`
+		SessionIDSnake string `json:"session_id"`
+		SessionIDCamel string `json:"sessionId"`
+	}
+	if json.Unmarshal(raw, &p) != nil {
+		return ""
+	}
+	for _, s := range []string{p.ThreadIDSnake, p.ThreadIDCamel, p.SessionIDSnake, p.SessionIDCamel} {
+		if t := strings.TrimSpace(s); t != "" {
+			return t
+		}
+	}
+	return ""
+}
+
+func payloadUsesComputerTools(raw json.RawMessage) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	low := strings.ToLower(string(raw))
+	for _, kw := range computerToolKeywords {
+		if strings.Contains(low, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+type turnBrowserTracker struct {
+	mu             sync.Mutex
+	activeThreads  map[string]bool
+	browserThreads map[string]bool
+}
+
+func newTurnBrowserTracker() *turnBrowserTracker {
+	return &turnBrowserTracker{
+		activeThreads:  make(map[string]bool),
+		browserThreads: make(map[string]bool),
+	}
+}
+
+func (t *turnBrowserTracker) MarkTurnStarted(threadID string, usesBrowser bool) {
+	if threadID == "" {
+		return
+	}
+	t.mu.Lock()
+	t.activeThreads[threadID] = true
+	if usesBrowser {
+		t.browserThreads[threadID] = true
+	}
+	t.mu.Unlock()
+}
+
+func (t *turnBrowserTracker) MarkThreadUsedBrowser(threadID string) {
+	if threadID == "" {
+		return
+	}
+	t.mu.Lock()
+	t.activeThreads[threadID] = true
+	t.browserThreads[threadID] = true
+	t.mu.Unlock()
+}
+
+func (t *turnBrowserTracker) MarkTurnEnded(threadID string) bool {
+	if threadID == "" {
+		return false
+	}
+	t.mu.Lock()
+	wasBrowser := t.browserThreads[threadID]
+	delete(t.browserThreads, threadID)
+	delete(t.activeThreads, threadID)
+	release := (wasBrowser && len(t.browserThreads) == 0) || len(t.activeThreads) == 0
+	t.mu.Unlock()
+	return release
+}
 
 var browserTabMentionRe = regexp.MustCompile(`(?:^|\s)@tab:([a-zA-Z0-9._-]+)`)
 

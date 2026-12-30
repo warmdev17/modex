@@ -285,3 +285,29 @@ func TestInjectBrowserTabReferencesStripsUnknownKindAndAppendsContext(t *testing
 		t.Fatalf("unexpected chip-only target injection: %q", cp.Text)
 	}
 }
+
+func TestTurnBrowserTrackerConcurrentIsolation(t *testing.T) {
+	tr := newTurnBrowserTracker()
+	tr.MarkTurnStarted("claude-1", false)
+	tr.MarkTurnStarted("agy-1", false)
+	if !payloadUsesComputerTools(mustJSON(map[string]any{"item": map[string]any{"tool": "mcp__modex-computer__browser_click"}})) {
+		t.Fatal("expected payloadUsesComputerTools to detect modex-computer tool")
+	}
+	tr.MarkThreadUsedBrowser("claude-1")
+
+	// Antigravity finishing while Claude drives browser must NOT release Chrome.
+	if tr.MarkTurnEnded("agy-1") {
+		t.Fatal("unrelated Antigravity turn ending must not release Claude's browser control")
+	}
+	// Start another non-browser turn, then finish Claude: Claude MUST release immediately.
+	tr.MarkTurnStarted("agy-2", false)
+	if !tr.MarkTurnEnded("claude-1") {
+		t.Fatal("Claude browser turn ending must immediately release browser control even while agy-2 runs")
+	}
+	if got := extractTurnThreadID(mustJSON(map[string]any{"threadId": "t-camel"})); got != "t-camel" {
+		t.Fatalf("extractTurnThreadID camel mismatch: %q", got)
+	}
+	if got := extractTurnThreadID(mustJSON(map[string]any{"session_id": "s-snake"})); got != "s-snake" {
+		t.Fatalf("extractTurnThreadID session_id mismatch: %q", got)
+	}
+}
