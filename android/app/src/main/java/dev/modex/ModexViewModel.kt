@@ -193,6 +193,7 @@ class ModexViewModel(application: Application, internal val storageName: String 
     val activeSubagentsCount: Int get() = sessions.activeSubagentsCount
     val steerSending: Boolean get() = steeringDrafts.values.any { it.thread == selected }
     internal val steeringDrafts = mutableStateMapOf<Long, SteeringDraft>()
+    internal val turnStartDrafts = mutableMapOf<Long, SteeringDraft>()
     var nextCursor by mutableStateOf<String?>(null); internal set
     internal var sessionStatus by mutableStateOf<SessionStatus?>(null); internal set
     var sessionStatusLoading by mutableStateOf(false); internal set

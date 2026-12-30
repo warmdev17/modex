@@ -32,6 +32,7 @@ internal fun ModexViewModel.applyResponseFrame(
     queuedAnswerRequests.remove(id)?.let { answeringDecisionIds -= it }
     val sentAttachments = sentAttachmentPaths.remove(id)
     val steeringDraft = steeringDrafts.remove(id)
+    val turnStartDraft = turnStartDrafts.remove(id)
     val notifCb = notificationRouter.callbacks.take(id)
     val operation = pending.remove(id) ?: run {
         notifCb?.invoke(false, "Stale")
@@ -236,6 +237,7 @@ internal fun ModexViewModel.applyResponseFrame(
             sessionRequest = sessionRequest,
             notifCb = notifCb,
             sendFailure = sendFailure,
+            turnStartDraft = turnStartDraft,
         )
         if (operation.first in setOf(
                 "turn/interrupt",
@@ -255,6 +257,7 @@ internal fun ModexViewModel.applyResponseFrame(
     if (operation.first == "turn/start" && opCapabilities.sessionOptions &&
         (result == null || !validTurnAcknowledgement(result))) {
         sessions.rejectTurn(operation.second)
+        restoreRejectedDraftImpl(turnStartDraft)
         refreshLiveConnectionNotification()
         if (operation.second == selected && notifCb == null) error = "${opCapabilities.label} did not confirm this turn. Your draft and selected files are still here. Review the conversation before retrying."
         notifCb?.invoke(false, "${opCapabilities.label} did not confirm this turn.")
@@ -307,6 +310,7 @@ private fun ModexViewModel.applyResponseError(
     sessionRequest: SessionRequest?,
     notifCb: ((Boolean, String) -> Unit)?,
     sendFailure: Boolean,
+    turnStartDraft: SteeringDraft? = null,
 ) {
     notifCb?.invoke(false, if (sendFailure) "Delivery uncertain" else response.errorMessage)
     if (pendingAutoSend?.requestId == id) pendingAutoSend = null
@@ -431,6 +435,7 @@ private fun ModexViewModel.applyResponseError(
     }
     if (operation.first == "turn/start") {
         sessions.rejectTurn(operation.second)
+        restoreRejectedDraftImpl(turnStartDraft)
         if (operation.second != selected) return
     }
     if (operation.first == "threads/read") {

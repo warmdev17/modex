@@ -283,6 +283,10 @@ internal fun ModexViewModel.sendImpl(
     val params = if (!capabilities.turnModelOverride && busy) {
         turnSteerParams(selected, target, outgoingText, selectedWorkspace, if (capabilities.steerAttachments) files else emptyList(), selectedReferences)
     } else withWorkspace(capabilities.supportedTurnStartParams(selected, outgoingText, choice.model, choice.effort, files, selectedReferences), selectedWorkspace)
+    val submittedDraft = if (explicitAttachments == null) {
+        promptDrafts[selected]?.takeIf { it.text.isNotEmpty() || it.references.isNotEmpty() }
+            ?: PromptDraft(text, selectedReferences).takeIf { it.text.isNotEmpty() || it.references.isNotEmpty() }
+    } else null
     if (target.isNotEmpty()) {
         val steerParams = if (!capabilities.turnModelOverride) params else params.put("turn_id", target)
         val id = request("turn/steer", steerParams, selected) ?: return false
@@ -293,7 +297,7 @@ internal fun ModexViewModel.sendImpl(
         promptDrafts.clearError()
         if (jumpedHistory != null) returnToLatestHistoryImpl()
         if (explicitAttachments == null) {
-            steeringDrafts[id] = SteeringDraft(selected, promptDrafts[selected], target)
+            steeringDrafts[id] = SteeringDraft(selected, submittedDraft, target)
             sentAttachmentPaths[id] = selected to files.map { it.path }.toSet()
             return false // Clear the draft only after the host confirms receipt.
         }
@@ -324,10 +328,9 @@ internal fun ModexViewModel.sendImpl(
     }
     if (explicitAttachments == null) {
         sentAttachmentPaths[id] = selected to files.map { it.path }.toSet()
-    }
-    if (usesSessionOptions) {
-        steeringDrafts[id] = SteeringDraft(selected, if (explicitAttachments == null) promptDrafts[selected] else null)
-        return returnTrueOnSent
+        if (submittedDraft != null) {
+            turnStartDrafts[id] = SteeringDraft(selected, submittedDraft)
+        }
     }
     return true
 }
@@ -723,8 +726,18 @@ internal fun ModexViewModel.answerImpl(decision: JSONObject, result: JSONObject)
 
 internal fun ModexViewModel.clearAcknowledgedDraftImpl(steering: SteeringDraft?) {
     val (thread, submitted) = steering ?: return
-    if (submitted != null && promptDrafts[thread] == submitted) {
-        promptDrafts.update(thread, PromptDraft())
+    if (submitted != null && (promptDrafts[thread] == submitted || promptDrafts[thread] == null)) {
+        promptDrafts.clearExternally(thread)
+        promptDrafts.flushAsync()
+    }
+}
+
+internal fun ModexViewModel.restoreRejectedDraftImpl(rejected: SteeringDraft?) {
+    val (thread, draft) = rejected ?: return
+    if (draft == null || (draft.text.isEmpty() && draft.references.isEmpty())) return
+    val current = promptDrafts[thread]
+    if (current == null || (current.text.isEmpty() && current.references.isEmpty())) {
+        promptDrafts.restoreExternally(thread, draft)
         promptDrafts.flushAsync()
     }
 }

@@ -1,7 +1,14 @@
 package dev.modex
 
+import androidx.compose.ui.text.TextRange
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -63,5 +70,56 @@ class ClipboardImagePasteTest {
         sync.recordLocalEmit("x", androidx.compose.ui.text.TextRange(1))
         assertFalse(sync.shouldApplyExternal("x", "x"))
         assertTrue(sync.shouldApplyExternal("", "x"))
+    }
+
+    @Test
+    fun composerTextSyncApplyExternalClearsQueuedEmptyEcho() {
+        val sync = ComposerTextSync("hello")
+        // Simulate local clear echo queued before prompt bounced back to non-empty and then cleared externally.
+        sync.recordLocalEmit("", TextRange(0))
+        sync.recordLocalEmit("hello", TextRange(5))
+        assertFalse(sync.shouldApplyExternal("", "hello"))
+
+        // Forced external application must clear queued echoes and update tracked text/selection.
+        sync.applyExternal("")
+        assertEquals("", sync.lastText)
+        assertEquals(TextRange(0), sync.lastSelection)
+        // Subsequent non-empty external restore applies immediately without echo suppression.
+        assertTrue(sync.shouldApplyExternal("restored", ""))
+        assertEquals("restored", sync.lastText)
+        assertEquals(TextRange(8), sync.lastSelection)
+    }
+
+    @Test
+    fun promptDraftsExternalClearAndRestoreAlwaysBumpRevision() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        var persisted: JSONObject? = null
+        try {
+            val drafts = PromptDrafts(
+                loadFn = { persisted },
+                saveFn = { persisted = JSONObject(it.toString()) },
+                clearFn = { persisted = null },
+                scope = scope,
+            )
+            assertEquals(0L, drafts.externalRevision)
+
+            // Calling clearExternally even when thread has no draft must still bump revision.
+            drafts.clearExternally("t-empty")
+            assertEquals(1L, drafts.externalRevision)
+            assertNull(drafts["t-empty"])
+
+            // Restoring a draft stores it and bumps revision again.
+            val saved = PromptDraft("sent before error")
+            drafts.restoreExternally("t1", saved)
+            assertEquals(2L, drafts.externalRevision)
+            assertEquals(saved, drafts["t1"])
+
+            // Clearing the restored draft removes it and bumps revision.
+            drafts.clearExternally("t1")
+            assertEquals(3L, drafts.externalRevision)
+            assertNull(drafts["t1"])
+        } finally {
+            scope.cancel()
+        }
     }
 }
