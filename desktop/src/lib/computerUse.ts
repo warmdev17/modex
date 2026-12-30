@@ -320,6 +320,8 @@ export function browserBrandLabel(brand?: string, source?: BrowserSource): strin
   }
 }
 
+export type ExtensionTabCloseAction = 'detach' | 'close';
+
 export interface ComputerUseConfig {
   enabled: boolean;
   width: number;
@@ -337,6 +339,7 @@ export interface ComputerUseConfig {
   domain_denylist?: string[];
   domain_allowlist?: string[];
   auto_takeover_sensitive?: boolean;
+  extension_tab_close_action?: ExtensionTabCloseAction;
 }
 
 export interface ComputerUseConfigPatch {
@@ -356,6 +359,20 @@ export interface ComputerUseConfigPatch {
   domain_denylist?: string[];
   domain_allowlist?: string[];
   auto_takeover_sensitive?: boolean;
+  extension_tab_close_action?: ExtensionTabCloseAction;
+}
+
+export function normalizeExtensionTabCloseAction(raw?: string | null): ExtensionTabCloseAction {
+  return String(raw ?? '').trim().toLowerCase() === 'close' ? 'close' : 'detach';
+}
+
+export function shouldShowBrowserTabCloseButton(
+  tab: Pick<BrowserTab, 'source' | 'shared' | 'attached'>,
+  action?: string | null,
+): boolean {
+  if (tab.source !== 'extension') return true;
+  if (normalizeExtensionTabCloseAction(action) === 'close') return true;
+  return Boolean(tab.shared || tab.attached);
 }
 
 export interface ComputerUseToolCheck {
@@ -823,7 +840,10 @@ export function parseComputerStatus(raw: unknown): ComputerUseStatus | null {
   if (!cfg || !diag) return null;
   const rawActions = Array.isArray(obj.recent_actions) ? obj.recent_actions : [];
   return {
-    config: cfg,
+    config: {
+      ...cfg,
+      extension_tab_close_action: normalizeExtensionTabCloseAction(cfg.extension_tab_close_action),
+    },
     config_warning: typeof obj.config_warning === 'string' ? obj.config_warning : undefined,
     diagnostics: {
       os: typeof diag.os === 'string' ? diag.os : '',

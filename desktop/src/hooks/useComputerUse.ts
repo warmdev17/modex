@@ -714,7 +714,31 @@ export function useComputerUse({
       if (!c || !connected) return;
       try {
         const res = await c.call<unknown>('computer/browser/close_tab', { tab_id: tabId });
-        applyBrowserPatch(parseBrowserStatus(res));
+        const br = parseBrowserStatus(res);
+        if (br) {
+          const liveIds = new Set(br.tabs.map((tab) => tab.id));
+          const curFrame = frameRef.current;
+          const isBrowserFrame = Boolean(
+            curFrame && (curFrame.session_id.startsWith('ext:') || curFrame.session_id.startsWith('int:')),
+          );
+          const staleBrowserFrame = Boolean(
+            isBrowserFrame &&
+              curFrame &&
+              (!liveIds.has(curFrame.session_id) ||
+                (br.view_source === 'browser' && br.active_tab_id && curFrame.session_id !== br.active_tab_id)),
+          );
+          const isLiveBr = br.internal_running || (br.extension_connected && br.tabs.length > 0);
+          const nextActiveTab = activeBrowserTab(br);
+          const nextStreamable =
+            !br.frozen && (nextActiveTab ? isBrowserTabStreamable(nextActiveTab) : br.internal_running);
+          if (staleBrowserFrame || (br.view_source === 'browser' && (!isLiveBr || !nextStreamable))) {
+            setFrame(null);
+          }
+          if (!isLiveBr) {
+            setBrowserTakeover(false);
+          }
+          applyBrowserPatch(br);
+        }
       } catch (err) {
         onToast?.(err instanceof Error ? err.message : String(err), true);
       }

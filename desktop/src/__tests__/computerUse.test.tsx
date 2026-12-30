@@ -11,6 +11,7 @@ import {
   browserTabDisplayName,
   isBrowserTabStreamable,
   mapClientPointToNorm,
+  normalizeExtensionTabCloseAction,
   parseBrowserStatus,
   parseBrowserTargetBlock,
   parseComputerStatus,
@@ -18,6 +19,7 @@ import {
   resolveLiveBrowserPreview,
   resolveTurnBrowserPreviews,
   selectBrowserPreviewFilmstrip,
+  shouldShowBrowserTabCloseButton,
   type ComputerUseAction,
   type ComputerUseStatus,
 } from '../lib/computerUse';
@@ -771,6 +773,14 @@ describe('Computer Use desktop helpers & UI', () => {
         params: { auto_takeover_sensitive: false },
       });
     });
+
+    fireEvent.click(screen.getByRole('button', { name: t.computerExtTabCloseClose }));
+    await waitFor(() => {
+      expect(calls).toContainEqual({
+        method: 'computer/config/set',
+        params: { extension_tab_close_action: 'close' },
+      });
+    });
   });
 
   it('parses picked elements alongside browser targets and triggers pick without Take Over', () => {
@@ -1033,5 +1043,130 @@ describe('Computer Use desktop helpers & UI', () => {
       ),
     ).toBeNull();
     expect(isBrowserTabStreamable({ ...liveStatus.browser!.tabs[0], shared: false, attached: false })).toBe(false);
+  });
+
+  it('controls Chrome tab close button visibility and labels per extension_tab_close_action', () => {
+    expect(normalizeExtensionTabCloseAction(undefined)).toBe('detach');
+    expect(normalizeExtensionTabCloseAction('CLOSE')).toBe('close');
+    expect(normalizeExtensionTabCloseAction('bogus')).toBe('detach');
+
+    const unsharedExt = { source: 'extension' as const, shared: false, attached: false };
+    const sharedExt = { source: 'extension' as const, shared: true, attached: false };
+    const internalTab = { source: 'internal' as const, shared: false, attached: false };
+    expect(shouldShowBrowserTabCloseButton(unsharedExt, 'detach')).toBe(false);
+    expect(shouldShowBrowserTabCloseButton(sharedExt, 'detach')).toBe(true);
+    expect(shouldShowBrowserTabCloseButton(internalTab, 'detach')).toBe(true);
+    expect(shouldShowBrowserTabCloseButton(unsharedExt, 'close')).toBe(true);
+
+    const tabs = [
+      {
+        id: 'ext:10',
+        source: 'extension' as const,
+        brand: 'chrome',
+        slug: 'ext-10-unshared',
+        marker: '@tab:ext-10-unshared',
+        title: 'Unshared',
+        url: 'https://unshared.test',
+        shared: false,
+        attached: false,
+        active: true,
+      },
+      {
+        id: 'ext:11',
+        source: 'extension' as const,
+        brand: 'chrome',
+        slug: 'ext-11-shared',
+        marker: '@tab:ext-11-shared',
+        title: 'Shared',
+        url: 'https://shared.test',
+        shared: true,
+        attached: true,
+        active: false,
+      },
+      {
+        id: 'int:1',
+        source: 'internal' as const,
+        brand: 'internal',
+        slug: 'int-1-docs',
+        marker: '@tab:int-1-docs',
+        title: 'Docs',
+        url: 'https://docs.test',
+        shared: true,
+        attached: true,
+        active: false,
+      },
+    ];
+    const baseProps = {
+      t,
+      open: true,
+      connected: true,
+      widthPct: 45,
+      maximized: false,
+      viewSource: 'browser' as const,
+      frame: null,
+      busy: false,
+      error: '',
+      browserTakeover: false,
+      onStartSandbox: vi.fn().mockResolvedValue(null),
+      onStopSandbox: vi.fn().mockResolvedValue(null),
+      onLaunchApp: vi.fn().mockResolvedValue(null),
+      onSetTakeover: vi.fn().mockResolvedValue(null),
+      onPanicStop: vi.fn().mockResolvedValue(null),
+      onSendInput: vi.fn().mockResolvedValue(null),
+      onClipboardGet: vi.fn().mockResolvedValue(''),
+      onClipboardSet: vi.fn().mockResolvedValue(true),
+      onCloseBrowserTab: vi.fn().mockResolvedValue(null),
+      onOpenSettings: vi.fn(),
+      onToggleMaximize: vi.fn(),
+      onClosePane: vi.fn(),
+    };
+
+    const { rerender } = render(
+      <ComputerViewPane
+        {...baseProps}
+        status={{
+          ...baseStatus,
+          config: { ...baseStatus.config, enabled: true, extension_tab_close_action: 'detach' },
+          browser: {
+            internal_running: true,
+            extension_connected: true,
+            extension_clients: 1,
+            active_tab_id: 'ext:10',
+            view_source: 'browser',
+            persistent_profile: true,
+            profile_exists: false,
+            tabs,
+          },
+          recent_actions: [],
+        }}
+      />,
+    );
+    expect(screen.queryByRole('button', { name: /ext-10-unshared/ })).toBeNull();
+    expect(screen.getByRole('button', { name: `${t.computerTabStopSharing} ext-11-shared` })).toBeTruthy();
+    expect(screen.getByRole('button', { name: `${t.computerTabClose} int-1-docs` })).toBeTruthy();
+
+    rerender(
+      <ComputerViewPane
+        {...baseProps}
+        status={{
+          ...baseStatus,
+          config: { ...baseStatus.config, enabled: true, extension_tab_close_action: 'close' },
+          browser: {
+            internal_running: true,
+            extension_connected: true,
+            extension_clients: 1,
+            active_tab_id: 'ext:10',
+            view_source: 'browser',
+            persistent_profile: true,
+            profile_exists: false,
+            tabs,
+          },
+          recent_actions: [],
+        }}
+      />,
+    );
+    expect(screen.getByRole('button', { name: `${t.computerTabClose} ext-10-unshared` })).toBeTruthy();
+    expect(screen.getByRole('button', { name: `${t.computerTabClose} ext-11-shared` })).toBeTruthy();
+    expect(screen.getByRole('button', { name: `${t.computerTabClose} int-1-docs` })).toBeTruthy();
   });
 });

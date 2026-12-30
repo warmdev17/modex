@@ -474,6 +474,31 @@ export function ComputerUseTab({
             <span className="mx-switch-thumb" />
           </button>
         </div>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+          <div>
+            <div style={{ fontSize: 13, fontWeight: 500 }}>{t.computerExtTabCloseLabel}</div>
+            <div style={{ fontSize: 12, color: 'var(--mx-subtext)' }}>{t.computerExtTabCloseHint}</div>
+          </div>
+          <div className="mx-seg" role="group" aria-label={t.computerExtTabCloseLabel}>
+            {(['detach', 'close'] as const).map((mode) => {
+              const active = (cfg?.extension_tab_close_action ?? 'detach') === mode;
+              return (
+                <button
+                  key={mode}
+                  type="button"
+                  aria-pressed={active}
+                  className={`mx-seg-item${active ? ' active' : ''}`}
+                  disabled={!cfg || saving || !connected}
+                  onClick={() => {
+                    if (!active) void applyPatch({ extension_tab_close_action: mode });
+                  }}
+                >
+                  {mode === 'detach' ? t.computerExtTabCloseDetach : t.computerExtTabCloseClose}
+                </button>
+              );
+            })}
+          </div>
+        </div>
         <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
           <span style={{ color: 'var(--mx-subtext)' }}>{t.computerDenylistLabel}</span>
           <input
