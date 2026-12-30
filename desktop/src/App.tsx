@@ -22,6 +22,7 @@ import {
 } from './lib/connectionBanner';
 import {
   appendPickedElementsBlock,
+  isComputerUseToolText,
   resolveLiveBrowserPreview,
   resolveTurnBrowserPreviews,
   type BrowserTab,
@@ -262,6 +263,23 @@ export function App() {
       ),
     [store.messages, computerUse.recentActions, computerUse.status?.browser],
   );
+  const activeTurnUsesBrowser = useMemo(() => {
+    if (!store.activeTurnId && !store.pendingTurn) return false;
+    let lastUserText = '';
+    for (let i = store.messages.length - 1; i >= 0; i -= 1) {
+      if (store.messages[i].role === 'user') {
+        lastUserText = store.messages[i].text ?? '';
+        break;
+      }
+    }
+    if (isComputerUseToolText(lastUserText)) return true;
+    for (let i = store.messages.length - 1; i >= 0; i -= 1) {
+      const m = store.messages[i];
+      if (m.role === 'user') break;
+      if (m.tools.some((tl) => isComputerUseToolText(tl.title))) return true;
+    }
+    return false;
+  }, [store.activeTurnId, store.pendingTurn, store.messages]);
   const liveBrowserPreview = useMemo(
     () =>
       resolveLiveBrowserPreview(
@@ -269,8 +287,9 @@ export function App() {
         computerUse.frame,
         computerUse.recentActions,
         store.turnStartedAt,
+        activeTurnUsesBrowser,
       ),
-    [computerUse.status, computerUse.frame, computerUse.recentActions, store.turnStartedAt],
+    [computerUse.status, computerUse.frame, computerUse.recentActions, store.turnStartedAt, activeTurnUsesBrowser],
   );
   const handleOpenComputerView = useCallback(() => setComputerOpen(true), []);
   const handleTakeOverComputer = useCallback(() => {
@@ -278,8 +297,9 @@ export function App() {
     setComputerOpen(true);
   }, [computerUse.setTakeover]);
   const handlePanicStopComputer = useCallback(() => {
-    void computerUse.panicStop(computerUse.status?.session?.state === 'frozen');
-  }, [computerUse.panicStop, computerUse.status?.session?.state]);
+    const isBrowserOnly = computerUse.status?.browser?.view_source === 'browser' && !computerUse.status?.session;
+    void computerUse.panicStop(isBrowserOnly ? false : computerUse.status?.session?.state === 'frozen');
+  }, [computerUse.panicStop, computerUse.status?.browser?.view_source, computerUse.status?.session]);
   const bodyWrapRef = useRef<HTMLDivElement | null>(null);
   const splitStageRef = useRef<HTMLDivElement | null>(null);
   const splitterDragCleanupRef = useRef<(() => void) | null>(null);

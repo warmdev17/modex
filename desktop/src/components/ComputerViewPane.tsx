@@ -145,7 +145,7 @@ export function ComputerViewPane({
   const hasBrowserLive = Boolean(browser?.internal_running || (browser?.extension_connected && tabs.length > 0));
   const isLive = isBrowserMode ? hasBrowserLive : Boolean(session && sessionState !== 'stopped');
   const isTakeover = isBrowserMode ? Boolean(browserTakeover || sessionState === 'takeover') : sessionState === 'takeover';
-  const isFrozen = sessionState === 'frozen';
+  const isFrozen = isBrowserMode ? Boolean(browser?.frozen) : sessionState === 'frozen';
 
   const stateLabel = isBrowserMode
     ? isTakeover
@@ -465,7 +465,7 @@ export function ComputerViewPane({
               </>
             )}
           </div>
-        ) : isBrowserMode && activeTab && !isBrowserTabStreamable(activeTab) && !frame?.data_base64 ? (
+        ) : isBrowserMode && activeTab && (!isBrowserTabStreamable(activeTab) || Boolean(browser?.frozen)) && !frame?.data_base64 ? (
           <div className="mx-computer-empty">
             <Globe size={34} style={{ color: 'var(--mx-accent)', opacity: 0.85 }} />
             <div style={{ fontWeight: 600 }}>{t.computerBrowserTabNotSharedTitle}</div>
@@ -651,7 +651,7 @@ export function ComputerViewPane({
               type="button"
               className="mx-btn mx-btn-sm mx-btn-danger"
               disabled={busy || !connected}
-              onClick={() => void onPanicStop(false)}
+              onClick={() => void onPanicStop(isBrowserMode && !session)}
             >
               <OctagonX size={13} />
               <span>{t.computerPanicStop}</span>

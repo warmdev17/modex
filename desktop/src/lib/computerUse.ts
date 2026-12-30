@@ -273,6 +273,7 @@ export interface BrowserStatus {
   extension_clients: number;
   active_tab_id?: string;
   view_source: ComputerViewSource;
+  frozen?: boolean;
   tabs: BrowserTab[];
   persistent_profile: boolean;
   profile_exists: boolean;
@@ -523,8 +524,50 @@ function buildBrowserPreviewState(
   };
 }
 
+const COMPUTER_USE_TOOL_KEYWORDS = [
+  'modex-computer',
+  '[modex browser target]',
+  '[modex picked element]',
+  '@tab:',
+  'browser_observe',
+  'browser_click',
+  'browser_type',
+  'browser_key',
+  'browser_scroll',
+  'browser_navigate',
+  'browser_wait',
+  'browser_select',
+  'browser_fill_form',
+  'browser_upload',
+  'browser_console',
+  'browser_network',
+  'browser_tabs',
+  'computer_observe',
+  'computer_click',
+  'computer_type',
+  'computer_key',
+  'computer_scroll',
+  'computer_start_sandbox',
+  'computer_launch_app',
+  'computer_request_takeover',
+];
+
+export function isComputerUseToolText(text?: string): boolean {
+  if (!text) return false;
+  const low = text.toLowerCase();
+  return COMPUTER_USE_TOOL_KEYWORDS.some((kw) => low.includes(kw));
+}
+
 export function resolveTurnBrowserPreviews(
-  messages: ReadonlyArray<{ id: string; role: string; createdAt: number; durationMs?: number; streaming?: boolean }>,
+  messages: ReadonlyArray<{
+    id: string;
+    role: string;
+    createdAt: number;
+    durationMs?: number;
+    streaming?: boolean;
+    text?: string;
+    tools?: ReadonlyArray<{ title?: string }>;
+  }>,
   actions: readonly ComputerUseAction[],
   browser?: BrowserStatus | null,
 ): Map<string, TurnBrowserPreviewState> {
@@ -539,12 +582,18 @@ export function resolveTurnBrowserPreviews(
     const msg = messages[i];
     if (msg.role !== 'assistant') continue;
     let prevUserAt: number | null = null;
+    let prevUserText = '';
     for (let j = i - 1; j >= 0; j--) {
       if (messages[j].role === 'user') {
         prevUserAt = messages[j].createdAt;
+        prevUserText = messages[j].text ?? '';
         break;
       }
     }
+    const turnUsesComputer =
+      isComputerUseToolText(prevUserText) ||
+      Boolean(msg.tools?.some((tl) => isComputerUseToolText(tl.title)));
+    if (!turnUsesComputer) continue;
     let nextUserAt: number | null = null;
     for (let j = i + 1; j < messages.length; j++) {
       if (messages[j].role === 'user') {
@@ -572,19 +621,30 @@ export function resolveLiveBrowserPreview(
   frame: ComputerUseFrame | null,
   recentActions: readonly ComputerUseAction[],
   turnStartedAt: number,
+  turnUsesBrowser = true,
 ): TurnBrowserPreviewState | null {
-  if (!turnStartedAt || turnStartedAt <= 0) return null;
+  if (!turnUsesBrowser || !turnStartedAt || turnStartedAt <= 0) return null;
+  if (status?.browser?.frozen || status?.session?.state === 'frozen') return null;
   const matched = recentActions
     .filter((a) => isBrowserPreviewAction(a) && a.timestamp_ms >= turnStartedAt)
     .sort((a, b) => a.timestamp_ms - b.timestamp_ms);
   if (matched.length === 0) return null;
+  const latest = matched[matched.length - 1];
+  const stoppedAfter = recentActions.some(
+    (a) => a.kind === 'panic_stop' && a.timestamp_ms >= latest.timestamp_ms,
+  );
+  if (stoppedAfter) return null;
+  if (latest.session_id.startsWith('ext:')) {
+    const tab = status?.browser?.tabs?.find((t) => t.id === latest.session_id);
+    if (!tab || !isBrowserTabStreamable(tab)) return null;
+  } else if (latest.session_id.startsWith('int:')) {
+    if (!status?.browser?.internal_running) return null;
+  }
   const activeFrame =
     frame && (frame.session_id.startsWith('ext:') || frame.session_id.startsWith('int:')) ? frame : null;
-  const latest = matched[matched.length - 1];
   const chosenFrame = activeFrame && activeFrame.session_id === latest.session_id ? activeFrame : activeFrame;
   const isTakeover = status?.session?.state === 'takeover';
-  const isFrozen = status?.session?.state === 'frozen';
-  return buildBrowserPreviewState(matched, status?.browser, chosenFrame, true, isTakeover, isFrozen);
+  return buildBrowserPreviewState(matched, status?.browser, chosenFrame, true, isTakeover, false);
 }
 
 export interface ComputerUseMCPCommand {
@@ -713,6 +773,7 @@ export function parseBrowserStatus(raw: unknown): BrowserStatus | undefined {
     extension_clients: typeof obj.extension_clients === 'number' ? obj.extension_clients : 0,
     active_tab_id: typeof obj.active_tab_id === 'string' ? obj.active_tab_id : undefined,
     view_source: obj.view_source === 'browser' ? 'browser' : 'sandbox',
+    frozen: Boolean(obj.frozen),
     tabs,
     persistent_profile: obj.persistent_profile !== false,
     profile_exists: Boolean(obj.profile_exists),

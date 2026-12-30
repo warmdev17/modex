@@ -9,11 +9,13 @@ import { stringsFor } from '../i18n/strings';
 import {
   appendPickedElementsBlock,
   browserTabDisplayName,
+  isBrowserTabStreamable,
   mapClientPointToNorm,
   parseBrowserStatus,
   parseBrowserTargetBlock,
   parseComputerStatus,
   parsePickedBrowserElement,
+  resolveLiveBrowserPreview,
   resolveTurnBrowserPreviews,
   selectBrowserPreviewFilmstrip,
   type ComputerUseAction,
@@ -642,10 +644,10 @@ describe('Computer Use desktop helpers & UI', () => {
     expect(strip[3].seq).toBe(16);
 
     const msgs = [
-      { id: 'u1', role: 'user', createdAt: 900 },
-      { id: 'a1', role: 'assistant', createdAt: 4_000, durationMs: 3_000 },
-      { id: 'u2', role: 'user', createdAt: 10_000 },
-      { id: 'a2', role: 'assistant', createdAt: 13_000, durationMs: 2_500 },
+      { id: 'u1', role: 'user', text: 'Click @tab:ext-42', createdAt: 900 },
+      { id: 'a1', role: 'assistant', createdAt: 4_000, durationMs: 3_000, tools: [{ title: 'mcp__modex-computer__browser_click' }] },
+      { id: 'u2', role: 'user', text: 'Check @tab:ext-42', createdAt: 10_000 },
+      { id: 'a2', role: 'assistant', createdAt: 13_000, durationMs: 2_500, tools: [{ title: 'mcp__modex-computer__browser_observe' }] },
     ];
     const turn2Act: ComputerUseAction = {
       ...baseAction,
@@ -678,7 +680,9 @@ describe('Computer Use desktop helpers & UI', () => {
     expect(screen.getByText('Example Page')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: t.computerViewTitle }));
     expect(onOpen).toHaveBeenCalledTimes(1);
-    fireEvent.click(screen.getByRole('button', { name: t.computerTakeOver }));
+    const takeOverBtn = screen.getByRole('button', { name: t.computerTakeOver });
+    expect(takeOverBtn.style.flex).toBe('');
+    fireEvent.click(takeOverBtn);
     expect(onTakeOver).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole('button', { name: t.computerPanicStop }));
     expect(onPanicStop).toHaveBeenCalledTimes(1);
@@ -953,5 +957,81 @@ describe('Computer Use desktop helpers & UI', () => {
     expect(screen.getByText(t.computerBrowserTabNotSharedTitle)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: t.computerBrowserShareAndView }));
     expect(onAttach).toHaveBeenCalledWith('ext:10');
+  });
+
+  it('scopes live browser preview to browser-using turns and dismisses on stop/freeze/detach', () => {
+    const liveStatus: ComputerUseStatus = {
+      ...baseStatus,
+      browser: {
+        internal_running: false,
+        extension_connected: true,
+        extension_clients: 1,
+        active_tab_id: 'ext:42',
+        view_source: 'browser',
+        persistent_profile: true,
+        profile_exists: false,
+        tabs: [
+          {
+            id: 'ext:42',
+            source: 'extension',
+            brand: 'chrome',
+            slug: 'ext-42-gh',
+            marker: '@tab:ext-42-gh',
+            title: 'GitHub',
+            url: 'https://github.com',
+            shared: true,
+            attached: true,
+            active: true,
+          },
+        ],
+      },
+    };
+    const act: ComputerUseAction = {
+      seq: 1,
+      session_id: 'ext:42',
+      actor: 'agent',
+      kind: 'observe',
+      x: -1,
+      y: -1,
+      summary: 'observe GitHub',
+      thumbnail_base64: 'AQID',
+      timestamp_ms: 5_000,
+    };
+    expect(resolveLiveBrowserPreview(liveStatus, null, [act], 1_000, false)).toBeNull();
+    expect(resolveLiveBrowserPreview(liveStatus, null, [act], 1_000, true)).not.toBeNull();
+    expect(
+      resolveLiveBrowserPreview(
+        { ...liveStatus, browser: { ...liveStatus.browser!, frozen: true } },
+        null,
+        [act],
+        1_000,
+        true,
+      ),
+    ).toBeNull();
+    expect(
+      resolveLiveBrowserPreview(
+        {
+          ...liveStatus,
+          browser: {
+            ...liveStatus.browser!,
+            tabs: liveStatus.browser!.tabs.map((tb) => ({ ...tb, shared: false, attached: false })),
+          },
+        },
+        null,
+        [act],
+        1_000,
+        true,
+      ),
+    ).toBeNull();
+    expect(
+      resolveLiveBrowserPreview(
+        liveStatus,
+        null,
+        [act, { ...act, seq: 2, kind: 'panic_stop', timestamp_ms: 6_000 }],
+        1_000,
+        true,
+      ),
+    ).toBeNull();
+    expect(isBrowserTabStreamable({ ...liveStatus.browser!.tabs[0], shared: false, attached: false })).toBe(false);
   });
 });

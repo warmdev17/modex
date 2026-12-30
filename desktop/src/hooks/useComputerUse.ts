@@ -68,9 +68,9 @@ export function useComputerUse({
   activeTabIdRef.current = status?.browser?.active_tab_id ?? '';
   const activeTabStreamableRef = useRef(false);
   const currentActiveTab = activeBrowserTab(status?.browser);
-  activeTabStreamableRef.current = currentActiveTab
+  activeTabStreamableRef.current = !status?.browser?.frozen && (currentActiveTab
     ? isBrowserTabStreamable(currentActiveTab)
-    : Boolean(status?.browser?.internal_running);
+    : Boolean(status?.browser?.internal_running));
   const watchingRef = useRef(false);
   watchingRef.current = watching;
   const hiddenRef = useRef(hidden);
@@ -202,7 +202,7 @@ export function useComputerUse({
         );
         const isLiveBr = br.internal_running || (br.extension_connected && br.tabs.length > 0);
         const nextActiveTab = activeBrowserTab(br);
-        const nextStreamable = nextActiveTab ? isBrowserTabStreamable(nextActiveTab) : br.internal_running;
+        const nextStreamable = !br.frozen && (nextActiveTab ? isBrowserTabStreamable(nextActiveTab) : br.internal_running);
         const becameStreamable = br.view_source === 'browser' && nextStreamable && !activeTabStreamableRef.current;
         const activeChanged = br.view_source === 'browser' && (br.active_tab_id ?? '') !== activeTabIdRef.current;
         if (staleBrowserFrame || (br.view_source === 'browser' && (!isLiveBr || !nextStreamable))) {
@@ -260,6 +260,7 @@ export function useComputerUse({
   );
   const hasStreamableBrowser = Boolean(
     hasLiveBrowser &&
+      !status?.browser?.frozen &&
       (currentActiveTab ? isBrowserTabStreamable(currentActiveTab) : status?.browser?.internal_running),
   );
   const shouldWatch =
@@ -458,12 +459,29 @@ export function useComputerUse({
       setBusy(true);
       try {
         const res = await c.call<{ session?: ComputerUseSession }>('computer/panic_stop', { terminate });
+        setFrame(null);
+        setBrowserTakeover(false);
+        setTakeoverAlert(null);
         if (terminate) {
-          setStatus((prev) => (prev ? { ...prev, session: null } : prev));
-          setFrame(null);
-          setTakeoverAlert(null);
-        } else if (res?.session) {
-          setStatus((prev) => (prev ? { ...prev, session: res.session! } : prev));
+          setStatus((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  session: null,
+                  browser: prev.browser ? { ...prev.browser, frozen: false } : prev.browser,
+                }
+              : prev,
+          );
+        } else {
+          setStatus((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  ...(res?.session ? { session: res.session } : {}),
+                  browser: prev.browser ? { ...prev.browser, frozen: true } : prev.browser,
+                }
+              : prev,
+          );
         }
         setError('');
       } catch (err) {
@@ -611,7 +629,7 @@ export function useComputerUse({
         const br = parseBrowserStatus(res);
         applyBrowserPatch(br);
         const tab = activeBrowserTab(br);
-        const canFetch = tab ? isBrowserTabStreamable(tab) : Boolean(br?.internal_running);
+        const canFetch = !br?.frozen && (tab ? isBrowserTabStreamable(tab) : Boolean(br?.internal_running));
         if (canFetch) {
           void c
             .call<{ frame?: ComputerUseFrame }>('computer/frame', { force: true })
@@ -640,7 +658,7 @@ export function useComputerUse({
         applyBrowserPatch(br);
         setError('');
         const tab = activeBrowserTab(br);
-        const canFetch = tab ? isBrowserTabStreamable(tab) : Boolean(br?.internal_running);
+        const canFetch = !br?.frozen && (tab ? isBrowserTabStreamable(tab) : Boolean(br?.internal_running));
         if (canFetch) {
           void c
             .call<{ frame?: ComputerUseFrame }>('computer/frame', { force: true })
@@ -732,7 +750,7 @@ export function useComputerUse({
         applyBrowserPatch(br);
         setFrame(null);
         const tab = activeBrowserTab(br);
-        const canFetch = source !== 'browser' || (tab ? isBrowserTabStreamable(tab) : Boolean(br?.internal_running));
+        const canFetch = source !== 'browser' || (!br?.frozen && (tab ? isBrowserTabStreamable(tab) : Boolean(br?.internal_running)));
         if (canFetch) {
           void c
             .call<{ frame?: ComputerUseFrame }>('computer/frame', { force: true })

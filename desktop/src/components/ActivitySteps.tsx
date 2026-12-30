@@ -733,7 +733,6 @@ export function LiveTurnActivity({
                 <button
                   type="button"
                   className="mx-btn mx-btn-sm mx-btn-primary"
-                  style={{ flex: 1 }}
                   onClick={onTakeOverComputer}
                 >
                   <span>{t.computerTakeOver}</span>
