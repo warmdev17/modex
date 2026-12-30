@@ -783,7 +783,7 @@ func runtimeRegistryHandlerWithAccountsOrchestrator(
 		if resolvedThreadID != "" && scope.ThreadID == "" {
 			scope.ThreadID = resolvedThreadID
 		}
-		if cmd.Method == "threads/read" && ao != nil && scope.ThreadID != "" {
+		if (cmd.Method == "threads/read" || cmd.Method == "threads/turn_activity") && ao != nil && scope.ThreadID != "" {
 			if rewritten := normalizeOrchStepReadWorkspace(cmd.Params, scope.ThreadID, ao); rewritten != nil {
 				cmd.Params = rewritten
 			}

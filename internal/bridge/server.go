@@ -14,6 +14,7 @@ import (
 
 	"github.com/warmdev/modex/internal/diagnostic"
 	"github.com/warmdev/modex/internal/execution"
+	"github.com/warmdev/modex/internal/historycompact"
 	"github.com/warmdev/modex/internal/hoststate"
 )
 
@@ -140,7 +141,7 @@ func HandleEventsWithHooks(ctx context.Context, cwd string, cmd Command, call Ev
 		if cmd.Method == "threads/rename" {
 			allowed["name"] = true
 		}
-	case "threads/read", "threads/resume", "threads/takeover":
+	case "threads/read", "threads/turn_activity", "threads/resume", "threads/takeover":
 		if cmd.Method == "threads/takeover" {
 			allowed["confirm"] = true
 		}
@@ -150,6 +151,12 @@ func HandleEventsWithHooks(ctx context.Context, cwd string, cmd Command, call Ev
 			allowed["include_turns"] = true
 			allowed["limit"] = true
 			allowed["cursor"] = true
+			allowed["after_cursor"] = true
+			allowed["view"] = true
+			allowed["include_prompt_index"] = true
+		}
+		if cmd.Method == "threads/turn_activity" {
+			allowed["turn_id"] = true
 		}
 	case "turn/interrupt":
 		allowed["thread_id"] = true
@@ -638,6 +645,16 @@ func HandleEventsWithHooks(ctx context.Context, cwd string, cmd Command, call Ev
 			return nil, errors.New("result is required")
 		}
 		return fetch("decision/respond", map[string]any{"decisionId": id, "result": json.RawMessage(p["result"])})
+	case "threads/turn_activity":
+		var id, turnID string
+		if json.Unmarshal(p["thread_id"], &id) != nil || id == "" {
+			return nil, errors.New("thread_id is required")
+		}
+		if json.Unmarshal(p["turn_id"], &turnID) != nil || strings.TrimSpace(turnID) == "" {
+			return nil, errors.New("turn_id is required")
+		}
+		turnID = strings.TrimSpace(turnID)
+		return fetchCodexTurnActivity(fetch, cwd, id, turnID)
 	default:
 		var id string
 		if json.Unmarshal(p["thread_id"], &id) != nil || id == "" {
@@ -654,6 +671,14 @@ func HandleEventsWithHooks(ctx context.Context, cwd string, cmd Command, call Ev
 		if err != nil {
 			return nil, err
 		}
+		viewRaw, hasView := p["view"]
+		idxRaw, hasIdx := p["include_prompt_index"]
+		afterRaw, hasAfter := p["after_cursor"]
+		_, hasCursor := p["cursor"]
+		view, includePromptIndex, _, err := historycompact.ParseReadOptions(viewRaw, idxRaw, afterRaw, hasView, hasIdx, hasAfter, hasCursor, pageLimit > 0)
+		if err != nil {
+			return nil, err
+		}
 		if include {
 			var raw json.RawMessage
 			var nextCursor, revision string
@@ -665,164 +690,21 @@ func HandleEventsWithHooks(ctx context.Context, cwd string, cmd Command, call Ev
 			if err != nil {
 				return nil, err
 			}
-			var response struct {
-				Thread struct {
-					Thread
-					Turns []struct {
-						turnMetadata
-						Items []struct {
-							toolActivity
-							nativeAgentActivity
-							ID        string          `json:"id"`
-							Command   string          `json:"command"`
-							Cwd       string          `json:"cwd"`
-							Status    string          `json:"status"`
-							Output    string          `json:"aggregatedOutput"`
-							ExitCode  *int            `json:"exitCode"`
-							Type      string          `json:"type"`
-							Text      string          `json:"text"`
-							Summary   []string        `json:"summary"`
-							Content   json.RawMessage `json:"content"`
-							Questions []struct {
-								Title   string   `json:"title"`
-								Options []string `json:"options,omitempty"`
-							} `json:"questions"`
-						} `json:"items"`
-					} `json:"turns"`
-				} `json:"thread"`
-			}
+			var response codexThreadReadResponse
 			if json.Unmarshal(raw, &response) != nil || response.Thread.ID != id {
 				return nil, errors.New("invalid thread response")
 			}
 			if response.Thread.Cwd != cwd {
 				return nil, errors.New("thread outside workspace")
 			}
-			messages := []map[string]any{}
-			active := response.Thread.Status != nil && response.Thread.Status.Type == "active"
-			outputBudget := 1024 * 1024
-			for _, turn := range response.Thread.Turns {
-				first := len(messages)
-				if turn.Status == "inProgress" {
-					active = true
-				}
-				for _, item := range turn.Items {
-					if isAgentActivity(item.Type) {
-						activity := item.nativeAgentActivity.project(item.ID, item.Type, item.Status)
-						if len(activity.Targets) > 0 {
-							messages = append(messages, map[string]any{"id": item.ID, "role": "agent_activity", "activity_item": activity})
-						}
-						continue
-					}
-					if item.Type == "commandExecution" {
-						output := item.Output
-						limit := min(65536, outputBudget)
-						if len(output) > limit {
-							output = strings.ToValidUTF8(output[:limit], "") + "\n[Output truncated; view full log on host]"
-						}
-						outputBudget -= min(len(item.Output), limit)
-						message := map[string]any{"id": item.ID, "role": "command", "text": output, "command": item.Command, "cwd": item.Cwd, "status": item.Status, "exit_code": item.ExitCode}
-						if len(item.CommandActions) > 0 {
-							message["activity_item"] = toolActivity{CommandActions: item.CommandActions}
-						}
-						messages = append(messages, message)
-						continue
-					}
-					if item.Type == "webSearch" || item.Type == "fileChange" {
-						role, status := "web", "completed"
-						if item.Type == "fileChange" {
-							role, status = "file_change", item.Status
-						}
-						messages = append(messages, map[string]any{"id": item.ID, "role": role, "status": status, "activity_item": item.toolActivity.boundChanges(&outputBudget)})
-						continue
-					}
-					role, text, displayText := "", "", ""
-					attachments := []map[string]string{}
-					switch item.Type {
-					case "userMessage":
-						role = "user"
-						var content []struct {
-							Type string `json:"type"`
-							Text string `json:"text"`
-							Path string `json:"path"`
-						}
-						if json.Unmarshal(item.Content, &content) != nil {
-							return nil, errors.New("invalid user message content")
-						}
-						for _, part := range content {
-							if part.Type == "text" {
-								if index := strings.LastIndex(part.Text, "Attached files selected by the user (JSON paths):\n"); index >= 0 && len(historyFileReferences(part.Text[index:])) > 0 {
-									text += part.Text[:index]
-									displayText += part.Text[:index]
-									files := historyFileReferences(part.Text[index:])
-									for _, file := range files {
-										attachments = append(attachments, file)
-										text += "\n[File: " + file["name"] + "]"
-									}
-								} else {
-									text += part.Text
-									displayText += part.Text
-								}
-							} else if part.Type == "localImage" {
-								text += "\n[Image: " + filepath.Base(part.Path) + "]"
-								if filepath.IsAbs(part.Path) {
-									attachments = append(attachments, map[string]string{"path": part.Path, "name": filepath.Base(part.Path), "kind": "image"})
-								} else {
-									displayText += "\n[Image: " + filepath.Base(part.Path) + "]"
-								}
-							} else if part.Type == "image" {
-								text += "\n[Image]"
-								displayText += "\n[Image]"
-							}
-						}
-					case "reasoning":
-						role = "reasoning"
-						text = strings.Join(item.Summary, "\n\n")
-						if len(text) > 65536 {
-							text = strings.ToValidUTF8(text[:65536], "") + "\n[Summary truncated]"
-						}
-						displayText = text
-					case "plan":
-						role = "plan"
-						text = item.Text
-						displayText = item.Text
-					case "agentMessage":
-						role = "assistant"
-						text = item.Text
-						displayText = item.Text
-					}
-					if role != "" && (text != "" || role == "assistant" && len(item.Questions) > 0) {
-						message := map[string]any{"id": item.ID, "role": role, "text": text, "display_text": displayText, "attachments": attachments}
-						if role == "assistant" && len(item.Questions) > 0 {
-							message["questions"] = item.Questions
-						}
-						if role == "plan" {
-							state, stateErr := fetch("modex/plan/state", map[string]any{"threadId": id, "turnId": turn.ID, "itemId": item.ID})
-							if stateErr == nil {
-								var handled struct {
-									Handled bool `json:"handled"`
-								}
-								if json.Unmarshal(state, &handled) == nil {
-									message["plan_handled"] = handled.Handled
-								}
-							}
-						}
-						messages = append(messages, message)
-					}
-				}
-				for _, message := range messages[first:] {
-					turn.project(message)
-				}
+			messages, active, activeID, activeElapsedMs, err := projectCodexTurns(fetch, id, response, true)
+			if err != nil {
+				return nil, err
 			}
-			activeID := ""
-			var activeElapsedMs *int64
-			nowSec := time.Now().Unix()
-			for _, turn := range response.Thread.Turns {
-				if turn.Status == "inProgress" {
-					activeID = turn.ID
-					if turn.StartedAt != nil && *turn.StartedAt >= 0 && *turn.StartedAt <= nowSec {
-						elapsed := (nowSec - *turn.StartedAt) * 1000
-						activeElapsedMs = &elapsed
-					}
+			if view == "compact" {
+				messages = historycompact.CompactMapEntries(messages, activeID)
+				if revision != "" {
+					revision = "compact-v1:" + revision
 				}
 			}
 			result := map[string]any{"thread": response.Thread.Thread, "messages": messages}
@@ -834,6 +716,14 @@ func HandleEventsWithHooks(ctx context.Context, cwd string, cmd Command, call Ev
 			if pageLimit > 0 {
 				result["next_cursor"] = nextCursor
 				result["history_revision"] = revision
+			}
+			if includePromptIndex {
+				turns := historycompact.PartitionTurns(historycompact.MapEntriesToItems(messages))
+				entries := historycompact.BuildPromptIndex(turns, historycompact.DefaultMaxPromptIndex)
+				for i := range entries {
+					entries[i].Cursor = ""
+				}
+				result["prompt_index"] = entries
 			}
 			return result, nil
 		}
@@ -1084,7 +974,7 @@ func ServeCommandsWithBackgroundSlots(ctx context.Context, in io.Reader, out io.
 				}
 				continue
 			}
-			if cmd.Method == "threads/read" {
+			if cmd.Method == "threads/read" || cmd.Method == "threads/turn_activity" {
 				prev := activeResume(commandThreadID(cmd.Params))
 				select {
 				case readSlots <- struct{}{}:

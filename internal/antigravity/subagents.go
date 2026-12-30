@@ -1781,6 +1781,10 @@ func cloneMessage(src message) message {
 		n := *src.Notice
 		out.Notice = &n
 	}
+	if src.TurnSummary != nil {
+		ts := *src.TurnSummary
+		out.TurnSummary = &ts
+	}
 	if len(src.Attachments) > 0 {
 		out.Attachments = append([]attachment(nil), src.Attachments...)
 	}

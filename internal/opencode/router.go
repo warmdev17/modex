@@ -1043,7 +1043,7 @@ func (r *Router) handleInternal(ctx context.Context, cmd bridge.Command, emit fu
 			path, err := canonicalWorkspace(supplied)
 			if err != nil {
 				cleanWS := canonicalWorkspaceAllowDeleted(supplied)
-				if (cmd.Method == "threads/delete" || cmd.Method == "threads/read") &&
+				if (cmd.Method == "threads/delete" || cmd.Method == "threads/read" || cmd.Method == "threads/turn_activity") &&
 					(filepath.Clean(supplied) == filepath.Clean(workspace) || (cleanWS != "" && cleanWS == filepath.Clean(workspace))) {
 					path = workspace
 				} else {

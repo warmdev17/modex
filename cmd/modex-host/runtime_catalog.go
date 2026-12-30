@@ -241,7 +241,7 @@ func readyCapabilitiesWithFeatures(kind string, checkpoints, workspaceGit bool) 
 	if workspaceGit {
 		out = append(out, "workspace_git")
 	}
-	out = append(out, "multi_client", "pty")
+	out = append(out, "multi_client", "pty", "compact_history")
 	if workspaceGit {
 		out = append(out, "worktrees")
 	}
