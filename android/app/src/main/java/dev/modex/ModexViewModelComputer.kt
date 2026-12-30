@@ -77,7 +77,9 @@ internal class ComputerUseController(
             .put("paused", paused)
         val id = onRequest("computer/stream/set", params, "computer") ?: return
         pending[id] = "computer/stream/set"
-        if (nextWatching) {
+        val canFetchNow = (uiState.browser.viewSource != "browser" && uiState.session?.isLive == true) ||
+            (uiState.browser.viewSource == "browser" && uiState.browser.isActiveTabStreamable)
+        if (nextWatching && canFetchNow) {
             fetchFrame(force = true)
         }
     }
@@ -151,6 +153,14 @@ internal class ComputerUseController(
         if (!isConnected() || !isSupported() || tabId.isBlank()) return
         val id = onRequest("computer/browser/select", JSONObject().put("tab_id", tabId), "computer") ?: return
         pending[id] = "computer/browser/select"
+    }
+
+    fun attachBrowserTab(tabId: String) {
+        if (!isConnected() || !isSupported() || tabId.isBlank()) return
+        val params = JSONObject().put("tab_id", tabId).put("attach", true)
+        val id = onRequest("computer/browser/select", params, "computer") ?: return
+        pending[id] = "computer/browser/select"
+        uiState = uiState.copy(busy = true, error = "")
     }
 
     fun navigateBrowserTab(url: String, tabId: String = "") {
@@ -356,7 +366,7 @@ internal class ComputerUseController(
                         frame = if (method == "computer/browser/stop" || method == "computer/browser/clear_profile") null else uiState.frame,
                     )
                     if (method == "computer/browser/start" || method == "computer/browser/select" || method == "computer/view/source") {
-                        if (uiState.watching && br.viewSource == "browser" && br.isLiveBrowser) {
+                        if (uiState.watching && br.viewSource == "browser" && br.isLiveBrowser && br.isActiveTabStreamable) {
                             fetchFrame(force = true)
                         }
                     }
@@ -496,12 +506,15 @@ internal fun reconcileBrowserStatusUpdate(
             (nextBrowser.viewSource == "browser" && nextBrowser.activeTabId.isNotEmpty() && prevFrame.sessionId != nextBrowser.activeTabId)
         )
     val activeChanged = nextBrowser.viewSource == "browser" && nextBrowser.activeTabId != prev.browser.activeTabId
-    val clearFrame = staleBrowserFrame || (nextBrowser.viewSource == "browser" && !nextBrowser.isLiveBrowser)
+    val activeStreamable = nextBrowser.isActiveTabStreamable
+    val prevActiveStreamable = prev.browser.activeTab?.isStreamable == true
+    val becameStreamable = nextBrowser.viewSource == "browser" && activeStreamable && !prevActiveStreamable
+    val clearFrame = staleBrowserFrame || (nextBrowser.viewSource == "browser" && (!nextBrowser.isLiveBrowser || !activeStreamable))
     val nextState = prev.copy(
         browser = nextBrowser,
         browserTakeover = if (!nextBrowser.isLiveBrowser) false else prev.browserTakeover,
         frame = if (clearFrame) null else prev.frame,
     )
-    val shouldFetch = prev.watching && nextBrowser.viewSource == "browser" && nextBrowser.isLiveBrowser && (staleBrowserFrame || activeChanged)
+    val shouldFetch = prev.watching && nextBrowser.viewSource == "browser" && nextBrowser.isLiveBrowser && activeStreamable && (staleBrowserFrame || activeChanged || becameStreamable)
     return nextState to shouldFetch
 }

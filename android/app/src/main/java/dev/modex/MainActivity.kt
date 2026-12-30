@@ -805,6 +805,7 @@ internal fun HostWorkspace(
                 onStopInternalBrowser = vm::stopInternalBrowser,
                 onOpenBrowserTab = vm::openBrowserTab,
                 onSelectBrowserTab = vm::selectBrowserTab,
+                onAttachBrowserTab = vm::attachBrowserTab,
                 onNavigateBrowserTab = vm::navigateBrowserTab,
                 onCloseBrowserTab = vm::closeBrowserTab,
                 onClearBrowserProfile = vm::clearBrowserProfile,

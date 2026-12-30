@@ -76,7 +76,10 @@ internal data class BrowserTab(
     val shared: Boolean = false,
     val attached: Boolean = false,
     val active: Boolean = false,
-)
+) {
+    val isStreamable: Boolean
+        get() = source == "internal" || shared || attached
+}
 
 @Immutable
 internal data class TaggedBrowserTab(
@@ -319,6 +322,10 @@ internal data class BrowserStatus(
 ) {
     val isLiveBrowser: Boolean
         get() = internalRunning || (extensionConnected && tabs.isNotEmpty())
+    val activeTab: BrowserTab?
+        get() = tabs.firstOrNull { it.id == activeTabId } ?: tabs.firstOrNull()
+    val isActiveTabStreamable: Boolean
+        get() = activeTab?.isStreamable ?: internalRunning
 }
 
 internal fun browserBrandLabel(brand: String, source: String): String =
@@ -637,6 +644,7 @@ internal data class ComputerUseBindings(
     val onStopInternalBrowser: () -> Unit = {},
     val onOpenBrowserTab: (String, String) -> Unit = { _, _ -> },
     val onSelectBrowserTab: (String) -> Unit = {},
+    val onAttachBrowserTab: (String) -> Unit = {},
     val onNavigateBrowserTab: (String, String) -> Unit = { _, _ -> },
     val onCloseBrowserTab: (String) -> Unit = {},
     val onClearBrowserProfile: () -> Unit = {},

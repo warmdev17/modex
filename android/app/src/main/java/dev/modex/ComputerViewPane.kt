@@ -890,6 +890,36 @@ internal fun ComputerViewPane(
                             }
                         }
                     }
+                    isBrowserMode && activeTab != null && !activeTab.isStreamable && frameBitmap == null -> {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.padding(24.dp),
+                        ) {
+                            ChatGlyph(ChatIcon.Computer, color = palette.accent, glyphSize = 36.dp)
+                            Text(
+                                tr("Tab not shared yet", "Tab chưa được chia sẻ"),
+                                style = MaterialTheme.typography.titleSmall,
+                                color = Color(0xFFCDD6F4),
+                            )
+                            Text(
+                                tr(
+                                    "Share this tab in Chrome Companion or tap below to view it.",
+                                    "Chia sẻ tab này trong Chrome Companion hoặc bấm nút bên dưới để xem.",
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color(0xFFA6ADC8),
+                            )
+                            Button(
+                                onClick = { bindings.onAttachBrowserTab(activeTab.id) },
+                                enabled = bindings.connected && !state.busy,
+                                shape = CircleShape,
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
+                                Text(tr("Share & View tab", "Chia sẻ & xem tab"))
+                            }
+                        }
+                    }
                     frameBitmap != null -> {
                         Image(
                             bitmap = frameBitmap!!,

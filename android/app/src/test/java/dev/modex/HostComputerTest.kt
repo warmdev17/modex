@@ -468,8 +468,8 @@ class HostComputerTest {
                             .put(
                                 "tabs",
                                 JSONArray()
-                                    .put(JSONObject().put("id", "ext:10").put("source", "extension").put("slug", "ext-10-a").put("title", "A"))
-                                    .put(JSONObject().put("id", "ext:20").put("source", "extension").put("slug", "ext-20-b").put("title", "B")),
+                                    .put(JSONObject().put("id", "ext:10").put("source", "extension").put("slug", "ext-10-a").put("title", "A").put("shared", true).put("attached", true))
+                                    .put(JSONObject().put("id", "ext:20").put("source", "extension").put("slug", "ext-20-b").put("title", "B").put("shared", true).put("attached", true)),
                             ),
                     ),
             ),
@@ -499,7 +499,7 @@ class HostComputerTest {
                 .put(
                     "tabs",
                     JSONArray().put(
-                        JSONObject().put("id", "ext:10").put("source", "extension").put("slug", "ext-10-a").put("title", "A"),
+                        JSONObject().put("id", "ext:10").put("source", "extension").put("slug", "ext-10-a").put("title", "A").put("shared", true).put("attached", true),
                     ),
                 ),
         )
@@ -667,5 +667,76 @@ class HostComputerTest {
         assertEquals(1, ctrl.uiState.pickedElements.size)
         ctrl.removePickedElement("pick-7")
         assertTrue(ctrl.uiState.pickedElements.isEmpty())
+    }
+
+    @Test
+    fun unsharedExtensionTabSkipsFrameFetchAndAttachSendsAttachFlag() {
+        val unsharedTab = BrowserTab(
+            id = "ext:10",
+            source = "extension",
+            brand = "chrome",
+            slug = "ext-10-new-tab",
+            title = "New Tab",
+            url = "https://example.test",
+            shared = false,
+            attached = false,
+            active = true,
+        )
+        val unsharedBrowser = BrowserStatus(
+            extensionConnected = true,
+            extensionClients = 1,
+            activeTabId = "ext:10",
+            viewSource = "browser",
+            tabs = listOf(unsharedTab),
+        )
+        val prev = ComputerUseUiState(watching = true, browser = unsharedBrowser)
+        val (stUnshared, fetchUnshared) = reconcileBrowserStatusUpdate(prev, unsharedBrowser)
+        assertFalse(fetchUnshared)
+        assertFalse(stUnshared.browser.isActiveTabStreamable)
+
+        val sharedBrowser = unsharedBrowser.copy(
+            tabs = listOf(unsharedTab.copy(shared = true, attached = true)),
+        )
+        val (stShared, fetchShared) = reconcileBrowserStatusUpdate(prev, sharedBrowser)
+        assertTrue(fetchShared)
+        assertTrue(stShared.browser.isActiveTabStreamable)
+
+        val sent = mutableListOf<Pair<String, JSONObject>>()
+        val ctrl = ComputerUseController(
+            isConnected = { true },
+            isSupported = { true },
+            onRequest = { m, p, _ -> sent.add(m to p); sent.size.toLong() },
+        )
+        ctrl.applyResponse(
+            99L,
+            "computer/tabs/list",
+            JSONObject().put(
+                "result",
+                JSONObject()
+                    .put("extension_connected", true)
+                    .put("extension_clients", 1)
+                    .put("active_tab_id", "ext:10")
+                    .put("view_source", "browser")
+                    .put(
+                        "tabs",
+                        org.json.JSONArray().put(
+                            JSONObject()
+                                .put("id", "ext:10")
+                                .put("source", "extension")
+                                .put("slug", "ext-10-new-tab")
+                                .put("url", "https://example.test")
+                                .put("shared", false)
+                                .put("attached", false)
+                                .put("active", true),
+                        ),
+                    ),
+            ),
+        )
+        ctrl.setWatching(true, false)
+        assertEquals(listOf("computer/stream/set"), sent.map { it.first })
+        ctrl.attachBrowserTab("ext:10")
+        assertEquals("computer/browser/select", sent.last().first)
+        assertEquals("ext:10", sent.last().second.getString("tab_id"))
+        assertTrue(sent.last().second.getBoolean("attach"))
     }
 }
