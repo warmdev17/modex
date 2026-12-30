@@ -91,7 +91,24 @@ export function ComputerUseTab({
   };
 
   const [connectingBrowserId, setConnectingBrowserId] = useState('');
+  const [reloadingExtension, setReloadingExtension] = useState(false);
   const [registeringAgent, setRegisteringAgent] = useState('');
+
+  const handleReloadExtension = async () => {
+    if (!client || !connected || !computerSupported) return;
+    setReloadingExtension(true);
+    try {
+      await client.call('computer/browser/reload_extension', {});
+      onToast(t.computerExtReloadedToast);
+      window.setTimeout(() => {
+        void load();
+      }, 1200);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), true);
+    } finally {
+      setReloadingExtension(false);
+    }
+  };
 
   const parseDomainListInput = (raw: string): string[] =>
     raw
@@ -451,6 +468,19 @@ export function ComputerUseTab({
             {t.computerExtVersionMismatch
               .replace('{got}', status.browser.extension_version || '?')
               .replace('{want}', status.browser.expected_extension_version || '?')}
+          </div>
+        )}
+        {status?.browser?.extension_connected && (
+          <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+            <button
+              type="button"
+              className="mx-btn mx-btn-sm"
+              disabled={!connected || reloadingExtension}
+              onClick={() => void handleReloadExtension()}
+            >
+              <RefreshCw size={13} />
+              <span>{t.computerExtReloadBtn}</span>
+            </button>
           </div>
         )}
       </div>

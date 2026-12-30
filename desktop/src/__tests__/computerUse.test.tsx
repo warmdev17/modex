@@ -10,6 +10,7 @@ import {
   appendPickedElementsBlock,
   browserTabDisplayName,
   isBrowserTabStreamable,
+  isComputerUseToolText,
   mapClientPointToNorm,
   normalizeExtensionTabCloseAction,
   parseBrowserStatus,
@@ -781,6 +782,14 @@ describe('Computer Use desktop helpers & UI', () => {
         params: { extension_tab_close_action: 'close' },
       });
     });
+
+    fireEvent.click(screen.getByRole('button', { name: t.computerExtReloadBtn }));
+    await waitFor(() => {
+      expect(calls).toContainEqual({
+        method: 'computer/browser/reload_extension',
+        params: {},
+      });
+    });
   });
 
   it('parses picked elements alongside browser targets and triggers pick without Take Over', () => {
@@ -1168,5 +1177,6 @@ describe('Computer Use desktop helpers & UI', () => {
     expect(screen.getByRole('button', { name: `${t.computerTabClose} ext-10-unshared` })).toBeTruthy();
     expect(screen.getByRole('button', { name: `${t.computerTabClose} ext-11-shared` })).toBeTruthy();
     expect(screen.getByRole('button', { name: `${t.computerTabClose} int-1-docs` })).toBeTruthy();
+    expect(isComputerUseToolText('mcp__modex-computer__browser_batch')).toBe(true);
   });
 });

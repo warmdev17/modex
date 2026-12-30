@@ -549,6 +549,7 @@ const COMPUTER_USE_TOOL_KEYWORDS = [
   'browser_observe',
   'browser_click',
   'browser_type',
+  'browser_batch',
   'browser_key',
   'browser_scroll',
   'browser_navigate',
