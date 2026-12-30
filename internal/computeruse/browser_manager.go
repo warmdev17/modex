@@ -270,6 +270,11 @@ func (m *Manager) StopInternalBrowser(_ context.Context, reason string) error {
 		m.screencastTabID = ""
 		m.lastScreencastAt = time.Time{}
 	}
+	for id := range m.lastSnapshot {
+		if strings.HasPrefix(id, "int:") {
+			delete(m.lastSnapshot, id)
+		}
+	}
 	if m.handle != nil && m.viewSource == ViewSourceBrowser && m.bridge.ClientCount() == 0 {
 		m.viewSource = ViewSourceSandbox
 	}
@@ -592,6 +597,7 @@ func (m *Manager) CloseBrowserTab(ctx context.Context, tabID string) error {
 		m.screencastTabID = ""
 		m.lastScreencastAt = time.Time{}
 	}
+	delete(m.lastSnapshot, tabID)
 	m.mu.Unlock()
 	m.reconcileBrowserTabs()
 	m.emitTabsUpdated()
@@ -616,7 +622,7 @@ func (m *Manager) NavigateBrowserTab(ctx context.Context, actor, tabID, rawURL s
 		return err
 	}
 	waitURLChange := strings.TrimSpace(rawURL) != strings.TrimSpace(prevURL)
-	cdpSettleAfterAction(ctx, caller, resolvedID, prevURL, 1000*time.Millisecond, waitURLChange)
+	cdpSettleAfterActionWithWake(ctx, caller, resolvedID, prevURL, 1000*time.Millisecond, waitURLChange, m.tabLoadChan(resolvedID))
 	thumb := m.cachedTabOverviewThumbnail(resolvedID, -1, -1)
 	m.recordBrowserAction(resolvedID, actor, "navigate", -1, -1, "navigate "+sanitizeActionText(rawURL, 72), thumb)
 	m.emitTabsUpdated()
@@ -678,9 +684,26 @@ func (m *Manager) ObserveBrowserTabWithOptions(ctx context.Context, tabID string
 	src, _, _ := ParseBrowserTabID(resolvedID)
 	obs.Source = src
 
+	fullSnap := obs.Snapshot
 	m.mu.Lock()
 	m.browserRefs[resolvedID] = refs
+	prevSnap := m.lastSnapshot[resolvedID]
+	if !opts.FullText && opts.Selector == "" {
+		if m.lastSnapshot == nil {
+			m.lastSnapshot = make(map[string]cachedBrowserSnapshot)
+		}
+		m.lastSnapshot[resolvedID] = cachedBrowserSnapshot{
+			URL:      obs.URL,
+			Snapshot: fullSnap,
+			At:       m.nowFn(),
+		}
+	}
 	m.mu.Unlock()
+	if opts.Diff && !opts.FullText && opts.Selector == "" {
+		if delta, ok := computeBrowserSnapshotDelta(prevSnap.URL, prevSnap.Snapshot, obs.URL, fullSnap); ok {
+			obs.Snapshot = delta
+		}
+	}
 
 	overviewThumb := ""
 	if tookShot && shotErr == nil && len(shotData) > 0 {
@@ -798,7 +821,7 @@ func (m *Manager) ClickBrowserTab(ctx context.Context, actor, tabID, ref string,
 	if opened != nil {
 		label = fmt.Sprintf("%s -> opened new tab %s", label, opened.TabID)
 	} else {
-		cdpSettleAfterAction(ctx, caller, resolvedID, "", 450*time.Millisecond, false)
+		cdpSettleAfterActionWithWake(ctx, caller, resolvedID, "", 450*time.Millisecond, false, m.tabLoadChan(resolvedID))
 	}
 	thumb := m.cachedTabOverviewThumbnail(resolvedID, nx, ny)
 	evt := m.recordBrowserActionWithMeta(resolvedID, actor, "click", nx, ny, label, thumb, "", "", "", opened)
@@ -808,6 +831,11 @@ func (m *Manager) ClickBrowserTab(ctx context.Context, actor, tabID, ref string,
 
 // TypeBrowserTab optionally focuses an @eN element ref and inserts literal text via CDP.
 func (m *Manager) TypeBrowserTab(ctx context.Context, actor, tabID, ref, text string, clear bool) (ActionEvent, error) {
+	return m.TypeBrowserTabWithSubmit(ctx, actor, tabID, ref, text, clear, false)
+}
+
+// TypeBrowserTabWithSubmit inserts literal text and optionally presses Enter + settles in one call.
+func (m *Manager) TypeBrowserTabWithSubmit(ctx context.Context, actor, tabID, ref, text string, clear, submit bool) (ActionEvent, error) {
 	caller, resolvedID, err := m.requireBrowserCaller(actor, tabID, true)
 	if err != nil {
 		return ActionEvent{}, err
@@ -843,10 +871,135 @@ func (m *Manager) TypeBrowserTab(ctx context.Context, actor, tabID, ref, text st
 	if err := cdpInsertText(ctx, caller, resolvedID, text); err != nil {
 		return ActionEvent{}, err
 	}
+	label := fmt.Sprintf("type %d chars", len([]rune(text)))
+	var opened *spawnedChildTab
+	if submit {
+		waitCh := m.registerTabWaiter(resolvedID)
+		defer m.unregisterTabWaiter(resolvedID, waitCh)
+		prevURL, _, _ := m.lookupBrowserTabMeta(resolvedID)
+		if err := cdpKeyCombo(ctx, caller, resolvedID, "Return"); err != nil {
+			return ActionEvent{}, err
+		}
+		label += " + Enter"
+		opened = m.awaitSpawnedChildTab(ctx, waitCh, 180*time.Millisecond, resolvedID)
+		if opened != nil {
+			label = fmt.Sprintf("%s -> opened new tab %s", label, opened.TabID)
+		} else {
+			cdpSettleAfterActionWithWake(ctx, caller, resolvedID, prevURL, 800*time.Millisecond, false, m.tabLoadChan(resolvedID))
+		}
+	}
 	thumb := m.cachedTabOverviewThumbnail(resolvedID, -1, -1)
-	evt := m.recordBrowserAction(resolvedID, actor, "type", -1, -1, fmt.Sprintf("type %d chars", len([]rune(text))), thumb)
+	evt := m.recordBrowserActionWithMeta(resolvedID, actor, "type", -1, -1, label, thumb, "", "", "", opened)
 	m.bumpBurst()
 	return evt, nil
+}
+
+// BatchBrowserActions executes 1..8 sequential browser steps in one host RPC/MCP round-trip,
+// enforcing Domain Guard, rate limit, step budget, and sensitive-action Auto-Takeover on every step.
+func (m *Manager) BatchBrowserActions(ctx context.Context, actor, tabID string, steps []BrowserBatchStep, includeSnapshot bool) (BrowserBatchResult, error) {
+	if len(steps) == 0 || len(steps) > 8 {
+		return BrowserBatchResult{}, errors.New("steps must contain between 1 and 8 items")
+	}
+	curTab := strings.TrimSpace(tabID)
+	res := BrowserBatchResult{
+		TabID:      curTab,
+		TotalSteps: len(steps),
+		Steps:      make([]BrowserBatchStepResult, 0, len(steps)),
+	}
+	for i, step := range steps {
+		act := strings.ToLower(strings.TrimSpace(step.Action))
+		sr := BrowserBatchStepResult{Index: i + 1, Action: act}
+		var (
+			stepErr error
+			opened  string
+		)
+		switch act {
+		case "click":
+			evt, err := m.ClickBrowserTab(ctx, actor, curTab, step.Ref, step.X, step.Y, step.Button, step.Count)
+			stepErr = err
+			if err == nil {
+				sr.OK = true
+				sr.Summary = evt.Summary
+				opened = evt.OpenedTabID
+				curTab = evt.SessionID
+			}
+		case "type":
+			evt, err := m.TypeBrowserTabWithSubmit(ctx, actor, curTab, step.Ref, step.Text, step.Clear, step.Submit)
+			stepErr = err
+			if err == nil {
+				sr.OK = true
+				sr.Summary = evt.Summary
+				opened = evt.OpenedTabID
+				curTab = evt.SessionID
+			}
+		case "key":
+			evt, err := m.KeyBrowserTab(ctx, actor, curTab, step.Keys)
+			stepErr = err
+			if err == nil {
+				sr.OK = true
+				sr.Summary = evt.Summary
+				opened = evt.OpenedTabID
+				curTab = evt.SessionID
+			}
+		case "scroll":
+			evt, err := m.ScrollBrowserTab(ctx, actor, curTab, step.X, step.Y, step.DeltaX, step.DeltaY)
+			stepErr = err
+			if err == nil {
+				sr.OK = true
+				sr.Summary = evt.Summary
+				curTab = evt.SessionID
+			}
+		case "navigate":
+			stepErr = m.NavigateBrowserTab(ctx, actor, curTab, step.URL)
+			if stepErr == nil {
+				sr.OK = true
+				sr.Summary = "navigate " + sanitizeActionText(step.URL, 64)
+			}
+		case "select":
+			sel, err := m.SelectBrowserOption(ctx, actor, curTab, step.Ref, step.Values, step.Labels)
+			stepErr = err
+			if err == nil {
+				sr.OK = true
+				sr.Summary = sel.Event.Summary
+				curTab = sel.TabID
+			}
+		case "wait":
+			wr, err := m.WaitBrowserTab(ctx, curTab, step.Text, step.Selector, step.URLContains, step.ReadyState, step.TimeoutMs)
+			stepErr = err
+			if err == nil {
+				sr.OK = true
+				sr.Summary = fmt.Sprintf("wait matched (%dms)", wr.ElapsedMs)
+			}
+		default:
+			stepErr = fmt.Errorf("unsupported batch action %q", act)
+		}
+		if opened != "" {
+			sr.OpenedTabID = opened
+			res.OpenedTabID = opened
+			curTab = opened
+		}
+		if stepErr != nil {
+			sr.OK = false
+			sr.Error = stepErr.Error()
+			res.Steps = append(res.Steps, sr)
+			res.FailedStep = i + 1
+			res.Error = stepErr.Error()
+			res.TabID = curTab
+			return res, nil
+		}
+		res.Steps = append(res.Steps, sr)
+		res.CompletedSteps = i + 1
+	}
+	res.TabID = curTab
+	if includeSnapshot {
+		if obs, oerr := m.ObserveBrowserTabWithOptions(ctx, curTab, BrowserObserveOptions{IncludeScreenshot: false, Diff: true}); oerr == nil {
+			res.TabID = obs.TabID
+			res.FinalURL = obs.URL
+			res.Title = obs.Title
+			res.Snapshot = obs.Snapshot
+		}
+	}
+	return res, nil
 }
 
 // KeyBrowserTab sends a validated keyboard shortcut to the active browser tab.

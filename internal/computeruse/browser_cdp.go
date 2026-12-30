@@ -1059,6 +1059,10 @@ func cdpReadPageState(ctx context.Context, caller CDPCaller, tabID string) (stat
 }
 
 func cdpSettleAfterAction(ctx context.Context, caller CDPCaller, tabID, prevURL string, maxWait time.Duration, waitURLChange bool) {
+	cdpSettleAfterActionWithWake(ctx, caller, tabID, prevURL, maxWait, waitURLChange, nil)
+}
+
+func cdpSettleAfterActionWithWake(ctx context.Context, caller CDPCaller, tabID, prevURL string, maxWait time.Duration, waitURLChange bool, wakeCh <-chan struct{}) {
 	if maxWait <= 0 {
 		return
 	}
@@ -1079,12 +1083,105 @@ func cdpSettleAfterAction(ctx context.Context, caller CDPCaller, tabID, prevURL 
 		if time.Now().After(deadline) {
 			return
 		}
+		timer := time.NewTimer(50 * time.Millisecond)
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return
-		case <-time.After(50 * time.Millisecond):
+		case <-wakeCh:
+			timer.Stop()
+			wakeCh = nil
+		case <-timer.C:
 		}
 	}
+}
+
+func splitBrowserSnapshotSections(snap string) (header, elements, text string) {
+	const elemMarker = "Interactive elements:\n"
+	const textMarker = "\nVisible text excerpt:\n"
+
+	rest := snap
+	if ti := strings.Index(rest, textMarker); ti >= 0 {
+		text = rest[ti+len(textMarker):]
+		rest = rest[:ti]
+	}
+	if ei := strings.Index(rest, elemMarker); ei >= 0 {
+		header = rest[:ei]
+		elements = rest[ei:]
+	} else {
+		header = rest
+	}
+	return header, elements, text
+}
+
+func diffTextLinesCompact(prevText, curText string) (string, bool) {
+	if prevText == curText {
+		return "(page text unchanged)\n", true
+	}
+	prevSet := make(map[string]int)
+	for _, ln := range strings.Split(prevText, "\n") {
+		if t := strings.TrimSpace(ln); t != "" {
+			prevSet[t]++
+		}
+	}
+	var added []string
+	for _, ln := range strings.Split(curText, "\n") {
+		t := strings.TrimSpace(ln)
+		if t == "" {
+			continue
+		}
+		if prevSet[t] > 0 {
+			prevSet[t]--
+			continue
+		}
+		added = append(added, ln)
+	}
+	if len(added) == 0 {
+		return "(page text unchanged)\n", true
+	}
+	delta := strings.Join(added, "\n") + "\n"
+	if len(delta) < int(float64(len(curText))*0.6) {
+		return delta, true
+	}
+	return curText, false
+}
+
+// computeBrowserSnapshotDelta produces a ref-safe compact delta when URL is unchanged.
+// Interactive @eN elements are either confirmed 100% identical or emitted in full so refs never drift.
+func computeBrowserSnapshotDelta(prevURL, prevSnap, curURL, curSnap string) (string, bool) {
+	if strings.TrimSpace(prevURL) == "" || strings.TrimSpace(prevURL) != strings.TrimSpace(curURL) || strings.TrimSpace(prevSnap) == "" {
+		return curSnap, false
+	}
+	_, prevElems, prevText := splitBrowserSnapshotSections(prevSnap)
+	curHeader, curElems, curText := splitBrowserSnapshotSections(curSnap)
+
+	var b strings.Builder
+	b.WriteString(curHeader)
+	elemsSame := prevElems == curElems
+	textDelta, textCompact := diffTextLinesCompact(prevText, curText)
+	if !elemsSame && !textCompact {
+		return curSnap, false
+	}
+	if elemsSame {
+		b.WriteString("[DELTA same URL — interactive @eN elements unchanged]\n")
+	} else {
+		b.WriteString(curElems)
+		if curElems != "" && !strings.HasSuffix(curElems, "\n") {
+			b.WriteByte('\n')
+		}
+	}
+	if textCompact {
+		b.WriteString("\nVisible text delta:\n")
+		b.WriteString(textDelta)
+	} else if curText != "" {
+		b.WriteString("\nVisible text excerpt:\n")
+		b.WriteString(curText)
+	}
+	out := b.String()
+	if len(out) >= len(curSnap) {
+		return curSnap, false
+	}
+	return out, true
 }
 
 func cdpWaitForCondition(ctx context.Context, caller CDPCaller, tabID, text, selector, urlContains, readyState string, timeoutMs int) (BrowserWaitResult, error) {

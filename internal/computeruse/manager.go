@@ -29,6 +29,12 @@ type spawnedChildTab struct {
 	CreatedAt time.Time
 }
 
+type cachedBrowserSnapshot struct {
+	URL      string
+	Snapshot string
+	At       time.Time
+}
+
 // Manager owns the Computer Use config, single virtual sandbox session,
 // Zero-Trust lease/panic-stop state machine, frame broadcaster, and action log.
 type Manager struct {
@@ -65,6 +71,7 @@ type Manager struct {
 	screencastTabID   string
 	lastScreencastAt  time.Time
 	loadChans         map[string]chan struct{}
+	lastSnapshot      map[string]cachedBrowserSnapshot
 	frameSeq          uint64
 	actionSeq     uint64
 	pickSeq       uint64
@@ -130,6 +137,7 @@ func NewManager(opts ManagerOptions) *Manager {
 		tabWaiters:      make(map[string][]chan spawnedChildTab),
 		closedTabs:      make(map[string]time.Time),
 		loadChans:       make(map[string]chan struct{}),
+		lastSnapshot:    make(map[string]cachedBrowserSnapshot),
 	}
 	m.bridge = newBrowserBridge(func() {
 		m.reconcileBrowserTabs()

@@ -1875,16 +1875,16 @@ func TestFastBrowserObserveFullTextSelectorAndAutoSnapshot(t *testing.T) {
 		if err := client.Call(ctx, "browser_scroll", map[string]any{"tab_id": "ext:70", "x": 500, "y": 500, "delta_y": 3}, &scrollOut); err != nil {
 			t.Fatalf("ipc browser_scroll: %v", err)
 		}
-		if snap, _ := scrollOut["snapshot"].(string); !strings.Contains(snap, "Article content ready") {
-			t.Fatalf("expected auto-snapshot on browser_scroll, got %#v", scrollOut)
+		if snap, _ := scrollOut["snapshot"].(string); !strings.Contains(snap, "Article content ready") && !strings.Contains(snap, "DELTA same URL") {
+			t.Fatalf("expected auto-snapshot or compact delta on browser_scroll, got %#v", scrollOut)
 		}
 
 		var clickOut map[string]any
 		if err := client.Call(ctx, "browser_click", map[string]any{"tab_id": "ext:70", "ref": "@e1"}, &clickOut); err != nil {
 			t.Fatalf("ipc browser_click: %v", err)
 		}
-		if snap, _ := clickOut["snapshot"].(string); !strings.Contains(snap, "Article content ready") {
-			t.Fatalf("expected auto-snapshot on browser_click, got %#v", clickOut)
+		if snap, _ := clickOut["snapshot"].(string); !strings.Contains(snap, "Article content ready") && !strings.Contains(snap, "DELTA same URL") {
+			t.Fatalf("expected auto-snapshot or compact delta on browser_click, got %#v", clickOut)
 		}
 		_ = cExt.Close()
 		<-done
@@ -2194,6 +2194,168 @@ func TestScreencastPushDedupGuardsAndReloadExtension(t *testing.T) {
 	}
 	if !foundReload {
 		t.Fatalf("expected reload_extension dispatched, got %v", gotMethods)
+	}
+
+	_ = cExt.Close()
+	<-done
+}
+
+func TestComputeBrowserSnapshotDelta(t *testing.T) {
+	url := "https://example.test/docs"
+	prev := "Title: Docs\nURL: https://example.test/docs\nViewport: 1280x720\nScroll: top\nInteractive elements:\n  @e1 [link] \"Home\" (10,10)\n  @e2 [button] \"Save\" (20,20)\n\nVisible text excerpt:\nAlpha line\nBeta line\nGamma line\nDelta line\nEpsilon line\nZeta line\n"
+	sameElems := "Title: Docs\nURL: https://example.test/docs\nViewport: 1280x720\nScroll: y=200/800 (25%)\nInteractive elements:\n  @e1 [link] \"Home\" (10,10)\n  @e2 [button] \"Save\" (20,20)\n\nVisible text excerpt:\nAlpha line\nBeta line\nGamma line\nDelta line\nEpsilon line\nNew tail line\n"
+
+	delta, ok := computeBrowserSnapshotDelta(url, prev, url, sameElems)
+	if !ok {
+		t.Fatal("expected delta when URL and elements are unchanged")
+	}
+	if !strings.Contains(delta, "[DELTA same URL — interactive @eN elements unchanged]") || !strings.Contains(delta, "New tail line") {
+		t.Fatalf("unexpected same-elem delta:\n%s", delta)
+	}
+	if strings.Contains(delta, "Alpha line") {
+		t.Fatalf("expected unchanged text lines omitted in delta:\n%s", delta)
+	}
+
+	changedElems := "Title: Docs\nURL: https://example.test/docs\nViewport: 1280x720\nScroll: y=200/800 (25%)\nInteractive elements:\n  @e1 [link] \"Home\" (10,10)\n  @e2 [button] \"Saved!\" (20,20)\n\nVisible text excerpt:\nAlpha line\nBeta line\nGamma line\nDelta line\nEpsilon line\nZeta line\n"
+	delta2, ok2 := computeBrowserSnapshotDelta(url, prev, url, changedElems)
+	if !ok2 || !strings.Contains(delta2, "@e2 [button] \"Saved!\"") || !strings.Contains(delta2, "(page text unchanged)") {
+		t.Fatalf("expected full fresh elements block + unchanged text marker, ok=%v:\n%s", ok2, delta2)
+	}
+
+	// URL change must always return full snapshot with ok=false.
+	full, ok3 := computeBrowserSnapshotDelta(url, prev, "https://example.test/other", changedElems)
+	if ok3 || full != changedElems {
+		t.Fatalf("expected full snapshot on URL change, ok=%v", ok3)
+	}
+}
+
+func TestTypeSubmitAndBatchBrowserActions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix domain socket browser bridge is not used on Windows")
+	}
+	dir, err := os.MkdirTemp("/tmp", "mcu-batch-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+
+	mgr := NewManager(ManagerOptions{StateDir: dir, Backend: &fakeBackend{ready: true}})
+	defer mgr.Close()
+	ctx := context.Background()
+	en := true
+	_, _ = mgr.UpdateConfig(ctx, ConfigPatch{Enabled: &en})
+
+	sock, err := mgr.StartBrowserBridge()
+	if err != nil {
+		t.Fatalf("StartBrowserBridge: %v", err)
+	}
+	cExt, err := net.Dial("unix", sock)
+	if err != nil {
+		t.Fatalf("dial bridge: %v", err)
+	}
+	defer cExt.Close()
+
+	enc := json.NewEncoder(cExt)
+	var mu sync.Mutex
+	var inserted []string
+	var pressedKeys []string
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		dec := json.NewDecoder(cExt)
+		for {
+			var req map[string]any
+			if err := dec.Decode(&req); err != nil {
+				return
+			}
+			if req["type"] == "pong" {
+				continue
+			}
+			params, _ := req["params"].(map[string]any)
+			cdpMethod, _ := params["method"].(string)
+			cdpParams, _ := params["params"].(map[string]any)
+			switch cdpMethod {
+			case "Input.insertText":
+				mu.Lock()
+				inserted = append(inserted, fmt.Sprint(cdpParams["text"]))
+				mu.Unlock()
+				_ = enc.Encode(map[string]any{"id": req["id"], "result": map[string]any{}})
+			case "Input.dispatchKeyEvent":
+				if cdpParams["type"] == "keyDown" {
+					mu.Lock()
+					pressedKeys = append(pressedKeys, fmt.Sprint(cdpParams["key"]))
+					mu.Unlock()
+				}
+				_ = enc.Encode(map[string]any{"id": req["id"], "result": map[string]any{}})
+			case "Runtime.evaluate":
+				expr, _ := cdpParams["expression"].(string)
+				switch {
+				case strings.Contains(expr, "deepElementFromPoint"):
+					_ = enc.Encode(map[string]any{"id": req["id"], "result": map[string]any{"result": map[string]any{"value": map[string]any{"sensitive": false}}}})
+				case strings.Contains(expr, "innerWidth") && strings.Contains(expr, "w:"):
+					_ = enc.Encode(map[string]any{"id": req["id"], "result": map[string]any{"result": map[string]any{"value": map[string]any{"w": 1280, "h": 720}}}})
+				case strings.Contains(expr, "textLen"):
+					_ = enc.Encode(map[string]any{"id": req["id"], "result": map[string]any{"result": map[string]any{"value": map[string]any{"state": "complete", "url": "https://batch.test", "title": "Batch", "textLen": 50}}}})
+				case strings.Contains(expr, "matchText") || strings.Contains(expr, "readyWant"):
+					_ = enc.Encode(map[string]any{"id": req["id"], "result": map[string]any{"result": map[string]any{"value": map[string]any{"ok": true, "url": "https://batch.test", "title": "Batch", "state": "complete"}}}})
+				default:
+					_ = enc.Encode(map[string]any{"id": req["id"], "result": map[string]any{"result": map[string]any{"value": map[string]any{"title": "Batch", "url": "https://batch.test", "width": 1280, "height": 720, "text": "Search results ready", "elements": []map[string]any{}}}}})
+				}
+			default:
+				_ = enc.Encode(map[string]any{"id": req["id"], "result": map[string]any{}})
+			}
+		}
+	}()
+
+	_ = enc.Encode(map[string]any{"type": "hello", "version": ExpectedExtensionVersion, "brand": "chrome"})
+	_ = enc.Encode(map[string]any{
+		"type": "tabs_snapshot",
+		"tabs": []map[string]any{
+			{"tab_id": 88, "title": "Batch", "url": "https://batch.test", "shared": true, "attached": true, "active": true},
+		},
+	})
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if len(mgr.BrowserStatus(ctx).Tabs) == 1 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	// Happy path batch: type with submit=true + key + wait, returning 1 final snapshot.
+	res, err := mgr.BatchBrowserActions(ctx, "agent", "ext:88", []BrowserBatchStep{
+		{Action: "type", Text: "modex fast", Submit: true},
+		{Action: "key", Keys: "Escape"},
+		{Action: "wait", ReadyState: "complete", TimeoutMs: 500},
+	}, true)
+	if err != nil {
+		t.Fatalf("BatchBrowserActions: %v", err)
+	}
+	if res.CompletedSteps != 3 || res.FailedStep != 0 || !strings.Contains(res.Snapshot, "Search results ready") {
+		t.Fatalf("unexpected batch result: %+v", res)
+	}
+	mu.Lock()
+	gotIns := append([]string(nil), inserted...)
+	gotKeys := append([]string(nil), pressedKeys...)
+	mu.Unlock()
+	if len(gotIns) != 1 || gotIns[0] != "modex fast" {
+		t.Fatalf("expected inserted text 'modex fast', got %v", gotIns)
+	}
+	if len(gotKeys) < 2 || gotKeys[0] != "Enter" || gotKeys[1] != "Escape" {
+		t.Fatalf("expected Enter then Escape keys, got %v", gotKeys)
+	}
+
+	// Unsupported step aborts cleanly with FailedStep=2 and CompletedSteps=1.
+	badRes, err := mgr.BatchBrowserActions(ctx, "agent", "ext:88", []BrowserBatchStep{
+		{Action: "key", Keys: "Tab"},
+		{Action: "bogus"},
+		{Action: "key", Keys: "Enter"},
+	}, false)
+	if err != nil {
+		t.Fatalf("BatchBrowserActions bad step returned fatal err: %v", err)
+	}
+	if badRes.CompletedSteps != 1 || badRes.FailedStep != 2 || badRes.Error == "" {
+		t.Fatalf("expected abort at step 2, got %+v", badRes)
 	}
 
 	_ = cExt.Close()

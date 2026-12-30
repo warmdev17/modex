@@ -69,6 +69,54 @@ type BrowserObserveOptions struct {
 	IncludeScreenshot bool   `json:"include_screenshot,omitempty"`
 	FullText          bool   `json:"full_text,omitempty"`
 	Selector          string `json:"selector,omitempty"`
+	Diff              bool   `json:"diff,omitempty"`
+}
+
+// BrowserBatchStep describes one action executed sequentially inside browser_batch.
+type BrowserBatchStep struct {
+	Action      string   `json:"action"` // click | type | key | scroll | navigate | select | wait
+	Ref         string   `json:"ref,omitempty"`
+	X           int      `json:"x,omitempty"`
+	Y           int      `json:"y,omitempty"`
+	Button      string   `json:"button,omitempty"`
+	Count       int      `json:"count,omitempty"`
+	Text        string   `json:"text,omitempty"`
+	Clear       bool     `json:"clear,omitempty"`
+	Submit      bool     `json:"submit,omitempty"`
+	Keys        string   `json:"keys,omitempty"`
+	DeltaX      int      `json:"delta_x,omitempty"`
+	DeltaY      int      `json:"delta_y,omitempty"`
+	URL         string   `json:"url,omitempty"`
+	Values      []string `json:"values,omitempty"`
+	Labels      []string `json:"labels,omitempty"`
+	Selector    string   `json:"selector,omitempty"`
+	URLContains string   `json:"url_contains,omitempty"`
+	ReadyState  string   `json:"ready_state,omitempty"`
+	TimeoutMs   int      `json:"timeout_ms,omitempty"`
+}
+
+// BrowserBatchStepResult records the outcome of one step in browser_batch.
+type BrowserBatchStepResult struct {
+	Index       int    `json:"index"`
+	Action      string `json:"action"`
+	OK          bool   `json:"ok"`
+	Summary     string `json:"summary,omitempty"`
+	OpenedTabID string `json:"opened_tab_id,omitempty"`
+	Error       string `json:"error,omitempty"`
+}
+
+// BrowserBatchResult summarizes a browser_batch execution and final page snapshot.
+type BrowserBatchResult struct {
+	TabID          string                   `json:"tab_id"`
+	CompletedSteps int                      `json:"completed_steps"`
+	TotalSteps     int                      `json:"total_steps"`
+	FailedStep     int                      `json:"failed_step,omitempty"` // 1-based when > 0
+	Error          string                   `json:"error,omitempty"`
+	OpenedTabID    string                   `json:"opened_tab_id,omitempty"`
+	Steps          []BrowserBatchStepResult `json:"steps"`
+	FinalURL       string                   `json:"final_url,omitempty"`
+	Title          string                   `json:"title,omitempty"`
+	Snapshot       string                   `json:"snapshot,omitempty"`
 }
 
 // BrowserElementRef maps a compact @eN snapshot handle to normalized (0..1000) and pixel coordinates.

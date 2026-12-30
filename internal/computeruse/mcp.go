@@ -204,13 +204,14 @@ func MCPToolDefinitions() []mcpToolDef {
 					"include_screenshot": map[string]any{"type": "boolean", "default": false},
 					"full_text":          map[string]any{"type": "boolean", "default": false},
 					"selector":           map[string]any{"type": "string"},
+					"diff":               map[string]any{"type": "boolean", "default": false},
 				},
 				"additionalProperties": false,
 			},
 		},
 		{
 			Name:        "browser_click",
-			Description: "Click an @eN element ref from browser_observe or normalized coordinates (0..1000) in a browser tab. Automatically returns a fresh DOM snapshot unless include_snapshot=false.",
+			Description: "Click an @eN element ref from browser_observe or normalized coordinates (0..1000) in a browser tab. Automatically returns a fresh DOM snapshot (compact delta on same URL) unless include_snapshot=false.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -227,16 +228,62 @@ func MCPToolDefinitions() []mcpToolDef {
 		},
 		{
 			Name:        "browser_type",
-			Description: "Optionally focus an @eN element ref, optionally clear it, and insert literal text into a browser tab via CDP.",
+			Description: "Optionally focus an @eN element ref, optionally clear it, insert literal text via CDP, and optionally press Enter (submit=true) returning a settled snapshot in 1 call.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"tab_id":           map[string]any{"type": "string"},
+					"ref":              map[string]any{"type": "string"},
+					"text":             map[string]any{"type": "string"},
+					"clear":            map[string]any{"type": "boolean", "default": false},
+					"submit":           map[string]any{"type": "boolean", "default": false},
+					"include_snapshot": map[string]any{"type": "boolean", "default": true},
+				},
+				"required":             []string{"text"},
+				"additionalProperties": false,
+			},
+		},
+		{
+			Name:        "browser_batch",
+			Description: "Execute 1..8 sequential browser steps (click, type, key, scroll, navigate, select, wait) in a single turn to avoid extra round-trips. Enforces Domain Guard and Auto-Takeover on every step and returns a final snapshot.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"tab_id": map[string]any{"type": "string"},
-					"ref":    map[string]any{"type": "string"},
-					"text":   map[string]any{"type": "string"},
-					"clear":  map[string]any{"type": "boolean", "default": false},
+					"steps": map[string]any{
+						"type":     "array",
+						"minItems": 1,
+						"maxItems": 8,
+						"items": map[string]any{
+							"type": "object",
+							"properties": map[string]any{
+								"action":       map[string]any{"type": "string", "enum": []string{"click", "type", "key", "scroll", "navigate", "select", "wait"}},
+								"ref":          map[string]any{"type": "string"},
+								"x":            map[string]any{"type": "integer", "minimum": 0, "maximum": 1000},
+								"y":            map[string]any{"type": "integer", "minimum": 0, "maximum": 1000},
+								"button":       map[string]any{"type": "string", "enum": []string{"left", "middle", "right"}},
+								"count":        map[string]any{"type": "integer", "minimum": 1, "maximum": 2},
+								"text":         map[string]any{"type": "string"},
+								"clear":        map[string]any{"type": "boolean"},
+								"submit":       map[string]any{"type": "boolean"},
+								"keys":         map[string]any{"type": "string"},
+								"delta_x":      map[string]any{"type": "integer"},
+								"delta_y":      map[string]any{"type": "integer"},
+								"url":          map[string]any{"type": "string"},
+								"values":       map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+								"labels":       map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+								"selector":     map[string]any{"type": "string"},
+								"url_contains": map[string]any{"type": "string"},
+								"ready_state":  map[string]any{"type": "string", "enum": []string{"interactive", "complete"}},
+								"timeout_ms":   map[string]any{"type": "integer", "minimum": 100, "maximum": 15000},
+							},
+							"required":             []string{"action"},
+							"additionalProperties": false,
+						},
+					},
+					"include_snapshot": map[string]any{"type": "boolean", "default": true},
 				},
-				"required":             []string{"text"},
+				"required":             []string{"steps"},
 				"additionalProperties": false,
 			},
 		},
@@ -650,11 +697,37 @@ func callMCPTool(ctx context.Context, client IPCClient, name string, rawArgs jso
 		return mcpToolResult{Content: []mcpContentBlock{{Type: "text", Text: strings.TrimRight(b.String(), "\n")}}}
 
 	case "browser_type":
-		var evt ActionEvent
-		if err := client.Call(ctx, "browser_type", args, &evt); err != nil {
+		var raw json.RawMessage
+		if err := client.Call(ctx, "browser_type", args, &raw); err != nil {
 			return errResult(err.Error())
 		}
+		var wrapped struct {
+			Event       *ActionEvent `json:"event"`
+			Snapshot    string       `json:"snapshot"`
+			OpenedTabID string       `json:"opened_tab_id"`
+		}
+		if json.Unmarshal(raw, &wrapped) == nil && wrapped.Event != nil {
+			var b strings.Builder
+			fmt.Fprintf(&b, "Typed: %s (tab=%s)\n", wrapped.Event.Summary, wrapped.Event.SessionID)
+			if wrapped.OpenedTabID != "" {
+				fmt.Fprintf(&b, "Opened new tab: %s\n", wrapped.OpenedTabID)
+			}
+			if wrapped.Snapshot != "" {
+				b.WriteByte('\n')
+				b.WriteString(wrapped.Snapshot)
+			}
+			return mcpToolResult{Content: []mcpContentBlock{{Type: "text", Text: strings.TrimRight(b.String(), "\n")}}}
+		}
+		var evt ActionEvent
+		_ = json.Unmarshal(raw, &evt)
 		return textResult(evt)
+
+	case "browser_batch":
+		var out BrowserBatchResult
+		if err := client.Call(ctx, "browser_batch", args, &out); err != nil {
+			return errResult(err.Error())
+		}
+		return textResult(out)
 
 	case "browser_key":
 		var evt ActionEvent
