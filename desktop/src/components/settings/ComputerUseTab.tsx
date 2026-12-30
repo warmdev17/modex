@@ -36,13 +36,18 @@ export function ComputerUseTab({
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const [denyDraft, setDenyDraft] = useState('');
+  const [allowDraft, setAllowDraft] = useState('');
 
   const load = async () => {
     if (!client || !connected || !computerSupported) return;
     setLoading(true);
     try {
       const res = await client.call<unknown>('computer/status', {});
-      setStatus(parseComputerStatus(res));
+      const parsed = parseComputerStatus(res);
+      setStatus(parsed);
+      setDenyDraft((parsed?.config?.domain_denylist ?? []).join(', '));
+      setAllowDraft((parsed?.config?.domain_allowlist ?? []).join(', '));
       setError('');
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -87,13 +92,6 @@ export function ComputerUseTab({
 
   const [connectingBrowserId, setConnectingBrowserId] = useState('');
   const [registeringAgent, setRegisteringAgent] = useState('');
-  const [denyDraft, setDenyDraft] = useState('');
-  const [allowDraft, setAllowDraft] = useState('');
-
-  useEffect(() => {
-    setDenyDraft((status?.config?.domain_denylist ?? []).join(', '));
-    setAllowDraft((status?.config?.domain_allowlist ?? []).join(', '));
-  }, [status?.config?.domain_denylist, status?.config?.domain_allowlist]);
 
   const parseDomainListInput = (raw: string): string[] =>
     raw
