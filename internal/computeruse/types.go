@@ -1,6 +1,9 @@
 package computeruse
 
-import "errors"
+import (
+	"errors"
+	"strings"
+)
 
 const (
 	DefaultWidth             = 1280
@@ -43,6 +46,11 @@ const (
 	ModeVirtualSandbox = "virtual_sandbox"
 )
 
+const (
+	ExtensionTabCloseActionDetach = "detach"
+	ExtensionTabCloseActionClose  = "close"
+)
+
 var (
 	ErrDisabled       = errors.New("computer_use_disabled: computer use is disabled on this host; enable it in Host Settings")
 	ErrNoSession      = errors.New("computer_use_no_session: no virtual sandbox session is active")
@@ -77,6 +85,7 @@ type Config struct {
 	DomainDenylist           []string `json:"domain_denylist,omitempty"`
 	DomainAllowlist          []string `json:"domain_allowlist,omitempty"`
 	AutoTakeoverSensitive    bool     `json:"auto_takeover_sensitive"`
+	ExtensionTabCloseAction  string   `json:"extension_tab_close_action,omitempty"`
 }
 
 // ConfigPatch represents a partial update applied via computer/config/set.
@@ -97,6 +106,7 @@ type ConfigPatch struct {
 	DomainDenylist           *[]string `json:"domain_denylist,omitempty"`
 	DomainAllowlist          *[]string `json:"domain_allowlist,omitempty"`
 	AutoTakeoverSensitive    *bool     `json:"auto_takeover_sensitive,omitempty"`
+	ExtensionTabCloseAction  *string   `json:"extension_tab_close_action,omitempty"`
 }
 
 // DefaultConfig returns safe fail-closed defaults.
@@ -117,6 +127,7 @@ func DefaultConfig() Config {
 		BrowserExtensionEnabled:  true,
 		DomainDenylist:           DefaultDomainDenylist(),
 		AutoTakeoverSensitive:    true,
+		ExtensionTabCloseAction:  ExtensionTabCloseActionDetach,
 	}
 }
 
@@ -136,6 +147,11 @@ func (c Config) Normalize() Config {
 	c.MaxFrameBytes = clampOrDefault(c.MaxFrameBytes, DefaultMaxFrameBytes, 32768, 524288)
 	c.DomainDenylist = NormalizeDomainPatterns(c.DomainDenylist)
 	c.DomainAllowlist = NormalizeDomainPatterns(c.DomainAllowlist)
+	if strings.ToLower(strings.TrimSpace(c.ExtensionTabCloseAction)) == ExtensionTabCloseActionClose {
+		c.ExtensionTabCloseAction = ExtensionTabCloseActionClose
+	} else {
+		c.ExtensionTabCloseAction = ExtensionTabCloseActionDetach
+	}
 	return c
 }
 
@@ -188,6 +204,9 @@ func (c Config) Apply(p ConfigPatch) Config {
 	}
 	if p.AutoTakeoverSensitive != nil {
 		c.AutoTakeoverSensitive = *p.AutoTakeoverSensitive
+	}
+	if p.ExtensionTabCloseAction != nil {
+		c.ExtensionTabCloseAction = *p.ExtensionTabCloseAction
 	}
 	return c.Normalize()
 }

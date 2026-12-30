@@ -544,7 +544,7 @@ func (m *Manager) OpenBrowserTab(ctx context.Context, actor, source, rawURL stri
 	return tab, nil
 }
 
-// CloseBrowserTab closes an internal tab or detaches/closes an extension tab.
+// CloseBrowserTab closes an internal tab or detaches/closes an extension tab per config.
 func (m *Manager) CloseBrowserTab(ctx context.Context, tabID string) error {
 	src, rawID, ok := ParseBrowserTabID(tabID)
 	if !ok {
@@ -552,7 +552,14 @@ func (m *Manager) CloseBrowserTab(ctx context.Context, tabID string) error {
 	}
 	var err error
 	if src == BrowserSourceExtension {
-		err = m.bridge.DetachTab(ctx, rawID)
+		m.mu.Lock()
+		closeAction := m.cfg.ExtensionTabCloseAction
+		m.mu.Unlock()
+		if closeAction == ExtensionTabCloseActionClose {
+			err = m.bridge.CloseTab(ctx, rawID)
+		} else {
+			err = m.bridge.DetachTab(ctx, rawID)
+		}
 	} else {
 		m.mu.Lock()
 		br := m.browser

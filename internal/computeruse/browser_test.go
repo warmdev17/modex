@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -1948,4 +1949,115 @@ func TestFastBrowserObserveFullTextSelectorAndAutoSnapshot(t *testing.T) {
 	if _, err := mgr.ObserveBrowserTabWithOptions(ctx, tabID, BrowserObserveOptions{Selector: "#missing-id"}); err == nil || !strings.Contains(err.Error(), "selector_not_found") {
 		t.Fatalf("expected selector_not_found for missing selector, got %v", err)
 	}
+}
+
+func TestCloseBrowserTabRespectsExtensionTabCloseAction(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix domain socket browser bridge is not used on Windows")
+	}
+	dir, err := os.MkdirTemp("/tmp", "mcu-close-action-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+
+	mgr := NewManager(ManagerOptions{StateDir: dir, Backend: &fakeBackend{ready: true}})
+	defer mgr.Close()
+	ctx := context.Background()
+	en := true
+	if _, err := mgr.UpdateConfig(ctx, ConfigPatch{Enabled: &en}); err != nil {
+		t.Fatalf("UpdateConfig: %v", err)
+	}
+
+	sock, err := mgr.StartBrowserBridge()
+	if err != nil {
+		t.Fatalf("StartBrowserBridge: %v", err)
+	}
+	cExt, err := net.Dial("unix", sock)
+	if err != nil {
+		t.Fatalf("dial bridge: %v", err)
+	}
+	defer cExt.Close()
+
+	enc := json.NewEncoder(cExt)
+	var mu sync.Mutex
+	var calls []string
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		dec := json.NewDecoder(cExt)
+		for {
+			var req map[string]any
+			if err := dec.Decode(&req); err != nil {
+				return
+			}
+			if req["type"] == "pong" {
+				continue
+			}
+			method, _ := req["method"].(string)
+			params, _ := req["params"].(map[string]any)
+			mu.Lock()
+			if method == "detach_tab" || method == "close_tab" {
+				calls = append(calls, fmt.Sprintf("%s:%v", method, params["tab_id"]))
+			}
+			mu.Unlock()
+			_ = enc.Encode(map[string]any{"id": req["id"], "result": map[string]any{"ok": true}})
+		}
+	}()
+
+	_ = enc.Encode(map[string]any{"type": "hello", "version": ExpectedExtensionVersion, "brand": "chrome"})
+	_ = enc.Encode(map[string]any{
+		"type": "tabs_snapshot",
+		"tabs": []map[string]any{
+			{"tab_id": 41, "title": "Docs", "url": "https://docs.test", "shared": true, "attached": true, "active": true},
+			{"tab_id": 42, "title": "Video", "url": "https://video.test", "shared": false, "attached": false, "active": false},
+		},
+	})
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if len(mgr.BrowserStatus(ctx).Tabs) == 2 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if got := len(mgr.BrowserStatus(ctx).Tabs); got != 2 {
+		t.Fatalf("expected 2 tabs synced, got %d", got)
+	}
+
+	// Default "detach" mode calls detach_tab and keeps the tab listed with Shared=false/Attached=false.
+	if err := mgr.CloseBrowserTab(ctx, "ext:41"); err != nil {
+		t.Fatalf("CloseBrowserTab detach ext:41: %v", err)
+	}
+	st := mgr.BrowserStatus(ctx)
+	if len(st.Tabs) != 2 {
+		t.Fatalf("expected 2 tabs retained in detach mode, got %d", len(st.Tabs))
+	}
+	for _, tab := range st.Tabs {
+		if tab.ID == "ext:41" && (tab.Shared || tab.Attached) {
+			t.Fatalf("expected ext:41 detached, got %+v", tab)
+		}
+	}
+
+	// Switching to "close" dispatches close_tab and synchronously drops ext:42 from BrowserStatus.
+	closeMode := ExtensionTabCloseActionClose
+	if _, err := mgr.UpdateConfig(ctx, ConfigPatch{ExtensionTabCloseAction: &closeMode}); err != nil {
+		t.Fatalf("UpdateConfig close: %v", err)
+	}
+	if err := mgr.CloseBrowserTab(ctx, "ext:42"); err != nil {
+		t.Fatalf("CloseBrowserTab close ext:42: %v", err)
+	}
+	st = mgr.BrowserStatus(ctx)
+	if len(st.Tabs) != 1 || st.Tabs[0].ID != "ext:41" {
+		t.Fatalf("expected only ext:41 remaining after close_tab, got %+v", st.Tabs)
+	}
+
+	mu.Lock()
+	gotCalls := append([]string(nil), calls...)
+	mu.Unlock()
+	if len(gotCalls) != 2 || gotCalls[0] != "detach_tab:41" || gotCalls[1] != "close_tab:42" {
+		t.Fatalf("unexpected extension RPC sequence: %v", gotCalls)
+	}
+
+	_ = cExt.Close()
+	<-done
 }

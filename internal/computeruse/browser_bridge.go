@@ -413,6 +413,18 @@ func (bb *browserBridge) CloseTab(ctx context.Context, rawTabID string) error {
 	}
 	cl := bb.clientForTab(rawTabID)
 	_, err = bb.callClient(ctx, cl, "close_tab", map[string]any{"tab_id": numID})
+	if err == nil && cl != nil {
+		targetID := "ext:" + rawTabID
+		cl.mu.Lock()
+		filtered := cl.tabs[:0]
+		for _, t := range cl.tabs {
+			if t.ID != targetID {
+				filtered = append(filtered, t)
+			}
+		}
+		cl.tabs = filtered
+		cl.mu.Unlock()
+	}
 	return err
 }
 
