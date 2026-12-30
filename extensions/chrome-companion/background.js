@@ -259,40 +259,29 @@ async function mountControlOverlay(tabId) {
     overlayTokens.set(tabId, token);
   }
   const source = buildOverlayMountScript(token);
-  try {
-    await chrome.debugger.sendCommand({ tabId }, 'Page.enable', {});
-  } catch {
-    // Best-effort.
-  }
-  try {
-    await chrome.debugger.sendCommand({ tabId }, 'Runtime.addBinding', { name: '__modexCompanionStop' });
-  } catch {
-    // Best-effort (may already be registered).
-  }
-  try {
-    await chrome.debugger.sendCommand({ tabId }, 'Runtime.addBinding', { name: '__modexCompanionPick' });
-  } catch {
-    // Best-effort (may already be registered).
-  }
+  const tasks = [
+    chrome.debugger.sendCommand({ tabId }, 'Page.enable', {}).catch(() => {}),
+    chrome.debugger.sendCommand({ tabId }, 'Runtime.addBinding', { name: '__modexCompanionStop' }).catch(() => {}),
+    chrome.debugger.sendCommand({ tabId }, 'Runtime.addBinding', { name: '__modexCompanionPick' }).catch(() => {}),
+  ];
   if (!overlayScriptIds.has(tabId)) {
-    try {
-      const added = await chrome.debugger.sendCommand(
-        { tabId },
-        'Page.addScriptToEvaluateOnNewDocument',
-        { source },
-      );
-      if (added && added.identifier) {
-        overlayScriptIds.set(tabId, added.identifier);
-      }
-    } catch {
-      // Best-effort.
-    }
+    tasks.push(
+      chrome.debugger
+        .sendCommand({ tabId }, 'Page.addScriptToEvaluateOnNewDocument', { source })
+        .then((added) => {
+          if (added && added.identifier) {
+            overlayScriptIds.set(tabId, added.identifier);
+          }
+        })
+        .catch(() => {}),
+    );
   }
-  try {
-    await chrome.debugger.sendCommand({ tabId }, 'Runtime.evaluate', { expression: source, silent: true });
-  } catch {
-    // Best-effort; navigation script will mount once ready.
-  }
+  tasks.push(
+    chrome.debugger
+      .sendCommand({ tabId }, 'Runtime.evaluate', { expression: source, silent: true })
+      .catch(() => {}),
+  );
+  await Promise.all(tasks);
   syncOverlayHeartbeat();
 }
 
@@ -510,24 +499,25 @@ async function ensureAttached(tabId, allowAutoAttach) {
     throw new Error(formatTabError(err, tabId));
   }
   attachedTabIds.add(tabId);
-  // Best-effort console/log/network domain enable so telemetry is available immediately.
-  try {
-    await chrome.debugger.sendCommand({ tabId }, 'Runtime.enable', {});
-    await chrome.debugger.sendCommand({ tabId }, 'Log.enable', {});
-    await chrome.debugger.sendCommand({ tabId }, 'Network.enable', {
-      maxTotalBufferSize: 0,
-      maxResourceBufferSize: 0,
-    });
-  } catch {
-    // Some pages temporarily block domain enable until navigation completes.
-  }
-  await mountControlOverlay(tabId);
+  // Best-effort console/log/network domain enable + overlay mount in parallel to minimize attach latency.
+  await Promise.all([
+    chrome.debugger.sendCommand({ tabId }, 'Runtime.enable', {}).catch(() => {}),
+    chrome.debugger.sendCommand({ tabId }, 'Log.enable', {}).catch(() => {}),
+    chrome.debugger
+      .sendCommand({ tabId }, 'Network.enable', {
+        maxTotalBufferSize: 0,
+        maxResourceBufferSize: 0,
+      })
+      .catch(() => {}),
+    mountControlOverlay(tabId).catch(() => {}),
+  ]);
   updateBadge();
   scheduleTabsSnapshot();
 }
 
 async function detachTab(tabId, reason = '') {
   sharedTabIds.delete(tabId);
+  openerByTabId.delete(tabId);
   prunePendingNetworkForTab(tabId);
   if (!attachedTabIds.has(tabId)) {
     overlayTokens.delete(tabId);
@@ -555,6 +545,7 @@ async function detachAllTabs() {
   const ids = Array.from(new Set([...sharedTabIds, ...attachedTabIds]));
   const wasAttached = Array.from(attachedTabIds);
   sharedTabIds.clear();
+  openerByTabId.clear();
   await Promise.all(
     wasAttached.map((tabId) => unmountControlOverlay(tabId).catch(() => {})),
   );
@@ -598,10 +589,33 @@ async function handleHostRequest(msg) {
       case 'attach_tab': {
         const tabId = Number(params.tab_id);
         if (!Number.isInteger(tabId) || tabId <= 0) throw new Error('invalid tab_id');
+        let addedShared = false;
         if (params.auto === false) {
+          let targetTab = null;
+          try {
+            targetTab = await chrome.tabs.get(tabId);
+          } catch (err) {
+            throw new Error(formatTabError(err, tabId));
+          }
+          const tabUrl = String(targetTab.url || targetTab.pendingUrl || '');
+          if (!isControllableUrl(tabUrl)) {
+            throw new Error('restricted_url: only http and https tabs can be attached');
+          }
+          if (!isDomainAllowed(tabUrl)) {
+            throw new Error(`domain_blocked: ${extractHost(tabUrl)} is blocked by Zero-Trust guard`);
+          }
           userStoppedUntil.delete(tabId);
+          if (!sharedTabIds.has(tabId)) {
+            sharedTabIds.add(tabId);
+            addedShared = true;
+          }
         }
-        await ensureAttached(tabId, params.auto !== false);
+        try {
+          await ensureAttached(tabId, params.auto !== false);
+        } catch (err) {
+          if (addedShared) sharedTabIds.delete(tabId);
+          throw err;
+        }
         const tab = await chrome.tabs.get(tabId);
         replyOk({
           tab_id: tabId,
@@ -611,6 +625,7 @@ async function handleHostRequest(msg) {
           attached: true,
           active: Boolean(tab.active),
         });
+        scheduleTabsSnapshot();
         return;
       }
       case 'detach_tab': {
@@ -685,12 +700,13 @@ async function handleHostRequest(msg) {
         const cdpMethod = String(params.method || '').trim();
         const cdpParams = params.params && typeof params.params === 'object' ? params.params : {};
         const hideOverlay = Boolean(params.hide_overlay);
+        const allowAutoAttach = params.auto_attach !== false;
         if (!Number.isInteger(tabId) || tabId <= 0) throw new Error('invalid tab_id');
         if (!cdpMethod) throw new Error('cdp method is required');
-        await ensureAttached(tabId, true);
+        await ensureAttached(tabId, allowAutoAttach);
         if (
           cdpMethod === 'Input.dispatchMouseEvent' &&
-          ['mousePressed', 'mouseReleased', 'mouseWheel'].includes(String(cdpParams.type || ''))
+          ['mousePressed', 'mouseWheel'].includes(String(cdpParams.type || ''))
         ) {
           await withTimeout(
             chrome.debugger

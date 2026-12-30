@@ -41,6 +41,7 @@ interface MessageBubbleProps {
   onToggleBookmark?: (msg: ChatMessage) => void;
   browserPreview?: TurnBrowserPreviewState | null;
   onOpenComputerView?: () => void;
+  onLoadTurnActivity?: (turnId: string) => void;
   onToast?: (text: string, isError?: boolean) => void;
 }
 
@@ -137,6 +138,7 @@ export const MessageBubble = memo(function MessageBubble({
   onToggleBookmark,
   browserPreview = null,
   onOpenComputerView,
+  onLoadTurnActivity,
   onToast,
 }: MessageBubbleProps) {
   const [copied, setCopied] = useState(false);
@@ -375,6 +377,8 @@ export const MessageBubble = memo(function MessageBubble({
         <ActivitySteps
           t={t}
           tools={msg.tools}
+          turnSummary={msg.turnSummary}
+          onLoadTurnActivity={onLoadTurnActivity}
           durationMs={msg.durationMs}
           detail={detail}
           streaming={msg.streaming}
@@ -384,7 +388,7 @@ export const MessageBubble = memo(function MessageBubble({
           onOpenComputerView={onOpenComputerView}
         />
       )}
-      {!hideActivity && !msg.streaming && !markdownText.trim() && msg.tools.length > 0 && (
+      {!hideActivity && !msg.streaming && !markdownText.trim() && (msg.tools.some((tool) => tool.kind !== 'agent') || Boolean(msg.turnSummary)) && (
         <div className="mx-empty-reply-hint" role="note">
           {t.emptyTurnNoTextHint}
         </div>

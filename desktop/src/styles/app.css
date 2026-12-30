@@ -439,6 +439,36 @@ textarea:focus-visible,
   justify-content: space-between;
 }
 
+.mx-section-toggle {
+  appearance: none;
+  background: transparent;
+  border: 0;
+  padding: 2px 4px 2px 0;
+  margin: 0;
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  color: inherit;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  border-radius: 6px;
+}
+
+.mx-section-toggle:hover:not(:disabled) {
+  color: var(--mx-text);
+}
+
+.mx-section-toggle:focus-visible {
+  outline: 2px solid var(--mx-accent);
+  outline-offset: 2px;
+}
+
+.mx-section-toggle:disabled {
+  cursor: default;
+}
+
 .mx-project-group {
   background: var(--mx-base);
   border: 1px solid var(--mx-hairline);
@@ -2700,6 +2730,8 @@ textarea:focus-visible,
 }
 
 .mx-browser-inline-card {
+  width: 100%;
+  max-width: 420px;
   margin-top: 6px;
   border-radius: 16px;
   background: var(--mx-surface-soft);
@@ -2822,6 +2854,7 @@ textarea:focus-visible,
 .mx-browser-inline-actions {
   display: flex;
   align-items: center;
+  justify-content: flex-start;
   gap: 8px;
   padding: 8px 10px;
 }

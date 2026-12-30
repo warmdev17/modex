@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/warmdev/modex/internal/diagnostic"
+	"github.com/warmdev/modex/internal/historycompact"
 )
 
 const (
@@ -39,8 +40,9 @@ type message struct {
 	Notice      *diagnostic.TurnNotice `json:"turn_notice,omitempty"`
 	Changes      []fileChange     `json:"changes,omitempty"`
 	Query        string           `json:"query,omitempty"`
-	Attachments  []attachmentMeta `json:"attachments,omitempty"`
-	ActivityItem map[string]any   `json:"activity_item,omitempty"`
+	Attachments  []attachmentMeta                `json:"attachments,omitempty"`
+	ActivityItem map[string]any                  `json:"activity_item,omitempty"`
+	TurnSummary  *historycompact.TurnSummaryData `json:"turn_summary,omitempty"`
 }
 
 type promptAnchor struct {
@@ -1301,6 +1303,10 @@ func cloneMessages(src []message) []message {
 		}
 		if m.ActivityItem != nil {
 			m.ActivityItem = cloneActivityItem(m.ActivityItem)
+		}
+		if m.TurnSummary != nil {
+			ts := *m.TurnSummary
+			m.TurnSummary = &ts
 		}
 		out[i] = m
 	}

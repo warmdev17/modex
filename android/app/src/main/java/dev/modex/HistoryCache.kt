@@ -43,14 +43,44 @@ internal fun resolveOlderPromptAnchor(
     nextCursor.isNotBlank() && (anchor.id.isBlank() || mergedEntries.none { it.id == anchor.id })
 }
 
+internal data class PromptIndexEntry(
+    val id: String,
+    val turnId: String,
+    val preview: String,
+    val cursor: String,
+)
+
+internal fun readPromptIndex(raw: JSONArray?): List<PromptIndexEntry> {
+    if (raw == null || raw.length() == 0) return emptyList()
+    val limit = minOf(raw.length(), 500)
+    val out = ArrayList<PromptIndexEntry>(limit)
+    for (i in 0 until limit) {
+        val obj = raw.optJSONObject(i) ?: continue
+        val cursorRaw = obj.opt("cursor") as? String ?: ""
+        val cursor = if (cursorRaw.any { it.isISOControl() }) "" else cursorRaw.trim().take(8192)
+        val idRaw = obj.opt("id") as? String ?: ""
+        val id = if (idRaw.any { it.isISOControl() }) "" else idRaw.trim().take(512)
+        val turnRaw = obj.opt("turn_id") as? String ?: ""
+        val turnId = if (turnRaw.any { it.isISOControl() }) "" else turnRaw.trim().take(512)
+        val preview = (obj.opt("preview") as? String)?.trim().orEmpty().take(512)
+        if (id.isBlank() && turnId.isBlank() && preview.isBlank()) continue
+        out += PromptIndexEntry(id = id, turnId = turnId, preview = preview, cursor = cursor)
+    }
+    return out
+}
+
 internal data class PromptJumpState(
     val anchor: PromptAnchor? = null,
     val jumpedMessages: List<ChatEntry>? = null,
     val jumpedHasOlderHistory: Boolean = false,
+    val hasNewerHistory: Boolean = false,
     val loading: Boolean = false,
+    val loadingNewer: Boolean = false,
     val scrollGeneration: Int = 0,
     val scrollTargetId: String = "",
+    val promptIndex: List<PromptIndexEntry> = emptyList(),
     val onJump: (PromptAnchor) -> Unit = {},
+    val onLoadNewer: () -> Unit = {},
     val onReturnToLatest: () -> Unit = {},
 ) {
     val active: Boolean get() = jumpedMessages != null
@@ -61,13 +91,19 @@ internal data class CachedHistory(
     val cursor: String,
     val revision: String,
     val promptAnchor: PromptAnchor? = null,
+    val afterCursor: String = "",
+    val promptIndex: List<PromptIndexEntry> = emptyList(),
 ) {
-    fun toJson() = JSONObject().put("messages", JSONArray().apply { entries.forEach { put(it.toJson()) } }).put("cursor", cursor).put("revision", revision)
+    fun toJson() = JSONObject()
+        .put("messages", JSONArray().apply { entries.forEach { put(it.toJson()) } })
+        .put("cursor", cursor)
+        .put("revision", revision)
+        .put("after_cursor", afterCursor)
 }
 
 internal const val MAX_HISTORY_BACKFILL_PAGES = 8
 
-private val COLLAPSED_ACTIVITY_HISTORY_ROLES = setOf("reasoning", "command", "web", "file_change", "agent_activity")
+private val COLLAPSED_ACTIVITY_HISTORY_ROLES = setOf("reasoning", "command", "web", "file_change", "agent_activity", "turn_summary")
 
 internal fun countVisibleConversationEntries(entries: List<ChatEntry>): Int =
     entries.count { it.role !in COLLAPSED_ACTIVITY_HISTORY_ROLES }
@@ -249,6 +285,19 @@ private fun preserveCachedTiming(previous: List<ChatEntry>, incoming: List<ChatE
         )
     }
     return result
+}
+
+internal fun resolveMergedJumpCursor(
+    jumpEntries: List<ChatEntry>,
+    jumpCursor: String,
+    jumpAfterCursor: String,
+    visibleEntries: List<ChatEntry>,
+    visibleCursor: String,
+): String {
+    if (jumpAfterCursor.isBlank()) return jumpCursor
+    val visFirstId = visibleEntries.firstOrNull { it.role != "agent_activity" && it.id.isNotBlank() }?.id
+    val jumpCoversVisStart = visFirstId == null || jumpEntries.any { it.id == visFirstId }
+    return if (jumpCoversVisStart) jumpCursor else visibleCursor
 }
 
 internal fun mergeHistoryEntries(older: List<ChatEntry>, newer: List<ChatEntry>): List<ChatEntry> {

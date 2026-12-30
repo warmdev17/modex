@@ -273,6 +273,36 @@ func serveAgentChatsWithHostOptions(ctx context.Context, in io.Reader, out io.Wr
 	_, _ = cuMgr.StartIPC()
 	_, _ = cuMgr.StartBrowserBridge()
 	defer cuMgr.Close()
+	browserTracker := newTurnBrowserTrackerWithLiveness(
+		func(threadID string) bool {
+			if coord != nil {
+				if snap, ok := coord.Snapshot(threadID); ok && snap.Phase != execution.PhaseIdle {
+					return true
+				}
+			}
+			for _, a := range reg.Adapters() {
+				if checker, ok := a.(interface{ IsThreadBusy(string) bool }); ok && checker.IsThreadBusy(threadID) {
+					return true
+				}
+			}
+			return false
+		},
+		func() int {
+			if coord == nil {
+				return -1
+			}
+			return coord.ActiveCount()
+		},
+	)
+	resolveTrackerThreadID := func(raw json.RawMessage) string {
+		tid := extractTurnThreadID(raw)
+		if convs != nil && strings.HasPrefix(tid, "conv_") {
+			if wireID, _, found := convs.ResolveThreadID(tid); found && wireID != "" {
+				return wireID
+			}
+		}
+		return tid
+	}
 	if coord != nil {
 		coord.SetDrainGate(dc.IsDraining, func() (func(), error) {
 			return dc.Admit("turn/start", nil)
@@ -411,6 +441,17 @@ func serveAgentChatsWithHostOptions(ctx context.Context, in io.Reader, out io.Wr
 			notifyEmit := wrappedEmit
 			wrappedEmit = func(method string, params json.RawMessage) {
 				notifyEmit(method, params)
+				if method == "item/started" || method == "item/completed" {
+					if itemEventUsesComputerTools(params) {
+						browserTracker.MarkThreadUsedBrowser(extractTurnThreadID(params))
+					}
+				}
+				if method == "turn/completed" {
+					shouldRelease := browserTracker.MarkTurnEnded(extractTurnThreadID(params))
+					if cuMgr != nil && (shouldRelease || (cuMgr.HasAgentControlledBrowserTabs() && coord != nil && coord.ActiveCount() == 0)) {
+						go cuMgr.ReleaseAgentBrowserControl(context.Background(), "turn completed")
+					}
+				}
 				if method == "turn/completed" || method == "decision/resolved" || method == "orchestrator/run/updated" || method == "orchestrator/run/deleted" {
 					dc.NotifyChange()
 				}
@@ -421,15 +462,20 @@ func serveAgentChatsWithHostOptions(ctx context.Context, in io.Reader, out io.Wr
 		}
 		if cmd.ID == supervisor.AttachmentCommandID && cmd.Method == "client/attached" {
 			var p struct {
-				CLISSH bool `json:"cli_ssh"`
+				CLISSH   bool  `json:"cli_ssh"`
+				Attached *bool `json:"attached"`
 			}
-			if json.Unmarshal(cmd.Params, &p) == nil && p.CLISSH {
-				for _, a := range reg.Adapters() {
-					if native, ok := a.(runtime.NativeCLIAdapter); ok {
-						native.ReleaseNativeCLIs()
+			if json.Unmarshal(cmd.Params, &p) == nil {
+				if p.CLISSH {
+					for _, a := range reg.Adapters() {
+						if native, ok := a.(runtime.NativeCLIAdapter); ok {
+							native.ReleaseNativeCLIs()
+						}
 					}
+					dc.NotifyChange()
+				} else if p.Attached != nil && !*p.Attached && cuMgr != nil {
+					cuMgr.SetStream(false, true)
 				}
-				dc.NotifyChange()
 			}
 		}
 		release, admitErr := dc.Admit(cmd.Method, cmd.Params)
@@ -452,6 +498,7 @@ func serveAgentChatsWithHostOptions(ctx context.Context, in io.Reader, out io.Wr
 		if bridge.IsGitMethod(cmd.Method) {
 			return handleGitCommandWithDeps(ctx, gitDeps, cmd)
 		}
+		var startedThreadID string
 		if cmd.Method == "turn/start" || cmd.Method == "turn/steer" {
 			if lowered, lerr := lowerStructuredPromptParams(cmd.Params); lerr != nil {
 				return nil, lerr
@@ -459,9 +506,19 @@ func serveAgentChatsWithHostOptions(ctx context.Context, in io.Reader, out io.Wr
 				cmd.Params = lowered
 			}
 			cmd.Params = injectBrowserTabReferences(cuMgr, cmd.Params)
+			startedThreadID = resolveTrackerThreadID(cmd.Params)
+			browserTracker.MarkTurnStarted(startedThreadID, promptRequestsBrowserControl(cmd.Params))
+		}
+		if cmd.Method == "turn/interrupt" && cuMgr != nil {
+			if browserTracker.MarkTurnEnded(resolveTrackerThreadID(cmd.Params)) {
+				go cuMgr.ReleaseAgentBrowserControl(context.Background(), "turn interrupted")
+			}
 		}
 		enricher.ObserveCommand(cmd)
 		res, callErr := handler(ctx, cmd, wrappedEmit)
+		if cmd.Method == "turn/start" && callErr != nil && startedThreadID != "" {
+			browserTracker.MarkTurnFailed(startedThreadID)
+		}
 		enricher.ObserveResult(cmd, res, callErr)
 		if cmd.Method == "cli/native/end" {
 			dc.NotifyChange()
@@ -726,7 +783,7 @@ func runtimeRegistryHandlerWithAccountsOrchestrator(
 		if resolvedThreadID != "" && scope.ThreadID == "" {
 			scope.ThreadID = resolvedThreadID
 		}
-		if cmd.Method == "threads/read" && ao != nil && scope.ThreadID != "" {
+		if (cmd.Method == "threads/read" || cmd.Method == "threads/turn_activity") && ao != nil && scope.ThreadID != "" {
 			if rewritten := normalizeOrchStepReadWorkspace(cmd.Params, scope.ThreadID, ao); rewritten != nil {
 				cmd.Params = rewritten
 			}

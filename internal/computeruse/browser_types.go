@@ -64,12 +64,20 @@ type BrowserConnectResult struct {
 	Browser           BrowserStatus `json:"browser"`
 }
 
+// BrowserObserveOptions configures DOM snapshot and screenshot capture behavior.
+type BrowserObserveOptions struct {
+	IncludeScreenshot bool   `json:"include_screenshot,omitempty"`
+	FullText          bool   `json:"full_text,omitempty"`
+	Selector          string `json:"selector,omitempty"`
+}
+
 // BrowserElementRef maps a compact @eN snapshot handle to normalized (0..1000) and pixel coordinates.
 type BrowserElementRef struct {
 	Ref     string `json:"ref"`
 	Role    string `json:"role"`
 	Name    string `json:"name"`
 	Value   string `json:"value,omitempty"`
+	Href    string `json:"href,omitempty"`
 	NewTab  bool   `json:"new_tab,omitempty"`
 	Context string `json:"context,omitempty"`
 	X       int    `json:"x"`        // pixel left
@@ -306,6 +314,7 @@ type BrowserStatus struct {
 	ExtensionClients    int                `json:"extension_clients"`
 	ActiveTabID         string             `json:"active_tab_id,omitempty"`
 	ViewSource          string             `json:"view_source"`
+	Frozen              bool               `json:"frozen,omitempty"`
 	Tabs                []BrowserTab       `json:"tabs"`
 	PersistentProfile   bool               `json:"persistent_profile"`
 	ProfileExists       bool               `json:"profile_exists"`

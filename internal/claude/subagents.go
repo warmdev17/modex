@@ -13,6 +13,7 @@ import (
 
 	"github.com/warmdev/modex/internal/bridge"
 	"github.com/warmdev/modex/internal/execution"
+	"github.com/warmdev/modex/internal/historycompact"
 )
 
 const (
@@ -1259,6 +1260,35 @@ func (r *Router) handleSubagentCommand(ctx context.Context, cmd bridge.Command, 
 		threadMap := r.subagentThreadMapLocked(c, sub)
 		r.mu.Unlock()
 		return map[string]any{"thread": threadMap}, true, nil
+
+	case "threads/turn_activity":
+		var turnID string
+		if raw, ok := p["turn_id"]; ok {
+			_ = json.Unmarshal(raw, &turnID)
+		}
+		turnID = strings.TrimSpace(turnID)
+		if turnID == "" {
+			return nil, true, errors.New("turn_id is required")
+		}
+		r.syncTranscriptFromDisk(c)
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		sub := r.findSubagentByToolOrTaskLocked(c, toolUseID, "")
+		if sub == nil {
+			return nil, true, errors.New("Claude Code subagent not found")
+		}
+		items := claudeMessagesToCompactItems(sub.messages)
+		turns := historycompact.PartitionTurns(items)
+		start, end, ok := historycompact.FindTurnActivityIndices(turns, items, turnID)
+		work := []message{}
+		if ok {
+			for _, m := range sub.messages[start:end] {
+				if historycompact.IsCollapsibleWorkRole(m.Role) {
+					work = append(work, cloneSingleMessage(m))
+				}
+			}
+		}
+		return map[string]any{"thread_id": subID, "turn_id": turnID, "messages": work}, true, nil
 
 	case "threads/read":
 		include := false

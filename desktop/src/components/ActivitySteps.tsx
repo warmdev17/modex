@@ -8,11 +8,13 @@ import { renderHighlightedText } from '../lib/highlightMatches';
 import { DEFAULT_VISIBLE_FINISHED_SUBAGENTS, formatWorkDuration } from '../lib/parsers';
 import { findNormalizedMatchRanges } from '../lib/searchNormalize';
 import { formatTurnActivityHeadline } from '../lib/turnActivity';
-import type { DetailLevel, ToolEvent } from '../lib/types';
+import type { DetailLevel, ToolEvent, TurnSummaryMeta } from '../lib/types';
 
 interface ActivityStepsProps {
   t: Dict;
   tools: ToolEvent[];
+  turnSummary?: TurnSummaryMeta;
+  onLoadTurnActivity?: (turnId: string) => void;
   durationMs?: number;
   detail?: DetailLevel;
   streaming?: boolean;
@@ -403,6 +405,8 @@ export function TurnActivityTimeline({
 export function ActivitySteps({
   t,
   tools,
+  turnSummary,
+  onLoadTurnActivity,
   durationMs,
   streaming,
   searchQuery = '',
@@ -413,7 +417,16 @@ export function ActivitySteps({
   const [expanded, setExpanded] = useState(false);
   const trimmedSearchQuery = searchQuery.trim();
 
-  const summary = useMemo(() => formatTurnActivityHeadline(tools, t), [tools, t]);
+  const summary = useMemo(() => {
+    if (tools.length === 0 && turnSummary) {
+      return {
+        leadKind: turnSummary.leadKind,
+        headline: turnSummary.headline || `${turnSummary.totalSteps} steps`,
+        failedCount: turnSummary.failedCount,
+      };
+    }
+    return formatTurnActivityHeadline(tools, t);
+  }, [tools, turnSummary, t]);
   const hasToolSearchMatch = useMemo(() => {
     if (!trimmedSearchQuery) return false;
     return tools.some(
@@ -429,20 +442,30 @@ export function ActivitySteps({
     }
   }, [hasToolSearchMatch, searchActive, trimmedSearchQuery]);
 
-  if (tools.length === 0) return null;
+  if (tools.length === 0 && !turnSummary) return null;
 
   const anyRunning = tools.some((x) => x.status === 'running');
   const activeTool = [...tools].reverse().find((x) => x.status === 'running');
   const showLive = Boolean(streaming && anyRunning);
-  const formattedTotalDur = !showLive && durationMs && durationMs >= 50 ? formatWorkDuration(durationMs) : '';
+  const resolvedDurationMs = durationMs ?? turnSummary?.durationMs;
+  const formattedTotalDur = !showLive && resolvedDurationMs && resolvedDurationMs >= 50 ? formatWorkDuration(resolvedDurationMs) : '';
   const liveLabel = activeTool?.title || KIND_LABELS[activeTool?.kind ?? 'thought'];
+  const stepCountBadge = tools.length > 0 ? tools.length : (turnSummary?.totalSteps ?? 0);
+
+  const handleToggleExpand = () => {
+    const next = !expanded;
+    setExpanded(next);
+    if (next && tools.length === 0 && turnSummary && !turnSummary.loaded && !turnSummary.loading && turnSummary.turnId && onLoadTurnActivity) {
+      onLoadTurnActivity(turnSummary.turnId);
+    }
+  };
 
   return (
     <div className="mx-steps-card">
       <button
         type="button"
         className="mx-steps-summary"
-        onClick={() => setExpanded((v) => !v)}
+        onClick={handleToggleExpand}
         aria-expanded={expanded}
       >
         {showLive ? (
@@ -493,7 +516,7 @@ export function ActivitySteps({
           </span>
         )}
         <span className="tabular" style={{ fontSize: 11, color: 'var(--mx-subtext)', opacity: 0.72, flexShrink: 0 }}>
-          {tools.length}
+          {stepCountBadge}
         </span>
         {browserPreview && (browserPreview.steps[browserPreview.steps.length - 1]?.thumbnail_base64 || browserPreview.latestAction.thumbnail_base64) && (
           <span className="mx-browser-summary-thumb" aria-hidden="true">
@@ -556,12 +579,32 @@ export function ActivitySteps({
             </div>
           )}
           {expanded && (
-            <TurnActivityTimeline
-              t={t}
-              tools={tools}
-              searchQuery={searchQuery}
-              searchActive={searchActive}
-            />
+            tools.length > 0 ? (
+              <TurnActivityTimeline
+                t={t}
+                tools={tools}
+                searchQuery={searchQuery}
+                searchActive={searchActive}
+              />
+            ) : turnSummary?.loading ? (
+              <div role="status" aria-busy="true" style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '10px 12px', color: 'var(--mx-subtext)', fontSize: 12 }}>
+                <Loader2 size={13} className="mx-spin" aria-hidden="true" />
+                <span>{t.loadingTurnActivity}</span>
+              </div>
+            ) : turnSummary?.loadError ? (
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, padding: '10px 12px', fontSize: 12 }}>
+                <span style={{ color: 'var(--mx-danger)' }}>{turnSummary.loadError}</span>
+                {onLoadTurnActivity && turnSummary.turnId && (
+                  <button
+                    type="button"
+                    className="mx-btn mx-btn-sm mx-btn-outlined"
+                    onClick={() => onLoadTurnActivity(turnSummary.turnId)}
+                  >
+                    {t.retryTurnActivity}
+                  </button>
+                )}
+              </div>
+            ) : null
           )}
         </div>
       </div>
@@ -733,7 +776,6 @@ export function LiveTurnActivity({
                 <button
                   type="button"
                   className="mx-btn mx-btn-sm mx-btn-primary"
-                  style={{ flex: 1 }}
                   onClick={onTakeOverComputer}
                 >
                   <span>{t.computerTakeOver}</span>

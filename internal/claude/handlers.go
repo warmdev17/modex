@@ -2,10 +2,8 @@ package claude
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -13,6 +11,7 @@ import (
 	"time"
 
 	"github.com/warmdev/modex/internal/execution"
+	"github.com/warmdev/modex/internal/historycompact"
 	"github.com/warmdev/modex/internal/hoststate"
 )
 
@@ -232,12 +231,20 @@ func (r *Router) handleThreadRead(ctx context.Context, c *chat, p map[string]jso
 	}
 
 	limit := 0
+	_, hasCursor := p["cursor"]
 	if raw, ok := p["limit"]; ok {
 		if json.Unmarshal(raw, &limit) != nil || limit < 1 || limit > 50 {
 			return nil, true, errors.New("history limit must be 1..50")
 		}
-	} else if _, ok := p["cursor"]; ok {
+	} else if hasCursor {
 		return nil, true, errors.New("history cursor requires limit")
+	}
+	viewRaw, hasView := p["view"]
+	idxRaw, hasIdx := p["include_prompt_index"]
+	afterRaw, hasAfter := p["after_cursor"]
+	view, includePromptIndex, afterCursor, err := historycompact.ParseReadOptions(viewRaw, idxRaw, afterRaw, hasView, hasIdx, hasAfter, hasCursor, limit > 0)
+	if err != nil {
+		return nil, true, err
 	}
 	var cursor string
 	if raw, ok := p["cursor"]; ok && string(raw) != "null" {
@@ -275,20 +282,10 @@ func (r *Router) handleThreadRead(ctx context.Context, c *chat, p map[string]jso
 		}
 	}
 
+	compactItems := claudeMessagesToCompactItems(msgs)
 	var revision string
 	if limit > 0 {
-		h := sha256.New()
-		h.Write([]byte("cc-history-v1\x00"))
-		if c.active != "" {
-			h.Write([]byte("active:1\x00"))
-		} else {
-			h.Write([]byte("active:0\x00"))
-		}
-		h.Write([]byte(string(phase)))
-		h.Write([]byte{0})
-		b, _ := json.Marshal(msgs)
-		h.Write(b)
-		revision = fmt.Sprintf("%x", h.Sum(nil))
+		revision = historycompact.FastRevision("cc-history-v2", view, c.active != "", string(phase), compactItems, "")
 	}
 
 	var activeElapsedMs *int64
@@ -305,6 +302,40 @@ func (r *Router) handleThreadRead(ctx context.Context, c *chat, p map[string]jso
 				break
 			}
 		}
+	}
+
+	if view == "compact" {
+		turns := historycompact.PartitionTurns(compactItems)
+		startTurn, endTurn, nextCursor, nextAfterCursor, sliceErr := historycompact.SliceTurns(turns, len(msgs), limit, cursor, afterCursor)
+		if sliceErr != nil {
+			return nil, true, sliceErr
+		}
+		pageMsgs := compactClaudeTurns(msgs, compactItems, turns[startTurn:endTurn], c.active)
+		if cursor == "" && afterCursor == "" && startTurn > 0 {
+			if carried := carryOlderAgentActivities(msgs, turns[startTurn].Start); len(carried) > 0 {
+				pageMsgs = append(carried, pageMsgs...)
+			}
+		}
+		result := map[string]any{"thread": r.threadMapLocked(c), "messages": pageMsgs}
+		execution.AnnotateReadResult(result, c.active != "", c.active, activeElapsedMs, phase)
+		if limit > 0 {
+			result["history_revision"] = revision
+			result["next_cursor"] = nil
+			result["after_cursor"] = nil
+			if nextCursor != "" {
+				result["next_cursor"] = nextCursor
+				if anchor := historycompact.PromptAnchorBeforeTurn(turns, startTurn); anchor != nil {
+					result["prompt_anchor"] = anchor
+				}
+			}
+			if nextAfterCursor != "" {
+				result["after_cursor"] = nextAfterCursor
+			}
+		}
+		if includePromptIndex {
+			result["prompt_index"] = historycompact.BuildPromptIndex(turns, historycompact.DefaultMaxPromptIndex)
+		}
+		return result, true, nil
 	}
 
 	end := len(msgs)
@@ -336,6 +367,10 @@ func (r *Router) handleThreadRead(ctx context.Context, c *chat, p map[string]jso
 				result["prompt_anchor"] = anchor
 			}
 		}
+	}
+	if includePromptIndex {
+		turns := historycompact.PartitionTurns(compactItems)
+		result["prompt_index"] = historycompact.BuildPromptIndex(turns, historycompact.DefaultMaxPromptIndex)
 	}
 	return result, true, nil
 }

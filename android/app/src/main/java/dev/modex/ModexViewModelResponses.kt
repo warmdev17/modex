@@ -95,6 +95,27 @@ internal fun ModexViewModel.applyResponseFrame(
         agentConversation.result(id, response.result)
         return
     }
+    if (operation.first == "threads/turn_activity") {
+        val req = turnActivityRequests.remove(id) ?: return
+        val cacheKey = "${req.first}\u0000${req.second}"
+        loadingTurnActivityKeys = loadingTurnActivityKeys - cacheKey
+        if (!connected || req.first != selected || ownedThread != selected) return
+        if (response.hasError || response.result == null) {
+            turnActivityErrors = turnActivityErrors + (cacheKey to response.errorMessage.ifBlank { trNow("Failed to load turn activity", "Không tải được hoạt động lượt chạy") })
+            return
+        }
+        val entries = readChat(response.result.optJSONArray("messages") ?: JSONArray())
+        val updated = LinkedHashMap<String, List<ChatEntry>>(loadedTurnActivities)
+        updated.remove(cacheKey)
+        updated[cacheKey] = entries
+        while (updated.size > 40) {
+            val oldest = updated.keys.firstOrNull() ?: break
+            updated.remove(oldest)
+        }
+        loadedTurnActivities = updated
+        turnActivityErrors = turnActivityErrors - cacheKey
+        return
+    }
     if (operation.first == "threads/list" && !backendCapabilities.runtimeRouting && (listRequests.remove(id) != listGeneration || !connected)) return
     val projListGen = if (operation.first == "projects/list") projectListRequests.remove(id) else null
     if (operation.first == "projects/list" && (projListGen != projectsListGeneration || !connected)) return
@@ -414,7 +435,7 @@ private fun ModexViewModel.applyResponseError(
     }
     if (operation.first == "threads/read") {
         val staleJump = historyRequest != null &&
-            (historyRequest.mode == HistoryMode.JUMP || historyRequest.mode == HistoryMode.JUMP_OLDER) &&
+            (historyRequest.mode == HistoryMode.JUMP || historyRequest.mode == HistoryMode.JUMP_OLDER || historyRequest.mode == HistoryMode.JUMP_NEWER) &&
             historyRequest.jumpGeneration != jumpGeneration
         syncHistoryLoadingFlagsImpl()
         if (staleJump) return
@@ -863,7 +884,7 @@ private fun ModexViewModel.applyResponseSuccess(
         "threads/read" -> {
             val request = historyRequest ?: return false
             syncHistoryLoadingFlagsImpl()
-            if ((request.mode == HistoryMode.JUMP || request.mode == HistoryMode.JUMP_OLDER) && request.jumpGeneration != jumpGeneration) {
+            if ((request.mode == HistoryMode.JUMP || request.mode == HistoryMode.JUMP_OLDER || request.mode == HistoryMode.JUMP_NEWER) && request.jumpGeneration != jumpGeneration) {
                 return false
             }
             if (!result.has("history_revision")) {
@@ -883,14 +904,48 @@ private fun ModexViewModel.applyResponseSuccess(
             val entries = readChat(result.optJSONArray("messages") ?: JSONArray())
             entries.forEach { entry -> entry.agentActivity?.targets?.forEach { rememberSubagentIdImpl(it.id) } }
             val cursor = result.optCleanString("next_cursor", trim = false)
+            val afterCursor = result.optCleanString("after_cursor", trim = false)
             val historyRevision = result.optCleanString("history_revision", trim = false)
             val incomingAnchor = readPromptAnchor(result.optJSONObject("prompt_anchor"))
+            val hasPromptIndex = result.has("prompt_index")
+            val incomingPromptIndex = if (hasPromptIndex) readPromptIndex(result.optJSONArray("prompt_index")) else emptyList()
+            fun historiesOverlap(a: List<ChatEntry>, b: List<ChatEntry>): Boolean {
+                if (a.isEmpty() || b.isEmpty()) return false
+                val bIds = HashSet<String>(b.size)
+                b.forEach { if (it.id.isNotBlank() && it.role != "agent_activity") bIds.add(it.id) }
+                return a.any { it.id.isNotBlank() && it.role != "agent_activity" && it.id in bIds }
+            }
             when (request.mode) {
                 HistoryMode.JUMP -> {
-                    jumpedHistory = CachedHistory(entries, cursor, historyRevision, incomingAnchor)
+                    val vis = visibleHistory
+                    if (backendCapabilities.compactHistory && (afterCursor.isBlank() || (vis != null && historiesOverlap(entries, vis.entries)))) {
+                        val merged = mergeHistoryEntries(entries, vis?.entries.orEmpty())
+                        val nextVisCursor = resolveMergedJumpCursor(
+                            jumpEntries = entries,
+                            jumpCursor = cursor,
+                            jumpAfterCursor = afterCursor,
+                            visibleEntries = vis?.entries.orEmpty(),
+                            visibleCursor = vis?.cursor.orEmpty(),
+                        )
+                        val page = CachedHistory(merged, nextVisCursor, "", resolveOlderPromptAnchor(incomingAnchor, vis?.promptAnchor, nextVisCursor, merged), afterCursor = "", promptIndex = sessionPromptIndex)
+                            .also { historyCache.remember(selected, it) }
+                        visibleHistory = page
+                        hasOlderHistory = page.cursor.isNotBlank()
+                        latestPromptAnchor = page.promptAnchor
+                        jumpedHistory = null
+                        sessions.loadHistory(selected, page.entries, busy, -1, activeTurnId, null, "")
+                        jumpedScrollTargetId = request.jumpTargetId
+                        jumpedScrollGeneration++
+                        error = ""
+                        return false
+                    }
+                    jumpedHistory = CachedHistory(entries, cursor, historyRevision, incomingAnchor, afterCursor = afterCursor)
                     jumpedScrollTargetId = request.jumpTargetId
                     jumpedScrollGeneration++
                     error = ""
+                    if (shouldAutoBackfillHistory(entries, cursor, request.backfillRemaining)) {
+                        loadHistoryImpl(older = true, backfillRemaining = request.backfillRemaining - 1)
+                    }
                     return false
                 }
                 HistoryMode.JUMP_OLDER -> {
@@ -911,7 +966,33 @@ private fun ModexViewModel.applyResponseSuccess(
                     }
                     return false
                 }
+                HistoryMode.JUMP_NEWER -> {
+                    val currentJump = jumpedHistory ?: return false
+                    if (currentJump.afterCursor != request.cursor || afterCursor == request.cursor) {
+                        return false
+                    }
+                    val mergedJump = mergeHistoryEntries(currentJump.entries, entries)
+                    val vis = visibleHistory
+                    if (afterCursor.isBlank() || (vis != null && historiesOverlap(mergedJump, vis.entries))) {
+                        val unified = mergeHistoryEntries(mergedJump, vis?.entries.orEmpty())
+                        val nextVisCursor = currentJump.cursor
+                        val page = CachedHistory(unified, nextVisCursor, "", currentJump.promptAnchor ?: vis?.promptAnchor, afterCursor = "", promptIndex = sessionPromptIndex)
+                            .also { historyCache.remember(selected, it) }
+                        visibleHistory = page
+                        hasOlderHistory = page.cursor.isNotBlank()
+                        latestPromptAnchor = page.promptAnchor
+                        jumpedHistory = null
+                        sessions.loadHistory(selected, page.entries, busy, -1, activeTurnId, null, "")
+                    } else {
+                        jumpedHistory = currentJump.copy(entries = mergedJump, afterCursor = afterCursor)
+                    }
+                    error = ""
+                    return false
+                }
                 HistoryMode.LATEST, HistoryMode.OLDER -> {
+                    if (request.mode == HistoryMode.LATEST && hasPromptIndex) {
+                        sessionPromptIndex = incomingPromptIndex
+                    }
                     // Do not replace newer streamed items with an older history snapshot.
                     val changed = request.activity != sessions.activityVersion(selected)
                     val page = if (request.mode == HistoryMode.LATEST) {

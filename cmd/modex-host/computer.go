@@ -11,11 +11,278 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/warmdev/modex/internal/bridge"
 	"github.com/warmdev/modex/internal/computeruse"
 	"github.com/warmdev/modex/internal/extensions"
 )
+
+var computerToolKeywords = []string{
+	"modex-computer",
+	"[modex browser target]",
+	"[modex picked element]",
+	"browser_observe",
+	"browser_click",
+	"browser_type",
+	"browser_key",
+	"browser_scroll",
+	"browser_navigate",
+	"browser_wait",
+	"browser_select",
+	"browser_fill_form",
+	"browser_upload",
+	"browser_console",
+	"browser_network",
+	"browser_tabs",
+	"browser_open",
+	"computer_observe",
+	"computer_click",
+	"computer_type",
+	"computer_key",
+	"computer_scroll",
+	"computer_start_sandbox",
+	"computer_launch_app",
+	"computer_request_takeover",
+	"computer_status",
+	"computer_clipboard",
+}
+
+func extractTurnThreadID(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var p struct {
+		ThreadIDSnake  string `json:"thread_id"`
+		ThreadIDCamel  string `json:"threadId"`
+		SessionIDSnake string `json:"session_id"`
+		SessionIDCamel string `json:"sessionId"`
+	}
+	if json.Unmarshal(raw, &p) != nil {
+		return ""
+	}
+	for _, s := range []string{p.ThreadIDSnake, p.ThreadIDCamel, p.SessionIDSnake, p.SessionIDCamel} {
+		if t := strings.TrimSpace(s); t != "" {
+			return t
+		}
+	}
+	return ""
+}
+
+func payloadUsesComputerTools(raw json.RawMessage) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	low := strings.ToLower(string(raw))
+	for _, kw := range computerToolKeywords {
+		if strings.Contains(low, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func promptRequestsBrowserControl(raw json.RawMessage) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	var p struct {
+		Text       string `json:"text"`
+		References []struct {
+			Kind string `json:"kind"`
+		} `json:"references"`
+	}
+	if json.Unmarshal(raw, &p) == nil {
+		low := strings.ToLower(p.Text)
+		if strings.Contains(low, "[modex browser target]") || strings.Contains(low, "[modex picked element]") {
+			return true
+		}
+		if browserTabMentionRe.MatchString(p.Text) {
+			return true
+		}
+		for _, ref := range p.References {
+			if ref.Kind == "browser_tab" {
+				return true
+			}
+		}
+		return false
+	}
+	low := strings.ToLower(string(raw))
+	return strings.Contains(low, "[modex browser target]") || strings.Contains(low, "[modex picked element]")
+}
+
+func itemEventUsesComputerTools(raw json.RawMessage) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	var env struct {
+		Item json.RawMessage `json:"item"`
+	}
+	if json.Unmarshal(raw, &env) != nil || len(env.Item) == 0 || strings.TrimSpace(string(env.Item)) == "null" {
+		return payloadUsesComputerTools(raw)
+	}
+	var itemMeta struct {
+		Type string `json:"type"`
+	}
+	if json.Unmarshal(env.Item, &itemMeta) == nil {
+		switch strings.ToLower(strings.TrimSpace(itemMeta.Type)) {
+		case "usermessage", "agentmessage", "reasoning":
+			return false
+		}
+	}
+	return payloadUsesComputerTools(env.Item)
+}
+
+const staleTurnPruneGrace = 2 * time.Second
+
+type turnBrowserTracker struct {
+	mu              sync.Mutex
+	activeThreads   map[string]time.Time
+	browserThreads  map[string]bool
+	isThreadBusy    func(string) bool
+	activeTurnCount func() int
+	nowFn           func() time.Time
+}
+
+func newTurnBrowserTracker() *turnBrowserTracker {
+	return newTurnBrowserTrackerWithLiveness(nil, nil)
+}
+
+func newTurnBrowserTrackerWithLiveness(isThreadBusy func(string) bool, activeTurnCount func() int) *turnBrowserTracker {
+	return &turnBrowserTracker{
+		activeThreads:   make(map[string]time.Time),
+		browserThreads:  make(map[string]bool),
+		isThreadBusy:    isThreadBusy,
+		activeTurnCount: activeTurnCount,
+		nowFn:           time.Now,
+	}
+}
+
+func (t *turnBrowserTracker) now() time.Time {
+	if t.nowFn != nil {
+		return t.nowFn()
+	}
+	return time.Now()
+}
+
+func (t *turnBrowserTracker) MarkTurnStarted(threadID string, usesBrowser bool) {
+	if threadID == "" {
+		return
+	}
+	t.mu.Lock()
+	t.activeThreads[threadID] = t.now()
+	if usesBrowser {
+		t.browserThreads[threadID] = true
+	}
+	t.mu.Unlock()
+}
+
+func (t *turnBrowserTracker) MarkThreadUsedBrowser(threadID string) {
+	if threadID == "" {
+		return
+	}
+	t.mu.Lock()
+	_, active := t.activeThreads[threadID]
+	busyFn := t.isThreadBusy
+	t.mu.Unlock()
+	if !active && (busyFn == nil || !busyFn(threadID)) {
+		return
+	}
+	t.mu.Lock()
+	if _, ok := t.activeThreads[threadID]; !ok {
+		t.activeThreads[threadID] = t.now()
+	}
+	t.browserThreads[threadID] = true
+	t.mu.Unlock()
+}
+
+func (t *turnBrowserTracker) MarkTurnFailed(threadID string) {
+	if threadID == "" {
+		return
+	}
+	t.mu.Lock()
+	delete(t.browserThreads, threadID)
+	delete(t.activeThreads, threadID)
+	t.mu.Unlock()
+}
+
+func (t *turnBrowserTracker) MarkTurnEnded(threadID string) bool {
+	if threadID == "" {
+		return false
+	}
+	now := t.now()
+	t.mu.Lock()
+	wasBrowser := t.browserThreads[threadID]
+	delete(t.browserThreads, threadID)
+	delete(t.activeThreads, threadID)
+	busyFn := t.isThreadBusy
+	countFn := t.activeTurnCount
+	var staleActive map[string]time.Time
+	var orphanBrowser []string
+	if busyFn != nil {
+		for id, startedAt := range t.activeThreads {
+			if now.Sub(startedAt) >= staleTurnPruneGrace {
+				if staleActive == nil {
+					staleActive = make(map[string]time.Time)
+				}
+				staleActive[id] = startedAt
+			}
+		}
+		for id := range t.browserThreads {
+			if _, ok := t.activeThreads[id]; !ok {
+				orphanBrowser = append(orphanBrowser, id)
+			}
+		}
+	}
+	t.mu.Unlock()
+
+	if busyFn != nil && (len(staleActive) > 0 || len(orphanBrowser) > 0) {
+		var dropActive map[string]time.Time
+		for id, startedAt := range staleActive {
+			if !busyFn(id) {
+				if dropActive == nil {
+					dropActive = make(map[string]time.Time)
+				}
+				dropActive[id] = startedAt
+			}
+		}
+		var dropOrphans []string
+		for _, id := range orphanBrowser {
+			if !busyFn(id) {
+				dropOrphans = append(dropOrphans, id)
+			}
+		}
+		if len(dropActive) > 0 || len(dropOrphans) > 0 {
+			t.mu.Lock()
+			for id, startedAt := range dropActive {
+				if cur, ok := t.activeThreads[id]; ok && cur.Equal(startedAt) {
+					delete(t.activeThreads, id)
+					delete(t.browserThreads, id)
+				}
+			}
+			for _, id := range dropOrphans {
+				if _, ok := t.activeThreads[id]; !ok {
+					delete(t.browserThreads, id)
+				}
+			}
+			t.mu.Unlock()
+		}
+	}
+
+	t.mu.Lock()
+	remainingBrowser := len(t.browserThreads)
+	remainingActive := len(t.activeThreads)
+	t.mu.Unlock()
+
+	noActive := remainingActive == 0
+	if !noActive && countFn != nil {
+		if n := countFn(); n == 0 {
+			noActive = true
+		}
+	}
+	return (wasBrowser && remainingBrowser == 0) || noActive
+}
 
 var browserTabMentionRe = regexp.MustCompile(`(?:^|\s)@tab:([a-zA-Z0-9._-]+)`)
 
@@ -82,6 +349,7 @@ func injectBrowserTabReferences(mgr *computeruse.Manager, raw json.RawMessage) j
 		}
 		b.WriteString("[Modex Browser Target]\n")
 		b.WriteString("The user tagged these live browser tab(s). Use Modex browser MCP tools (browser_observe, browser_click, browser_type, browser_key, browser_scroll, browser_navigate, browser_wait, browser_select, browser_fill_form, browser_upload, browser_console, browser_network) targeting the exact tab_id below:\n")
+		b.WriteString("Tip: browser_observe is fast DOM-first (use full_text=true to read full articles/docs in 1 call; set include_screenshot=true only when visuals matter). browser_navigate/click/scroll already return a fresh snapshot.\n")
 		b.WriteString("If a click opens a new tab, follow the returned opened_tab_id (or call browser_tabs).\n")
 		for _, t := range tabs {
 			brand := computeruse.NormalizeBrowserBrand(t.Brand)
@@ -396,10 +664,14 @@ func handleComputerCommand(ctx context.Context, mgr *computeruse.Manager, cmd br
 
 	case "computer/browser/select":
 		var p struct {
-			TabID string `json:"tab_id"`
+			TabID  string `json:"tab_id"`
+			Attach bool   `json:"attach,omitempty"`
 		}
 		if err := decodeStrictJSONObject(cmd.Params, &p, "computer/browser/select"); err != nil {
 			return nil, err
+		}
+		if p.Attach {
+			return mgr.AttachBrowserTab(ctx, p.TabID)
 		}
 		return mgr.SelectBrowserTab(p.TabID)
 

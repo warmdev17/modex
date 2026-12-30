@@ -23,6 +23,7 @@ import { BrowserBrandIcon } from './icons/BrandIcons';
 import {
   browserBrandLabel,
   COMPUTER_QUICK_KEYS,
+  isBrowserTabStreamable,
   mapClientPointToNorm,
   type ComputerUseAction,
   type ComputerUseFrame,
@@ -56,6 +57,7 @@ interface ComputerViewPaneProps {
   onStopInternalBrowser?: () => Promise<unknown>;
   onOpenBrowserTab?: (source: 'extension' | 'internal' | '', url?: string) => Promise<unknown>;
   onSelectBrowserTab?: (tabId: string) => Promise<unknown>;
+  onAttachBrowserTab?: (tabId: string) => Promise<unknown>;
   onNavigateBrowserTab?: (url: string, tabId?: string) => Promise<unknown>;
   onCloseBrowserTab?: (tabId: string) => Promise<unknown>;
   onSetViewSource?: (source: ComputerViewSource, tabId?: string) => Promise<unknown>;
@@ -89,6 +91,7 @@ export function ComputerViewPane({
   onStopInternalBrowser,
   onOpenBrowserTab,
   onSelectBrowserTab,
+  onAttachBrowserTab,
   onNavigateBrowserTab,
   onCloseBrowserTab,
   onSetViewSource,
@@ -142,7 +145,7 @@ export function ComputerViewPane({
   const hasBrowserLive = Boolean(browser?.internal_running || (browser?.extension_connected && tabs.length > 0));
   const isLive = isBrowserMode ? hasBrowserLive : Boolean(session && sessionState !== 'stopped');
   const isTakeover = isBrowserMode ? Boolean(browserTakeover || sessionState === 'takeover') : sessionState === 'takeover';
-  const isFrozen = sessionState === 'frozen';
+  const isFrozen = isBrowserMode ? Boolean(browser?.frozen) : sessionState === 'frozen';
 
   const stateLabel = isBrowserMode
     ? isTakeover
@@ -462,6 +465,25 @@ export function ComputerViewPane({
               </>
             )}
           </div>
+        ) : isBrowserMode && activeTab && (!isBrowserTabStreamable(activeTab) || Boolean(browser?.frozen)) && !frame?.data_base64 ? (
+          <div className="mx-computer-empty">
+            <Globe size={34} style={{ color: 'var(--mx-accent)', opacity: 0.85 }} />
+            <div style={{ fontWeight: 600 }}>{t.computerBrowserTabNotSharedTitle}</div>
+            <div style={{ fontSize: 12, color: 'var(--mx-subtext)', maxWidth: 360, textAlign: 'center' }}>
+              {t.computerBrowserTabNotSharedDesc}
+            </div>
+            {onAttachBrowserTab && (
+              <button
+                type="button"
+                className="mx-btn mx-btn-primary"
+                disabled={busy || !connected}
+                onClick={() => void onAttachBrowserTab(activeTab.id)}
+              >
+                <Play size={14} />
+                <span>{t.computerBrowserShareAndView}</span>
+              </button>
+            )}
+          </div>
         ) : frame?.data_base64 ? (
           <div className={`mx-computer-canvas-scroll ${zoomClass}`}>
             <div className="mx-computer-canvas-wrap">
@@ -629,7 +651,7 @@ export function ComputerViewPane({
               type="button"
               className="mx-btn mx-btn-sm mx-btn-danger"
               disabled={busy || !connected}
-              onClick={() => void onPanicStop(false)}
+              onClick={() => void onPanicStop(isBrowserMode && !session)}
             >
               <OctagonX size={13} />
               <span>{t.computerPanicStop}</span>

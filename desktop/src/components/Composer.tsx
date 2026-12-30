@@ -1260,12 +1260,6 @@ export function Composer({
                 }
               }
 
-              if (!composing && e.key === 'Backspace' && localDraft === '' && attachments.length > 0) {
-                e.preventDefault();
-                onChangeAttachments((prev) => prev.slice(0, -1));
-                return;
-              }
-
               if (e.key === 'Enter' && !composing) {
                 if (
                   ((e.altKey && !e.shiftKey && !e.ctrlKey && !e.metaKey) ||

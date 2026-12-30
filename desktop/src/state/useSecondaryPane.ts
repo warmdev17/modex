@@ -61,6 +61,7 @@ export interface SecondaryPaneOpenOpts {
 
 export interface UseSecondaryPaneOptions {
   agents?: AgentInfo[];
+  compactHistory?: boolean;
   onToast?: (msg: string, isError?: boolean) => void;
 }
 
@@ -107,6 +108,8 @@ export function useSecondaryPane(
   sessions: SessionItem[],
   options?: UseSecondaryPaneOptions,
 ): SecondaryPaneState {
+  const compactHistoryRef = useRef(Boolean(options?.compactHistory));
+  compactHistoryRef.current = Boolean(options?.compactHistory);
   const [open, setOpen] = useState(false);
   const [threadId, setThreadId] = useState('');
   const [agent, setAgent] = useState('');
@@ -240,12 +243,15 @@ export function useSecondaryPane(
 
     setLoading(true);
     try {
-      const readRes = await c.call<Record<string, unknown>>('threads/read', {
+      const useCompact = compactHistoryRef.current;
+      const readParams: Record<string, unknown> = {
         thread_id: cleanId,
         workspace: nextWs,
         include_turns: true,
-        limit: 50,
-      });
+        limit: useCompact ? 25 : 50,
+      };
+      if (useCompact) readParams.view = 'compact';
+      const readRes = await c.call<Record<string, unknown>>('threads/read', readParams);
       if (gen !== genRef.current || secondaryThreadIdRef.current !== cleanId) return;
 
       const rawTurnId = typeof readRes.active_turn_id === 'string' ? readRes.active_turn_id.trim() : '';
@@ -260,14 +266,16 @@ export function useSecondaryPane(
         for (let page = 0; page < MAX_BACKFILL_PAGES && nextCursor && !seenCursors.has(nextCursor); page += 1) {
           const reqCursor: string = nextCursor;
           seenCursors.add(reqCursor);
+          const olderParams: Record<string, unknown> = {
+            thread_id: cleanId,
+            workspace: nextWs,
+            include_turns: true,
+            cursor: reqCursor,
+            limit: useCompact ? 25 : 50,
+          };
+          if (useCompact) olderParams.view = 'compact';
           const olderRes: Record<string, unknown> | null = await c
-            .call<Record<string, unknown>>('threads/read', {
-              thread_id: cleanId,
-              workspace: nextWs,
-              include_turns: true,
-              cursor: reqCursor,
-              limit: 50,
-            })
+            .call<Record<string, unknown>>('threads/read', olderParams)
             .catch(() => null);
           if (!olderRes || gen !== genRef.current || secondaryThreadIdRef.current !== cleanId) return;
           const older = settleHistoricalRunningTools(decodeHistoryMessages(olderRes.messages), false);
@@ -350,13 +358,16 @@ export function useSecondaryPane(
     loadingOlderRef.current = true;
     setLoadingOlder(true);
     try {
-      const res = await c.call<Record<string, unknown>>('threads/read', {
+      const useCompact = compactHistoryRef.current;
+      const readParams: Record<string, unknown> = {
         thread_id: tid,
         workspace: workspaceRef.current,
         include_turns: true,
         cursor,
-        limit: 50,
-      });
+        limit: useCompact ? 25 : 50,
+      };
+      if (useCompact) readParams.view = 'compact';
+      const res = await c.call<Record<string, unknown>>('threads/read', readParams);
       if (gen !== genRef.current || secondaryThreadIdRef.current !== tid) return;
       const older = settleHistoricalRunningTools(decodeHistoryMessages(res.messages), false);
       if (older.length > 0) {

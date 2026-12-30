@@ -27,6 +27,7 @@ import (
 	"github.com/warmdev/modex/internal/diagnostic"
 	"github.com/warmdev/modex/internal/execution"
 	"github.com/warmdev/modex/internal/goal"
+	"github.com/warmdev/modex/internal/historycompact"
 	"github.com/warmdev/modex/internal/hoststate"
 )
 
@@ -67,9 +68,10 @@ type message struct {
 	DurationMs      *int64                 `json:"duration_ms,omitempty"`
 	PlanProposal    bool                   `json:"plan_proposal,omitempty"`
 	PlanHandled     bool                   `json:"plan_handled,omitempty"`
-	Notice          *diagnostic.TurnNotice `json:"turn_notice,omitempty"`
-	Activity        *invocationItem        `json:"activity_item,omitempty"`
-	Attachments     []attachment           `json:"attachments,omitempty"`
+	Notice          *diagnostic.TurnNotice          `json:"turn_notice,omitempty"`
+	Activity        *invocationItem                 `json:"activity_item,omitempty"`
+	Attachments     []attachment                    `json:"attachments,omitempty"`
+	TurnSummary     *historycompact.TurnSummaryData `json:"turn_summary,omitempty"`
 }
 
 type contextUsage struct {

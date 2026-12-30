@@ -824,6 +824,7 @@ internal fun ChatWorkspace(
                 onClearPendingMessageJump = { pendingMessageJump = null },
             )
             val activeExpandedProjects = sessions.expandedProjects ?: ui.localExpandedProjects
+            val activeProjectsCollapsed = sessions.projectsCollapsed ?: ui.localProjectsCollapsed
             WorkspaceSidebarDrawerOverlay(
                 ui = ui,
                 draggingSidebar = { draggingSidebar },
@@ -837,6 +838,7 @@ internal fun ChatWorkspace(
                 runtime = runtime,
                 orchestratorWorkspace = orchestratorWorkspace,
                 activeExpandedProjects = activeExpandedProjects,
+                activeProjectsCollapsed = activeProjectsCollapsed,
                 queuedCountsByThread = queuedCountsByThread,
                 onDismissFocus = { dismissComposerFocus() },
                 onOpenNewChat = { ws, pid -> openNewChat(ws, pid) },
@@ -1341,10 +1343,18 @@ private fun WorkspaceMainScaffold(
             }
         }
 
+        val loadedForSession = remember(chat.loadedTurnActivities, selected) {
+            val prefix = "$selected\u0000"
+            buildMap {
+                chat.loadedTurnActivities.forEach { (k, v) ->
+                    if (k.startsWith(prefix)) put(k.removePrefix(prefix), v)
+                }
+            }
+        }
         val reasoningTimeline = remember(chat.messages) { thinkingTimeline(chat.messages) }
-        val turnActivities = remember(chat.messages, appLang) { extractTurnActivities(chat.messages, appLang) }
+        val turnActivities = remember(chat.messages, appLang, loadedForSession) { extractTurnActivities(chat.messages, appLang, loadedForSession) }
         val jumpedMessages = chat.promptJump.jumpedMessages
-        val jumpedTurnActivities = remember(jumpedMessages, appLang) { jumpedMessages?.let { extractTurnActivities(it, appLang) } }
+        val jumpedTurnActivities = remember(jumpedMessages, appLang, loadedForSession) { jumpedMessages?.let { extractTurnActivities(it, appLang, loadedForSession) } }
         val activeTurnActivities = jumpedTurnActivities ?: turnActivities
         val chatHasOlderHistory = if (chat.promptJump.active) chat.promptJump.jumpedHasOlderHistory else chat.hasOlderHistory
         val latestPromptIndex = remember(reasoningTimeline) { reasoningTimeline.indexOfLast { it.role == "You" } }
@@ -1435,11 +1445,24 @@ private fun WorkspaceMainScaffold(
                 browser = computerBindings.state.browser,
             )
         }
-        val liveBrowserPreview = remember(computerBindings.supported, computerBindings.state, work) {
+        val liveTurnUsesBrowser = remember(chat.messages, work) {
+            if (work == null) false
+            else {
+                val lastPromptIdx = chat.messages.indexOfLast { it.role == "You" }
+                val promptText = if (lastPromptIdx >= 0) chat.messages[lastPromptIdx].text else ""
+                val trailingEntries = if (lastPromptIdx >= 0) chat.messages.subList(lastPromptIdx + 1, chat.messages.size) else chat.messages
+                isComputerUseToolText(work.activity) ||
+                    isComputerUseToolText(work.text) ||
+                    isComputerUseToolText(promptText) ||
+                    trailingEntries.any { isComputerUseToolText(it.activity) || isComputerUseToolText(it.text) }
+            }
+        }
+        val liveBrowserPreview = remember(computerBindings.supported, computerBindings.state, work, liveTurnUsesBrowser) {
             if (!computerBindings.supported) null
             else resolveLiveBrowserPreview(
                 state = computerBindings.state,
                 liveWork = work,
+                turnUsesBrowser = liveTurnUsesBrowser,
                 onOpenComputerView = {
                     promptActions.onDismissFocus()
                     ui.currentPane = WorkspacePane.COMPUTER
@@ -1450,7 +1473,7 @@ private fun WorkspaceMainScaffold(
                     ui.currentPane = WorkspacePane.COMPUTER
                 },
                 onPanicStop = {
-                    computerBindings.onPanicStop(computerBindings.state.session?.isFrozen == true)
+                    computerBindings.onPanicStop(false)
                 },
             )
         }
@@ -2037,12 +2060,26 @@ private fun WorkspaceMainScaffold(
         ui.openTurnActivityTarget?.let { target ->
             val bundle = activeTurnActivities.byKey[target.turnKey]
                 ?: target.turnId.takeIf(String::isNotBlank)?.let { activeTurnActivities.byTurnId[it] }
-            if (bundle != null && bundle.steps.isNotEmpty()) {
+            if (bundle != null && (bundle.steps.isNotEmpty() || bundle.summaryMeta != null)) {
+                val resolvedTurnId = target.turnId.ifBlank {
+                    bundle.promptEntry?.turnId.orEmpty()
+                }
+                val cacheKey = if (resolvedTurnId.isNotBlank()) "$selected\u0000$resolvedTurnId" else ""
+                val isLoading = cacheKey.isNotEmpty() && cacheKey in chat.loadingTurnActivityKeys
+                val loadError = if (cacheKey.isNotEmpty()) chat.turnActivityErrors[cacheKey].orEmpty() else ""
+                LaunchedEffect(selected, resolvedTurnId, bundle.detailLoaded) {
+                    if (!bundle.detailLoaded && resolvedTurnId.isNotBlank()) {
+                        chat.onLoadTurnActivity(resolvedTurnId)
+                    }
+                }
                 TurnActivitySheet(
                     bundle = bundle,
                     workEntry = resolveTurnSheetWorkEntry(bundle, reasoningTimeline, work, chat.activeTurnId),
                     initialStepKey = target.focusStepKey,
                     autoExpandSteps = appPrefs?.autoExpandTurnActivity == true,
+                    loading = isLoading,
+                    loadError = loadError,
+                    onRetryLoad = if (resolvedTurnId.isNotBlank()) ({ chat.onLoadTurnActivity(resolvedTurnId) }) else null,
                     browserPreview = turnBrowserPreviews[bundle.turnKey],
                     onOpenComputerView = if (computerBindings.supported) ({
                         ui.openTurnActivityTarget = null

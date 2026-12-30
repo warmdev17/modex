@@ -188,3 +188,55 @@ func stringsJoin(items []string, sep string) string {
 	}
 	return out
 }
+
+func TestCompactHistoryViewAndTurnActivity(t *testing.T) {
+	caller := func(_ context.Context, method string, params any) (json.RawMessage, error) {
+		switch method {
+		case "thread/read":
+			p := params.(map[string]any)
+			if p["includeTurns"] == false {
+				return json.RawMessage(`{"thread":{"id":"one","cwd":"/work"}}`), nil
+			}
+			return json.RawMessage(`{"thread":{"id":"one","cwd":"/work","turns":[{"id":"t1","status":"completed","items":[{"id":"u1","type":"userMessage","content":[{"type":"text","text":"build it"}]},{"id":"r1","type":"reasoning","summary":["plan"]},{"id":"c1","type":"commandExecution","command":"go test","aggregatedOutput":"PASS","status":"completed","exitCode":0},{"id":"a1","type":"agentMessage","text":"all green"}]},{"id":"t2","status":"inProgress","items":[{"id":"u2","type":"userMessage","content":[{"type":"text","text":"live step"}]},{"id":"c2","type":"commandExecution","command":"go build","status":"inProgress"}]}]}}`), nil
+		case "thread/turns/list":
+			return json.RawMessage(`{"data":[{"id":"t2","status":"inProgress","items":[{"id":"u2","type":"userMessage","content":[{"type":"text","text":"live step"}]},{"id":"c2","type":"commandExecution","command":"go build","status":"inProgress"}]},{"id":"t1","status":"completed","items":[{"id":"u1","type":"userMessage","content":[{"type":"text","text":"build it"}]},{"id":"r1","type":"reasoning","summary":["plan"]},{"id":"c1","type":"commandExecution","command":"go test","aggregatedOutput":"PASS","status":"completed","exitCode":0},{"id":"a1","type":"agentMessage","text":"all green"}]}],"nextCursor":""}`), nil
+		default:
+			return nil, fmt.Errorf("unexpected method %s", method)
+		}
+	}
+
+	compactRes, err := Handle(context.Background(), "/work", Command{
+		Method: "threads/read",
+		Params: json.RawMessage(`{"thread_id":"one","include_turns":true,"limit":10,"view":"compact","include_prompt_index":true}`),
+	}, caller)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := compactRes.(map[string]any)
+	msgs := data["messages"].([]map[string]any)
+	if len(msgs) != 5 {
+		t.Fatalf("expected 5 compact msgs (u1, summary, a1, u2, c2), got %d: %+v", len(msgs), msgs)
+	}
+	if msgs[1]["role"] != "turn_summary" || msgs[1]["turn_id"] != "t1" {
+		t.Fatalf("expected turn_summary for t1, got %+v", msgs[1])
+	}
+	if !strings.HasPrefix(data["history_revision"].(string), "compact-v1:") {
+		t.Fatalf("expected compact revision prefix, got %q", data["history_revision"])
+	}
+	pidx, ok := data["prompt_index"]
+	if !ok || !strings.Contains(fmt.Sprint(pidx), "build it") {
+		t.Fatalf("expected prompt_index with build it, got %+v", pidx)
+	}
+
+	actRes, err := Handle(context.Background(), "/work", Command{
+		Method: "threads/turn_activity",
+		Params: json.RawMessage(`{"thread_id":"one","turn_id":"t1"}`),
+	}, caller)
+	if err != nil {
+		t.Fatal(err)
+	}
+	actMsgs := actRes.(map[string]any)["messages"].([]map[string]any)
+	if len(actMsgs) != 2 || actMsgs[0]["role"] != "reasoning" || actMsgs[1]["role"] != "command" {
+		t.Fatalf("unexpected turn_activity msgs: %+v", actMsgs)
+	}
+}

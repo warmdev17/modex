@@ -688,7 +688,7 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 		return nil, true, errors.New("Claude Code session not found")
 	}
 	if c.Workspace != canonicalWS && cmd.Method != "threads/delete" {
-		if cmd.Method == "threads/read" && canonicalPathAllowDeleted(wsParam) == c.Workspace {
+		if (cmd.Method == "threads/read" || cmd.Method == "threads/turn_activity") && canonicalPathAllowDeleted(wsParam) == c.Workspace {
 			canonicalWS = c.Workspace
 		} else {
 			return nil, true, errors.New("thread outside workspace")
@@ -706,6 +706,8 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 		return res, true, nil
 	case "threads/read":
 		return r.handleThreadRead(ctx, c, p)
+	case "threads/turn_activity":
+		return r.handleThreadTurnActivity(ctx, c, p)
 	case "threads/status":
 		return r.handleThreadStatus(ctx, c, p, emit)
 	case "threads/mode":

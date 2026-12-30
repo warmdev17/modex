@@ -19,6 +19,7 @@ import (
 
 	"github.com/warmdev/modex/internal/bridge"
 	"github.com/warmdev/modex/internal/execution"
+	"github.com/warmdev/modex/internal/historycompact"
 	"github.com/warmdev/modex/internal/hoststate"
 )
 
@@ -104,6 +105,13 @@ func handleEvents(ctx context.Context, cwd string, cmd bridge.Command, call Even
 		allowed["include_turns"] = true
 		allowed["limit"] = true
 		allowed["cursor"] = true
+		allowed["after_cursor"] = true
+		allowed["view"] = true
+		allowed["include_prompt_index"] = true
+	case "threads/turn_activity":
+		allowed["workspace"] = true
+		allowed["thread_id"] = true
+		allowed["turn_id"] = true
 	case "threads/resume":
 		allowed["workspace"] = true
 		allowed["thread_id"] = true
@@ -573,6 +581,20 @@ func handleEvents(ctx context.Context, cwd string, cmd bridge.Command, call Even
 			return nil, errors.New("invalid decision response")
 		}
 		return result, nil
+	case "threads/turn_activity":
+		id, err := requiredThreadID(p)
+		if err != nil {
+			return nil, err
+		}
+		var turnID string
+		if raw, ok := p["turn_id"]; !ok || json.Unmarshal(raw, &turnID) != nil || strings.TrimSpace(turnID) == "" {
+			return nil, errors.New("turn_id is required")
+		}
+		turnID = strings.TrimSpace(turnID)
+		if _, err := readSession(ctx, call, id, cwd, emit); err != nil {
+			return nil, err
+		}
+		return fetchOpenCodeTurnActivity(ctx, call, id, cwd, turnID, emit)
 	case "threads/read":
 		id, err := requiredThreadID(p)
 		if err != nil {
@@ -595,6 +617,7 @@ func handleEvents(ctx context.Context, cwd string, cmd bridge.Command, call Even
 			hasLimit = true
 		}
 		cursor := ""
+		_, hasCursor := p["cursor"]
 		if raw, ok := p["cursor"]; ok {
 			cursor, err = cursorParam(raw)
 			if err != nil {
@@ -606,6 +629,13 @@ func handleEvents(ctx context.Context, cwd string, cmd bridge.Command, call Even
 		}
 		if hasLimit && !include {
 			return nil, errors.New("history limit must be 1..50 with include_turns")
+		}
+		viewRaw, hasView := p["view"]
+		idxRaw, hasIdx := p["include_prompt_index"]
+		afterRaw, hasAfter := p["after_cursor"]
+		view, includePromptIndex, _, err := historycompact.ParseReadOptions(viewRaw, idxRaw, afterRaw, hasView, hasIdx, hasAfter, hasCursor, hasLimit)
+		if err != nil {
+			return nil, err
 		}
 		thread, err := readSession(ctx, call, id, cwd, emit)
 		if err != nil {
@@ -704,6 +734,9 @@ func handleEvents(ctx context.Context, cwd string, cmd bridge.Command, call Even
 		} else if active {
 			phase = execution.PhaseWorking
 		}
+		if view == "compact" {
+			entries = historycompact.CompactMapEntries(entries, activeID)
+		}
 		var subagentEntries []map[string]any
 		if cursor == "" && thread.ParentID == "" && len(children) > 0 {
 			parentRunning := active && phase != execution.PhaseWaitingSubagents
@@ -732,7 +765,19 @@ func handleEvents(ctx context.Context, cwd string, cmd bridge.Command, call Even
 		execution.AnnotateReadResult(result, active, activeID, elapsedPtr, phase)
 		if hasLimit {
 			// Android requires an opaque revision on every paged history read.
-			result["history_revision"] = historyRevision(id, entries, active, phase)
+			rev := historyRevision(id, entries, active, phase)
+			if view == "compact" {
+				rev = "compact-v1:" + rev
+			}
+			result["history_revision"] = rev
+		}
+		if includePromptIndex {
+			turns := historycompact.PartitionTurns(historycompact.MapEntriesToItems(entries))
+			pidx := historycompact.BuildPromptIndex(turns, historycompact.DefaultMaxPromptIndex)
+			for i := range pidx {
+				pidx[i].Cursor = ""
+			}
+			result["prompt_index"] = pidx
 		}
 		if next != "" {
 			result["next_cursor"] = next

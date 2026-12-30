@@ -148,28 +148,53 @@ func (m *Manager) dispatchIPC(ctx context.Context, req IPCRequest) (any, error) 
 		p := struct {
 			TabID             string `json:"tab_id"`
 			IncludeScreenshot *bool  `json:"include_screenshot"`
+			FullText          bool   `json:"full_text"`
+			Selector          string `json:"selector"`
 		}{}
 		if err := decodeIPCParams(req.Params, &p); err != nil {
 			return nil, err
 		}
-		incShot := true
+		incShot := false
 		if p.IncludeScreenshot != nil {
 			incShot = *p.IncludeScreenshot
 		}
-		return m.ObserveBrowserTab(ctx, p.TabID, incShot)
+		return m.ObserveBrowserTabWithOptions(ctx, p.TabID, BrowserObserveOptions{
+			IncludeScreenshot: incShot,
+			FullText:          p.FullText,
+			Selector:          p.Selector,
+		})
 	case "browser_click":
 		var p struct {
-			TabID  string `json:"tab_id"`
-			Ref    string `json:"ref"`
-			X      int    `json:"x"`
-			Y      int    `json:"y"`
-			Button string `json:"button"`
-			Count  int    `json:"count"`
+			TabID           string `json:"tab_id"`
+			Ref             string `json:"ref"`
+			X               int    `json:"x"`
+			Y               int    `json:"y"`
+			Button          string `json:"button"`
+			Count           int    `json:"count"`
+			IncludeSnapshot *bool  `json:"include_snapshot"`
 		}
 		if err := decodeIPCParams(req.Params, &p); err != nil {
 			return nil, err
 		}
-		return m.ClickBrowserTab(ctx, "agent", p.TabID, p.Ref, p.X, p.Y, p.Button, p.Count)
+		evt, err := m.ClickBrowserTab(ctx, "agent", p.TabID, p.Ref, p.X, p.Y, p.Button, p.Count)
+		if err != nil {
+			return nil, err
+		}
+		incSnap := true
+		if p.IncludeSnapshot != nil {
+			incSnap = *p.IncludeSnapshot
+		}
+		out := map[string]any{"event": evt}
+		if incSnap {
+			targetTab := evt.SessionID
+			if evt.OpenedTabID != "" {
+				targetTab = evt.OpenedTabID
+			}
+			if obs, oerr := m.ObserveBrowserTabWithOptions(ctx, targetTab, BrowserObserveOptions{IncludeScreenshot: false}); oerr == nil {
+				out["snapshot"] = obs.Snapshot
+			}
+		}
+		return out, nil
 	case "browser_type":
 		var p struct {
 			TabID string `json:"tab_id"`
@@ -192,20 +217,36 @@ func (m *Manager) dispatchIPC(ctx context.Context, req IPCRequest) (any, error) 
 		return m.KeyBrowserTab(ctx, "agent", p.TabID, p.Keys)
 	case "browser_scroll":
 		var p struct {
-			TabID  string `json:"tab_id"`
-			X      int    `json:"x"`
-			Y      int    `json:"y"`
-			DeltaX int    `json:"delta_x"`
-			DeltaY int    `json:"delta_y"`
+			TabID           string `json:"tab_id"`
+			X               int    `json:"x"`
+			Y               int    `json:"y"`
+			DeltaX          int    `json:"delta_x"`
+			DeltaY          int    `json:"delta_y"`
+			IncludeSnapshot *bool  `json:"include_snapshot"`
 		}
 		if err := decodeIPCParams(req.Params, &p); err != nil {
 			return nil, err
 		}
-		return m.ScrollBrowserTab(ctx, "agent", p.TabID, p.X, p.Y, p.DeltaX, p.DeltaY)
+		evt, err := m.ScrollBrowserTab(ctx, "agent", p.TabID, p.X, p.Y, p.DeltaX, p.DeltaY)
+		if err != nil {
+			return nil, err
+		}
+		incSnap := true
+		if p.IncludeSnapshot != nil {
+			incSnap = *p.IncludeSnapshot
+		}
+		out := map[string]any{"event": evt}
+		if incSnap {
+			if obs, oerr := m.ObserveBrowserTabWithOptions(ctx, evt.SessionID, BrowserObserveOptions{IncludeScreenshot: false}); oerr == nil {
+				out["snapshot"] = obs.Snapshot
+			}
+		}
+		return out, nil
 	case "browser_navigate":
 		var p struct {
-			TabID string `json:"tab_id"`
-			URL   string `json:"url"`
+			TabID           string `json:"tab_id"`
+			URL             string `json:"url"`
+			IncludeSnapshot *bool  `json:"include_snapshot"`
 		}
 		if err := decodeIPCParams(req.Params, &p); err != nil {
 			return nil, err
@@ -213,7 +254,19 @@ func (m *Manager) dispatchIPC(ctx context.Context, req IPCRequest) (any, error) 
 		if err := m.NavigateBrowserTab(ctx, "agent", p.TabID, p.URL); err != nil {
 			return nil, err
 		}
-		return map[string]any{"ok": true, "url": p.URL}, nil
+		incSnap := true
+		if p.IncludeSnapshot != nil {
+			incSnap = *p.IncludeSnapshot
+		}
+		out := map[string]any{"ok": true, "url": p.URL}
+		if incSnap {
+			if obs, oerr := m.ObserveBrowserTabWithOptions(ctx, p.TabID, BrowserObserveOptions{IncludeScreenshot: false}); oerr == nil {
+				out["final_url"] = obs.URL
+				out["title"] = obs.Title
+				out["snapshot"] = obs.Snapshot
+			}
+		}
+		return out, nil
 	case "browser_console":
 		var p struct {
 			TabID string `json:"tab_id"`

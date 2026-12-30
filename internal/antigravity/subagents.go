@@ -1688,7 +1688,11 @@ func (r *Router) applyReconciledSubagentsLocked(c *chat, parentTurn string, stat
 			} else {
 				item.Action = "completed"
 			}
-			item.ID = ref.ID + ":" + st.status
+			if !st.active && strings.Contains(c.messages[idx].ID, ":summary:") {
+				item.ID = ref.ID + ":summary:" + st.status
+			} else {
+				item.ID = ref.ID + ":" + st.status
+			}
 			c.messages[idx].ID = item.ID
 			if st.active {
 				r.ensureSubagentWatcherLocked(ref)
@@ -1735,6 +1739,9 @@ func (r *Router) applyReconciledSubagentsLocked(c *chat, parentTurn string, stat
 				action = "started"
 			}
 			id := ref.ID + ":" + st.status
+			if !st.active && tagTurn == "" {
+				id = ref.ID + ":summary:" + st.status
+			}
 			item := invocationItem{
 				ID:      id,
 				Type:    "agentActivity",
@@ -1773,6 +1780,10 @@ func cloneMessage(src message) message {
 	if src.Notice != nil {
 		n := *src.Notice
 		out.Notice = &n
+	}
+	if src.TurnSummary != nil {
+		ts := *src.TurnSummary
+		out.TurnSummary = &ts
 	}
 	if len(src.Attachments) > 0 {
 		out.Attachments = append([]attachment(nil), src.Attachments...)

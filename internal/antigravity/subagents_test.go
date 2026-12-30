@@ -1726,3 +1726,61 @@ func TestApplyReconciledSubagentsDoesNotRetagAcrossTurnSwitch(t *testing.T) {
 		})
 	}
 }
+
+func TestApplyReconciledSubagentsSummaryIDs(t *testing.T) {
+	root := t.TempDir()
+	state := t.TempDir()
+	brain := t.TempDir()
+	r := New(context.Background(), "agy", root, state)
+	defer r.Close()
+
+	histNative := "aaaa1111-1111-4111-8111-111111111111"
+	liveNative := "bbbb2222-2222-4222-8222-222222222222"
+	turnNative := "cccc3333-3333-4333-8333-333333333333"
+
+	c := &chat{
+		record: record{ID: "agy:parent-sum", Native: "parent-sum", Workspace: root},
+		loaded: true,
+		active: "",
+		emit:   func(string, json.RawMessage) {},
+	}
+	r.chats[c.ID] = c
+
+	r.mu.Lock()
+	r.applyReconciledSubagentsLocked(c, "", []reconciledSubagentState{
+		{sub: discoveredSubagent{Native: histNative, Role: "Reviewer", BrainDir: brain}, status: "completed", active: false},
+		{sub: discoveredSubagent{Native: liveNative, Role: "Tester", BrainDir: brain}, status: "running", active: true},
+	})
+	if len(c.messages) != 2 {
+		r.mu.Unlock()
+		t.Fatalf("expected 2 messages, got %d", len(c.messages))
+	}
+	if want := subagentPrefix + histNative + ":summary:completed"; c.messages[0].ID != want {
+		r.mu.Unlock()
+		t.Fatalf("historical completed ID = %q, want %q", c.messages[0].ID, want)
+	}
+	if want := subagentPrefix + liveNative + ":running"; c.messages[1].ID != want {
+		r.mu.Unlock()
+		t.Fatalf("active subagent ID = %q, want %q", c.messages[1].ID, want)
+	}
+
+	// Second reconcile must preserve :summary: on historical completed entries.
+	r.applyReconciledSubagentsLocked(c, "", []reconciledSubagentState{
+		{sub: discoveredSubagent{Native: histNative, Role: "Reviewer", BrainDir: brain}, status: "completed", active: false},
+	})
+	if want := subagentPrefix + histNative + ":summary:completed"; c.messages[0].ID != want {
+		r.mu.Unlock()
+		t.Fatalf("second reconcile changed summary ID to %q, want %q", c.messages[0].ID, want)
+	}
+
+	// Completed subagent matching active turn keeps normal non-summary ID.
+	c.active = "turn-1"
+	r.applyReconciledSubagentsLocked(c, "turn-1", []reconciledSubagentState{
+		{sub: discoveredSubagent{Native: turnNative, Role: "Helper", BrainDir: brain}, status: "completed", active: false},
+	})
+	if want := subagentPrefix + turnNative + ":completed"; c.messages[2].ID != want {
+		r.mu.Unlock()
+		t.Fatalf("active-turn completed ID = %q, want %q", c.messages[2].ID, want)
+	}
+	r.mu.Unlock()
+}

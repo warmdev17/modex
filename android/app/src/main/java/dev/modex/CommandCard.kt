@@ -200,7 +200,9 @@ internal fun TurnSummaryRow(
     val (headlineKind, headline) = remember(bundle, lang) {
         formatTurnActivityRowHeadline(bundle, lang)
     }
-    val failedCount = remember(bundle) { bundle.steps.count { it.failed } }
+    val failedCount = remember(bundle) {
+        if (bundle.steps.isNotEmpty()) bundle.steps.count { it.failed } else (bundle.summaryMeta?.failedCount ?: 0)
+    }
     val leadEntry = remember(bundle) {
         bundle.steps.firstOrNull { it.failed }?.entry
             ?: bundle.steps.firstOrNull { it.kind != TurnStepKind.THOUGHT }?.entry
@@ -246,7 +248,7 @@ internal fun TurnSummaryRow(
                 )
                 headlineKind == TurnStepKind.FILE_CHANGE -> ChatGlyph(ChatIcon.Edit, color = palette.subtext, glyphSize = 16.dp)
                 headlineKind == TurnStepKind.WEB -> ChatGlyph(ChatIcon.Computer, color = palette.subtext, glyphSize = 16.dp)
-                leadEntry?.activity?.isNotBlank() == true -> ChatGlyph(ChatIcon.Folder, color = palette.subtext, glyphSize = 16.dp)
+                leadEntry?.activity?.isNotBlank() == true || (bundle.steps.isEmpty() && bundle.summaryMeta?.leadKind == "read") -> ChatGlyph(ChatIcon.Folder, color = palette.subtext, glyphSize = 16.dp)
                 else -> ChatGlyph(ChatIcon.Terminal, color = palette.subtext, glyphSize = 16.dp)
             }
             val searchHighlight = LocalTranscriptSearchHighlight.current

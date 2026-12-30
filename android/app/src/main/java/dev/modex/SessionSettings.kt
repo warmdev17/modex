@@ -198,6 +198,7 @@ internal fun runtimeCapabilities(host: BackendCapabilities, agents: List<ChatAge
         agentAccounts = host.agentAccounts,
         orchestratorConfig = host.orchestratorConfig,
         orchestratorRuns = host.orchestratorRuns,
+        compactHistory = "compact_history" in keys || host.compactHistory,
         runtimes = host.runtimes,
         backendLabel = resolvedLabel,
         legacyHostCapabilities = legacyAgy,
@@ -870,6 +871,14 @@ internal fun markProjectExpanded(
     if (id.isEmpty()) return current
     return (current.filterNot { it == id } + id).takeLast(maxEntries.coerceAtLeast(1))
 }
+
+internal fun isProjectsSectionCollapsed(
+    collapsed: Boolean,
+    hasActiveFilter: Boolean,
+    visibleProjectCount: Int,
+): Boolean = collapsed && !hasActiveFilter && visibleProjectCount > 0
+
+internal fun collapseAllExpandedProjects(): List<String> = emptyList()
 
 internal const val MAX_VISITED_THREADS = 24
 

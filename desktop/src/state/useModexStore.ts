@@ -4,10 +4,12 @@ import { useFollowUpQueue } from './useFollowUpQueue';
 import type { NotificationClickPayload } from '../lib/notifications';
 import {
   decodeHistoryMessages,
+  decodePromptIndex,
   extractSubagentsFromHistory,
   extractPendingPlanFromHistory,
   filterSidebarSessions,
   hasVisibleConversationMessages,
+  mergeNewerHistoryMessages,
   mergeOlderHistoryMessages,
   mergeOlderSubagents,
   parseAgentsList,
@@ -34,6 +36,7 @@ import type {
   ModelInfo,
   PendingPlanItem,
   ProjectItem,
+  PromptIndexEntry,
   SessionGoal,
   SessionItem,
   SessionOption,
@@ -156,6 +159,8 @@ export function useModexStore() {
     syntax,
     hydrateConfig,
     toggleProjectExpanded,
+    toggleProjectsCollapsed,
+    collapseAllProjects,
     togglePinThread,
     prunePinnedThreads,
     removeExpandedProject,
@@ -210,14 +215,28 @@ export function useModexStore() {
 
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [subagents, setSubagents] = useState<SubagentItem[]>([]);
+  const [promptIndex, setPromptIndex] = useState<PromptIndexEntry[]>([]);
   const [loadingCatalogue, setLoadingCatalogue] = useState<boolean>(true);
   const [loadingThread, setLoadingThread] = useState<boolean>(false);
   const [loadingOlder, setLoadingOlder] = useState<boolean>(false);
+  const [loadingNewer, setLoadingNewer] = useState<boolean>(false);
   const [loadingModels, setLoadingModels] = useState<boolean>(false);
   const [loadingPermissions, setLoadingPermissions] = useState<boolean>(false);
   const [loadingUsage, setLoadingUsage] = useState<boolean>(false);
   const loadingOlderRef = useRef(false);
+  const loadingNewerRef = useRef(false);
+  const compactHistoryRef = useRef(false);
+  compactHistoryRef.current =
+    Array.isArray(hubStatus.ready?.capabilities) &&
+    hubStatus.ready.capabilities.includes('compact_history');
   const [historyCursor, setHistoryCursor] = useState<string | null>(null);
+  const historyCursorRef = useRef<string | null>(null);
+  historyCursorRef.current = historyCursor;
+  const [newerHistoryCursor, setNewerHistoryCursor] = useState<string | null>(null);
+  const newerHistoryCursorRef = useRef<string | null>(null);
+  newerHistoryCursorRef.current = newerHistoryCursor;
+  const turnActivityCacheRef = useRef<Map<string, import('../lib/types').ToolEvent[]>>(new Map());
+  const latestHistoryBackupRef = useRef<{ messages: ChatMessage[]; cursor: string | null } | null>(null);
   const [activeTurnId, setActiveTurnId] = useState<string>('');
   const [turnStartedAt, setTurnStartedAt] = useState<number>(0);
   const [pendingTurn, setPendingTurn] = useState<boolean>(false);
@@ -552,9 +571,12 @@ export function useModexStore() {
     orchCtrl.orchOpenGenRef.current++;
     loadingThreadRef.current = '';
     loadingOlderRef.current = false;
+    loadingNewerRef.current = false;
     pendingInterruptRef.current = false;
+    latestHistoryBackupRef.current = null;
     setLoadingThread(false);
     setLoadingOlder(false);
+    setLoadingNewer(false);
     setLoadingModels(false);
     setLoadingPermissions(false);
     setLoadingUsage(false);
@@ -564,7 +586,9 @@ export function useModexStore() {
     setActiveBranch('');
     setMessages([]);
     setSubagents([]);
+    setPromptIndex([]);
     setHistoryCursor(null);
+    setNewerHistoryCursor(null);
     setActiveTurnId('');
     setTurnStartedAt(0);
     setPendingTurn(false);
@@ -595,13 +619,18 @@ export function useModexStore() {
       const ws = opts?.workspace || sess?.workspace || workspaceRef.current;
       loadingThreadRef.current = threadId;
       loadingOlderRef.current = false;
+      loadingNewerRef.current = false;
       pendingInterruptRef.current = false;
+      latestHistoryBackupRef.current = null;
       orchCtrl.setActiveOrchRunId('');
       orchCtrl.setLoadingOrchRun(false);
       setTakeoverPrompt(null);
       setLoadingThread(true);
       setLoadingOlder(false);
+      setLoadingNewer(false);
       setLoadingUsage(true);
+      setPromptIndex([]);
+      setNewerHistoryCursor(null);
       clearUnreadForThread(threadId);
       if (threadId) {
         recentVisitedRef.current = [threadId, ...recentVisitedRef.current.filter((id) => id !== threadId)].slice(0, 12);
@@ -650,12 +679,18 @@ export function useModexStore() {
 
       const startTurnEpoch = threadTurnEpochRef.current.get(threadId) ?? 0;
       try {
-        const readP = c.call<Record<string, unknown>>('threads/read', {
+        const useCompact = compactHistoryRef.current;
+        const readParams: Record<string, unknown> = {
           thread_id: threadId,
           workspace: ws,
           include_turns: true,
-          limit: 50,
-        });
+          limit: useCompact ? 25 : 50,
+        };
+        if (useCompact) {
+          readParams.view = 'compact';
+          readParams.include_prompt_index = true;
+        }
+        const readP = c.call<Record<string, unknown>>('threads/read', readParams);
         const optsP = supportsOptions
           ? c.call<Record<string, unknown>>('threads/options', { thread_id: threadId, workspace: ws }).catch(() => null)
           : Promise.resolve(null);
@@ -674,13 +709,15 @@ export function useModexStore() {
           for (let page = 0; page < 7 && nextCursor && !seenCursors.has(nextCursor); page += 1) {
             const reqCursor: string = nextCursor;
             seenCursors.add(reqCursor);
-            const olderRes: Record<string, unknown> | null = await c.call<Record<string, unknown>>('threads/read', {
+            const olderParams: Record<string, unknown> = {
               thread_id: threadId,
               workspace: ws,
               include_turns: true,
               cursor: reqCursor,
-              limit: 50,
-            }).catch(() => null);
+              limit: useCompact ? 25 : 50,
+            };
+            if (useCompact) olderParams.view = 'compact';
+            const olderRes: Record<string, unknown> | null = await c.call<Record<string, unknown>>('threads/read', olderParams).catch(() => null);
             if (!olderRes || gen !== openGenRef.current) return;
             const older = settleHistoricalRunningTools(decodeHistoryMessages(olderRes.messages), false);
             if (older.length > 0) {
@@ -698,8 +735,12 @@ export function useModexStore() {
         }
         setMessages(decoded);
         setSubagents(decodedSubagents);
+        if (Array.isArray(readRes.prompt_index)) {
+          setPromptIndex(decodePromptIndex(readRes.prompt_index));
+        }
         setPendingPlan(extractPendingPlanFromHistory(readRes.messages, threadId));
         setHistoryCursor(nextCursor);
+        setNewerHistoryCursor(null);
         if (!epochChanged) {
           setActiveTurnId(turnId);
           setRunningThreadIds((prev) => (isActiveTurn ? addThreadId(prev, threadId) : removeThreadId(prev, threadId)));
@@ -1472,6 +1513,192 @@ export function useModexStore() {
     [setPrefsTracked, t.defaultAgentClearedToast, t.defaultAgentSavedToast],
   );
 
+  const loadTurnActivity = useCallback(
+    async (turnId: string) => {
+      const c = clientRef.current;
+      const tid = activeThreadRef.current;
+      const ws = activeWorkspaceRef.current;
+      const cleanTurnId = turnId.trim();
+      if (!c || !tid || !cleanTurnId || !compactHistoryRef.current) return;
+      const cacheKey = `${tid}:${cleanTurnId}`;
+      const cached = turnActivityCacheRef.current.get(cacheKey);
+      if (cached) {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.turnSummary?.turnId === cleanTurnId || (m.turnId === cleanTurnId && m.turnSummary)
+              ? {
+                  ...m,
+                  tools: cached,
+                  turnSummary: { ...m.turnSummary!, loaded: true, loading: false, loadError: undefined },
+                }
+              : m,
+          ),
+        );
+        return;
+      }
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.turnSummary?.turnId === cleanTurnId || (m.turnId === cleanTurnId && m.turnSummary)
+            ? { ...m, turnSummary: { ...m.turnSummary!, loading: true, loadError: undefined } }
+            : m,
+        ),
+      );
+      try {
+        const res = await c.call<Record<string, unknown>>('threads/turn_activity', {
+          thread_id: tid,
+          turn_id: cleanTurnId,
+          workspace: ws,
+        });
+        if (activeThreadRef.current !== tid) return;
+        const decoded = decodeHistoryMessages(res.messages);
+        const tools = decoded.flatMap((m) => m.tools);
+        const cache = turnActivityCacheRef.current;
+        cache.delete(cacheKey);
+        cache.set(cacheKey, tools);
+        while (cache.size > 60) {
+          const oldest = cache.keys().next().value;
+          if (!oldest) break;
+          cache.delete(oldest);
+        }
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.turnSummary?.turnId === cleanTurnId || (m.turnId === cleanTurnId && m.turnSummary)
+              ? {
+                  ...m,
+                  tools,
+                  turnSummary: { ...m.turnSummary!, loaded: true, loading: false, loadError: undefined },
+                }
+              : m,
+          ),
+        );
+      } catch (err) {
+        if (activeThreadRef.current !== tid) return;
+        const msg = err instanceof Error ? err.message : 'Failed to load turn activity';
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.turnSummary?.turnId === cleanTurnId || (m.turnId === cleanTurnId && m.turnSummary)
+              ? { ...m, turnSummary: { ...m.turnSummary!, loading: false, loadError: msg } }
+              : m,
+          ),
+        );
+      }
+    },
+    [clientRef],
+  );
+
+  const returnToLatestHistory = useCallback(() => {
+    const backup = latestHistoryBackupRef.current;
+    latestHistoryBackupRef.current = null;
+    if (backup) {
+      setMessages(backup.messages);
+      setHistoryCursor(backup.cursor);
+    }
+    setNewerHistoryCursor(null);
+    loadingNewerRef.current = false;
+    setLoadingNewer(false);
+  }, []);
+
+  const jumpToPromptEntry = useCallback(
+    async (entry: PromptIndexEntry): Promise<string> => {
+      const c = clientRef.current;
+      const tid = activeThreadRef.current;
+      const ws = activeWorkspaceRef.current;
+      if (!c || !tid || !entry.id) return '';
+      if (messagesRef.current.some((m) => m.id === entry.id)) {
+        return entry.id;
+      }
+      if (!entry.cursor || !compactHistoryRef.current) return '';
+      const gen = openGenRef.current;
+      try {
+        const res = await c.call<Record<string, unknown>>('threads/read', {
+          thread_id: tid,
+          workspace: ws,
+          include_turns: true,
+          limit: 25,
+          cursor: entry.cursor,
+          view: 'compact',
+        });
+        if (gen !== openGenRef.current || activeThreadRef.current !== tid) return '';
+        const decoded = settleHistoricalRunningTools(decodeHistoryMessages(res.messages), false);
+        const nextCursor = typeof res.next_cursor === 'string' && res.next_cursor ? res.next_cursor : null;
+        const afterCursor = typeof res.after_cursor === 'string' && res.after_cursor ? res.after_cursor : null;
+        const curMsgs = messagesRef.current;
+        const curIds = new Set(curMsgs.map((m) => m.id));
+        const overlaps = decoded.some((m) => m.id && curIds.has(m.id));
+        if (!afterCursor || overlaps) {
+          const merged = mergeOlderHistoryMessages(decoded, curMsgs);
+          const visFirstId = curMsgs.find((m) => m.id)?.id;
+          const coversStart = !visFirstId || decoded.some((m) => m.id === visFirstId);
+          setMessages(merged);
+          setHistoryCursor(!afterCursor || coversStart ? nextCursor : historyCursorRef.current);
+          setNewerHistoryCursor(null);
+          latestHistoryBackupRef.current = null;
+        } else {
+          if (!latestHistoryBackupRef.current) {
+            latestHistoryBackupRef.current = { messages: curMsgs, cursor: historyCursorRef.current };
+          }
+          setMessages(decoded);
+          setHistoryCursor(nextCursor);
+          setNewerHistoryCursor(afterCursor);
+        }
+        return entry.id;
+      } catch (err) {
+        pushToastRef.current(err instanceof Error ? err.message : 'Failed to jump to prompt', true);
+        return '';
+      }
+    },
+    [clientRef],
+  );
+
+  const loadNewerHistory = useCallback(async () => {
+    const c = clientRef.current;
+    const tid = activeThreadRef.current;
+    const ws = activeWorkspaceRef.current;
+    const afterCursor = newerHistoryCursorRef.current;
+    if (!c || !tid || !afterCursor || loadingNewerRef.current || !compactHistoryRef.current) return;
+    const gen = openGenRef.current;
+    loadingNewerRef.current = true;
+    setLoadingNewer(true);
+    try {
+      const res = await c.call<Record<string, unknown>>('threads/read', {
+        thread_id: tid,
+        workspace: ws,
+        include_turns: true,
+        limit: 25,
+        after_cursor: afterCursor,
+        view: 'compact',
+      });
+      if (gen !== openGenRef.current || activeThreadRef.current !== tid) return;
+      const decoded = settleHistoricalRunningTools(decodeHistoryMessages(res.messages), false);
+      const nextAfter =
+        typeof res.after_cursor === 'string' && res.after_cursor && res.after_cursor !== afterCursor
+          ? res.after_cursor
+          : null;
+      const backup = latestHistoryBackupRef.current;
+      const mergedJump = mergeNewerHistoryMessages(messagesRef.current, decoded);
+      const backupIds = new Set(backup?.messages.map((m) => m.id) ?? []);
+      const overlapsBackup = Boolean(backup && mergedJump.some((m) => m.id && backupIds.has(m.id)));
+      if (!nextAfter || overlapsBackup) {
+        const unified = backup ? mergeNewerHistoryMessages(mergedJump, backup.messages) : mergedJump;
+        setMessages(unified);
+        setNewerHistoryCursor(null);
+        latestHistoryBackupRef.current = null;
+      } else {
+        setMessages(mergedJump);
+        setNewerHistoryCursor(nextAfter);
+      }
+    } catch (err) {
+      if (gen === openGenRef.current && activeThreadRef.current === tid) {
+        pushToastRef.current(err instanceof Error ? err.message : 'Failed loading newer messages', true);
+      }
+    } finally {
+      if (gen === openGenRef.current && activeThreadRef.current === tid) {
+        loadingNewerRef.current = false;
+        setLoadingNewer(false);
+      }
+    }
+  }, [clientRef]);
+
   const threadActions = useThreadSessionActions({
     t,
     clientRef,
@@ -1524,6 +1751,7 @@ export function useModexStore() {
     setSubagents,
     setHistoryCursor,
     loadingOlderRef,
+    compactHistoryRef,
     setLoadingOlder,
     setUsage,
     setLoadingUsage,
@@ -1748,13 +1976,16 @@ export function useModexStore() {
     slashCommands,
     messages,
     subagents,
+    promptIndex,
     loadingCatalogue,
     loadingThread,
     loadingOlder,
+    loadingNewer,
     loadingModels,
     loadingPermissions,
     loadingUsage,
     historyCursor,
+    newerHistoryCursor,
     activeTurnId,
     turnStartedAt,
     pendingTurn,
@@ -1807,6 +2038,9 @@ export function useModexStore() {
     computerSupported:
       Array.isArray(hubStatus.ready?.capabilities) &&
       hubStatus.ready.capabilities.includes('computer_use'),
+    compactHistorySupported:
+      Array.isArray(hubStatus.ready?.capabilities) &&
+      hubStatus.ready.capabilities.includes('compact_history'),
     subscribeComputerEvents,
     previewCodeUpdatedNonce,
     previewTurnCompletedNonce,
@@ -1820,6 +2054,8 @@ export function useModexStore() {
     changePermissionProfile: threadActions.changePermissionProfile,
     refreshUsage: threadActions.refreshUsage,
     toggleProjectExpanded,
+    toggleProjectsCollapsed,
+    collapseAllProjects,
     togglePinThread,
     prunePinnedThreads: pruneThreadState,
     removeExpandedProject,
@@ -1843,6 +2079,10 @@ export function useModexStore() {
     retryHostConnection: hostsCtrl.retryHostConnection,
     refreshAll: () => clientRef.current && refreshCatalogueAndSessions(clientRef.current, showArchivedRef.current, true),
     loadOlderHistory: threadActions.loadOlderHistory,
+    loadNewerHistory,
+    returnToLatestHistory,
+    jumpToPromptEntry,
+    loadTurnActivity,
     forkFromMessage: threadActions.forkFromMessage,
   };
 }

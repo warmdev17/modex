@@ -3,6 +3,55 @@ package dev.modex
 import org.json.JSONArray
 import org.json.JSONObject
 
+internal data class TurnSummaryMeta(
+    val headline: String,
+    val leadKind: String,
+    val totalSteps: Int,
+    val thoughtCount: Int,
+    val commandCount: Int,
+    val webCount: Int,
+    val fileCount: Int,
+    val failedCount: Int,
+    val diffAdded: Int,
+    val diffRemoved: Int,
+    val durationMs: Long = 0L,
+    val hasComputerUse: Boolean = false,
+) {
+    fun toJson(): JSONObject = JSONObject()
+        .put("headline", headline)
+        .put("lead_kind", leadKind)
+        .put("total_steps", totalSteps)
+        .put("thought_count", thoughtCount)
+        .put("command_count", commandCount)
+        .put("web_count", webCount)
+        .put("file_count", fileCount)
+        .put("failed_count", failedCount)
+        .put("diff_added", diffAdded)
+        .put("diff_removed", diffRemoved)
+        .put("duration_ms", durationMs)
+        .put("has_computer_use", hasComputerUse)
+}
+
+internal fun readTurnSummaryMeta(raw: JSONObject?): TurnSummaryMeta? {
+    if (raw == null) return null
+    val totalSteps = raw.optInt("total_steps", 0).coerceAtLeast(0)
+    if (totalSteps <= 0) return null
+    return TurnSummaryMeta(
+        headline = raw.optCleanString("headline").take(240),
+        leadKind = raw.optCleanString("lead_kind").ifBlank { "command" },
+        totalSteps = totalSteps,
+        thoughtCount = raw.optInt("thought_count", 0).coerceAtLeast(0),
+        commandCount = raw.optInt("command_count", 0).coerceAtLeast(0),
+        webCount = raw.optInt("web_count", 0).coerceAtLeast(0),
+        fileCount = raw.optInt("file_count", 0).coerceAtLeast(0),
+        failedCount = raw.optInt("failed_count", 0).coerceAtLeast(0),
+        diffAdded = raw.optInt("diff_added", 0).coerceAtLeast(0),
+        diffRemoved = raw.optInt("diff_removed", 0).coerceAtLeast(0),
+        durationMs = raw.optLong("duration_ms", 0L).coerceAtLeast(0L),
+        hasComputerUse = raw.optBoolean("has_computer_use", false),
+    )
+}
+
 internal data class ChatEntry(
     val id: String = "", val role: String, val text: String = "", val command: String = "",
     val status: String = "", val exitCode: Int? = null, val cwd: String = "", val attachments: List<Attachment> = emptyList(),
@@ -12,12 +61,14 @@ internal data class ChatEntry(
     val planProposal: Boolean = false,
     val nativeMessageId: String = "",
     val browserTabs: List<TaggedBrowserTab> = emptyList(),
+    val turnSummary: TurnSummaryMeta? = null,
 ) {
     fun toJson(): JSONObject = JSONObject().put("id", id).put("role", when (role) { "You" -> "user"; "Codex" -> "assistant"; else -> role })
         .put("activity_item", agentActivity?.toJson()).put("turn_notice", notice?.toJson() ?: JSONObject.NULL).put("turn_id", turnId).put("started_at_ms", startedAtMs ?: JSONObject.NULL).put("duration_ms", durationMs ?: JSONObject.NULL).put("activity", activity)
         .put("queued_questions", JSONArray(queuedQuestions.map { it.toJson() })).put("queued_answer_ids", JSONArray(queuedAnswerIds))
         .put("plan_handled", planHandled).put("plan_proposal", planProposal).put("summary_parts", JSONArray(summaryParts)).put("attachments", JSONArray().apply { attachments.forEach { put(it.toJson().put("name", it.name).put("size", it.size)) } }).put("text", text).put("command", command).put("status", status).put("cwd", cwd).put("exit_code", exitCode ?: JSONObject.NULL)
         .put("native_message_id", nativeMessageId)
+        .put("turn_summary", turnSummary?.toJson() ?: JSONObject.NULL)
 }
 
 private const val OUTPUT_LIMIT = 65536
@@ -76,7 +127,9 @@ internal fun readChat(list: JSONArray, now: Long = System.currentTimeMillis()): 
         planProposal = m.optBoolean("plan_proposal"),
     )
     val activityItem = m.optJSONObject("activity_item")
+    val turnSummary = if (role == "turn_summary") readTurnSummaryMeta(m.optJSONObject("turn_summary")) else null
     when {
+        role == "turn_summary" -> entry.copy(turnSummary = turnSummary)
         role == "agent_activity" -> entry.copy(agentActivity = AgentActivity.read(activityItem))
         activityItem != null -> entry.withToolActivity(activityItem)
         else -> queued

@@ -3,7 +3,6 @@ package antigravity
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,6 +19,7 @@ import (
 	"github.com/warmdev/modex/internal/diagnostic"
 	"github.com/warmdev/modex/internal/execution"
 	"github.com/warmdev/modex/internal/goal"
+	"github.com/warmdev/modex/internal/historycompact"
 	"github.com/warmdev/modex/internal/hoststate"
 )
 
@@ -280,6 +280,9 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 		if cmd.Method == "threads/read" {
 			return r.handleSubagentRead(id, p, emit)
 		}
+		if cmd.Method == "threads/turn_activity" {
+			return r.handleSubagentTurnActivity(id, p)
+		}
 		return nil, true, errors.New("Antigravity subagent conversations are read-only")
 	}
 	if !strings.HasPrefix(id, prefix) {
@@ -301,7 +304,7 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 	canonicalWS, err := canonical(workspace)
 	if err != nil {
 		cleanWS := canonicalAllowDeleted(workspace)
-		if (cmd.Method == "threads/delete" || cmd.Method == "threads/read") &&
+		if (cmd.Method == "threads/delete" || cmd.Method == "threads/read" || cmd.Method == "threads/turn_activity") &&
 			(!hasSuppliedWorkspace || filepath.Clean(workspace) == filepath.Clean(c.Workspace) || (cleanWS != "" && cleanWS == filepath.Clean(c.Workspace))) {
 			canonicalWS = c.Workspace
 		} else {
@@ -394,6 +397,28 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 		result := map[string]any{"session": sess, "token_usage": c.usage, "rate_limits": limits}
 		r.mu.Unlock()
 		return result, true, nil
+	case "threads/turn_activity":
+		turnID := strings.TrimSpace(str("turn_id"))
+		if turnID == "" {
+			return nil, true, errors.New("turn_id is required")
+		}
+		if _, err := r.loadWithOptions(ctx, c, false); err != nil {
+			return nil, true, err
+		}
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		items := antigravityMessagesToCompactItems(c.messages)
+		turns := historycompact.PartitionTurns(items)
+		start, end, ok := historycompact.FindTurnActivityIndices(turns, items, turnID)
+		work := []message{}
+		if ok {
+			for _, m := range c.messages[start:end] {
+				if historycompact.IsCollapsibleWorkRole(m.Role) {
+					work = append(work, cloneMessage(m))
+				}
+			}
+		}
+		return map[string]any{"thread_id": c.ID, "turn_id": turnID, "messages": work}, true, nil
 	case "threads/read":
 		include := false
 		if raw, ok := p["include_turns"]; ok && (string(raw) == "null" || json.Unmarshal(raw, &include) != nil) {
@@ -410,12 +435,20 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 		}
 		r.reconcileParentSubagents(c)
 		limit := 0
+		_, hasCursor := p["cursor"]
 		if raw, ok := p["limit"]; ok {
 			if json.Unmarshal(raw, &limit) != nil || limit < 1 || limit > 50 {
 				return nil, true, errors.New("history limit must be 1..50")
 			}
-		} else if _, ok := p["cursor"]; ok {
+		} else if hasCursor {
 			return nil, true, errors.New("history cursor requires limit")
+		}
+		viewRaw, hasView := p["view"]
+		idxRaw, hasIdx := p["include_prompt_index"]
+		afterRaw, hasAfter := p["after_cursor"]
+		view, includePromptIndex, afterCursor, err := historycompact.ParseReadOptions(viewRaw, idxRaw, afterRaw, hasView, hasIdx, hasAfter, hasCursor, limit > 0)
+		if err != nil {
+			return nil, true, err
 		}
 		r.mu.Lock()
 		defer r.mu.Unlock()
@@ -435,23 +468,12 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 				phase = snap.Phase
 			}
 		}
+		compactItems := antigravityMessagesToCompactItems(msgs)
 		var revision string
 		if limit > 0 {
 			// Compute history_revision before stamping volatile per-millisecond elapsed_ms
-			// so active turns keep a stable revision across reconnect/observe polls, while
-			// still invalidating cached pages whenever active/phase or messages change.
-			h := sha256.New()
-			h.Write([]byte("agy-history-v2\x00"))
-			if c.active != "" {
-				h.Write([]byte("active:1\x00"))
-			} else {
-				h.Write([]byte("active:0\x00"))
-			}
-			h.Write([]byte(string(phase)))
-			h.Write([]byte{0})
-			b, _ := json.Marshal(msgs)
-			h.Write(b)
-			revision = fmt.Sprintf("%x", h.Sum(nil))
+			// so active turns keep a stable revision across reconnect/observe polls.
+			revision = historycompact.FastRevision("agy-history-v3", view, c.active != "", string(phase), compactItems, "")
 		}
 		var activeElapsedMs *int64
 		if c.active != "" && !c.turnStartedAt.IsZero() {
@@ -467,8 +489,39 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 				}
 			}
 		}
-		end := len(msgs)
 		cursor := str("cursor")
+		if view == "compact" {
+			turns := historycompact.PartitionTurns(compactItems)
+			startTurn, endTurn, nextCursor, nextAfterCursor, sliceErr := historycompact.SliceTurns(turns, len(msgs), limit, cursor, afterCursor)
+			if sliceErr != nil {
+				return nil, true, sliceErr
+			}
+			pageMsgs := compactAntigravityTurns(msgs, compactItems, turns[startTurn:endTurn], c.active)
+			if cursor == "" && afterCursor == "" && startTurn > 0 {
+				pageMsgs = carryOlderAgentActivities(msgs[:turns[startTurn].Start], pageMsgs)
+			}
+			result := map[string]any{"thread": thread(c), "messages": pageMsgs}
+			execution.AnnotateReadResult(result, c.active != "", c.active, activeElapsedMs, phase)
+			if limit > 0 {
+				result["history_revision"] = revision
+				result["next_cursor"] = nil
+				result["after_cursor"] = nil
+				if nextCursor != "" {
+					result["next_cursor"] = nextCursor
+					if anchor := historycompact.PromptAnchorBeforeTurn(turns, startTurn); anchor != nil {
+						result["prompt_anchor"] = anchor
+					}
+				}
+				if nextAfterCursor != "" {
+					result["after_cursor"] = nextAfterCursor
+				}
+			}
+			if includePromptIndex {
+				result["prompt_index"] = historycompact.BuildPromptIndex(turns, historycompact.DefaultMaxPromptIndex)
+			}
+			return result, true, nil
+		}
+		end := len(msgs)
 		if cursor != "" {
 			n, e := strconv.Atoi(cursor)
 			if e != nil || n < 0 || n > end {
@@ -495,6 +548,10 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 					result["prompt_anchor"] = anchor
 				}
 			}
+		}
+		if includePromptIndex {
+			turns := historycompact.PartitionTurns(compactItems)
+			result["prompt_index"] = historycompact.BuildPromptIndex(turns, historycompact.DefaultMaxPromptIndex)
 		}
 		return result, true, nil
 	case "turn/start":

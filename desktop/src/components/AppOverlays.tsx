@@ -220,10 +220,16 @@ export function AppOverlays({
             t={store.t}
             open={promptJumpOpen}
             messages={store.messages}
+            promptIndex={store.promptIndex}
             hasOlderHistory={Boolean(store.historyCursor)}
             loadingOlder={store.loadingOlder}
             onLoadOlder={onLoadOlder}
             onSelectPrompt={onSelectPromptJump}
+            onSelectRemotePrompt={(entry) => {
+              void store.jumpToPromptEntry(entry).then((targetId) => {
+                if (targetId) onSelectPromptJump(targetId);
+              });
+            }}
             onClose={() => setPromptJumpOpen(false)}
           />
         </Suspense>

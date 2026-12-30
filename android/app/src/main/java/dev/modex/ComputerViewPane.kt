@@ -89,7 +89,7 @@ internal fun ComputerViewPane(
     val hasBrowserLive = browser.isLiveBrowser
     val isLive = if (isBrowserMode) hasBrowserLive else session?.isLive == true
     val isTakeover = if (isBrowserMode) (state.browserTakeover || session?.isTakeover == true) else session?.isTakeover == true
-    val isFrozen = session?.isFrozen == true
+    val isFrozen = if (isBrowserMode) browser.frozen else session?.isFrozen == true
     val lifecycleOwner = LocalLifecycleOwner.current
     val containerSize = rememberContainerDpSize()
     val compactLandscape = isCompactLandscapeHeight(containerSize.height.value.toInt(), containerSize.width.value.toInt())
@@ -627,7 +627,10 @@ internal fun ComputerViewPane(
                             Text(tr("Keys", "Phím"), maxLines = 1)
                         }
                         Button(
-                            onClick = { showStopSheet = true },
+                            onClick = {
+                                if (isBrowserMode && session == null) bindings.onPanicStop(true)
+                                else showStopSheet = true
+                            },
                             enabled = bindings.connected && !state.busy,
                             shape = CircleShape,
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
@@ -887,6 +890,36 @@ internal fun ComputerViewPane(
                                 ) {
                                     Text(tr("Start sandbox", "Bật sandbox"))
                                 }
+                            }
+                        }
+                    }
+                    isBrowserMode && activeTab != null && (!activeTab.isStreamable || browser.frozen) && frameBitmap == null -> {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.padding(24.dp),
+                        ) {
+                            ChatGlyph(ChatIcon.Computer, color = palette.accent, glyphSize = 36.dp)
+                            Text(
+                                tr("Tab not shared yet", "Tab chưa được chia sẻ"),
+                                style = MaterialTheme.typography.titleSmall,
+                                color = Color(0xFFCDD6F4),
+                            )
+                            Text(
+                                tr(
+                                    "Share this tab in Chrome Companion or tap below to view it.",
+                                    "Chia sẻ tab này trong Chrome Companion hoặc bấm nút bên dưới để xem.",
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color(0xFFA6ADC8),
+                            )
+                            Button(
+                                onClick = { bindings.onAttachBrowserTab(activeTab.id) },
+                                enabled = bindings.connected && !state.busy,
+                                shape = CircleShape,
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
+                                Text(tr("Share & View tab", "Chia sẻ & xem tab"))
                             }
                         }
                     }

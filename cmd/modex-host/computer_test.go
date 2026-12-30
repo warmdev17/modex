@@ -168,6 +168,9 @@ func TestComputerUseRPCsAndDrainPolicy(t *testing.T) {
 	if _, err := handleComputerCommand(ctx, mgr, bridge.Command{Method: "computer/browser/pick", Params: json.RawMessage(`{"x":1001,"y":200}`)}); err == nil {
 		t.Fatal("expected out-of-range x validation error for computer/browser/pick")
 	}
+	if _, err := handleComputerCommand(ctx, mgr, bridge.Command{Method: "computer/browser/select", Params: json.RawMessage(`{"tab_id":"ext:10","attach":true}`)}); err == nil || !strings.Contains(err.Error(), "browser_extension_offline") {
+		t.Fatalf("expected attach=true to dispatch AttachBrowserTab and fail offline, got %v", err)
+	}
 	if _, err := handleComputerCommand(ctx, mgr, bridge.Command{Method: "computer/mcp/register", Params: json.RawMessage(`{"agent":"codex","bogus":1}`)}); err == nil {
 		t.Fatal("expected strict JSON rejection for unknown mcp register param")
 	}
@@ -280,5 +283,113 @@ func TestInjectBrowserTabReferencesStripsUnknownKindAndAppendsContext(t *testing
 	}
 	if !strings.HasPrefix(cp.Text, "Check this page for errors\n\n[Modex Browser Target]\n") || !strings.Contains(cp.Text, "tab_id=ext:7") || !strings.Contains(cp.Text, "brand=chrome") {
 		t.Fatalf("unexpected chip-only target injection: %q", cp.Text)
+	}
+}
+
+func TestTurnBrowserTrackerConcurrentIsolation(t *testing.T) {
+	tr := newTurnBrowserTracker()
+	tr.MarkTurnStarted("claude-1", false)
+	tr.MarkTurnStarted("agy-1", false)
+	if !payloadUsesComputerTools(mustJSON(map[string]any{"item": map[string]any{"tool": "mcp__modex-computer__browser_click"}})) {
+		t.Fatal("expected payloadUsesComputerTools to detect modex-computer tool")
+	}
+	tr.MarkThreadUsedBrowser("claude-1")
+
+	// Antigravity finishing while Claude drives browser must NOT release Chrome.
+	if tr.MarkTurnEnded("agy-1") {
+		t.Fatal("unrelated Antigravity turn ending must not release Claude's browser control")
+	}
+	// Start another non-browser turn, then finish Claude: Claude MUST release immediately.
+	tr.MarkTurnStarted("agy-2", false)
+	if !tr.MarkTurnEnded("claude-1") {
+		t.Fatal("Claude browser turn ending must immediately release browser control even while agy-2 runs")
+	}
+	if got := extractTurnThreadID(mustJSON(map[string]any{"threadId": "t-camel"})); got != "t-camel" {
+		t.Fatalf("extractTurnThreadID camel mismatch: %q", got)
+	}
+	if got := extractTurnThreadID(mustJSON(map[string]any{"session_id": "s-snake"})); got != "s-snake" {
+		t.Fatalf("extractTurnThreadID session_id mismatch: %q", got)
+	}
+}
+
+func TestTurnBrowserTrackerIgnoresProseAndPrunesStaleEntries(t *testing.T) {
+	// Prose mentioning browser_tabs or modex-computer must NOT poison browser tracking.
+	if itemEventUsesComputerTools(mustJSON(map[string]any{
+		"threadId": "agy-1",
+		"item":     map[string]any{"type": "agentMessage", "text": "Checking browser_tabs and modex-computer"},
+	})) {
+		t.Fatal("agentMessage prose must not trigger computer-use tracking")
+	}
+	if itemEventUsesComputerTools(mustJSON(map[string]any{
+		"threadId": "agy-1",
+		"item":     map[string]any{"type": "userMessage", "text": "Why did browser_click fail?"},
+	})) {
+		t.Fatal("userMessage prose must not trigger computer-use tracking")
+	}
+	if itemEventUsesComputerTools(mustJSON(map[string]any{
+		"threadId": "agy-1",
+		"item":     map[string]any{"type": "reasoning", "text": "Let me think about browser_observe"},
+	})) {
+		t.Fatal("reasoning prose must not trigger computer-use tracking")
+	}
+	if !itemEventUsesComputerTools(mustJSON(map[string]any{
+		"threadId": "cc-1",
+		"item":     map[string]any{"type": "commandExecution", "command": "mcp__modex-computer__browser_open"},
+	})) {
+		t.Fatal("commandExecution running browser_open must trigger computer-use tracking")
+	}
+	if promptRequestsBrowserControl(mustJSON(map[string]any{"text": "Why is browser_tabs showing shared=true?"})) {
+		t.Fatal("plain user prose mentioning browser_tabs must not trigger browser control")
+	}
+	if !promptRequestsBrowserControl(mustJSON(map[string]any{"text": "Open @tab:ext-116862-youtube-com"})) {
+		t.Fatal("@tab mention must trigger browser control")
+	}
+	if !promptRequestsBrowserControl(mustJSON(map[string]any{"text": "Hi\n\n[Modex Browser Target]\n- tab_id=ext:1"})) {
+		t.Fatal("[Modex Browser Target] block must trigger browser control")
+	}
+
+	now := time.Unix(1000, 0)
+	busy := map[string]bool{}
+	tr := newTurnBrowserTrackerWithLiveness(
+		func(id string) bool { return busy[id] },
+		func() int { return len(busy) },
+	)
+	tr.nowFn = func() time.Time { return now }
+
+	// Late item/completed on an already-idle thread must NOT resurrect it into browserThreads/activeThreads.
+	tr.MarkThreadUsedBrowser("ghost-idle")
+	if len(tr.activeThreads) != 0 || len(tr.browserThreads) != 0 {
+		t.Fatalf("late item on idle thread poisoned tracker: active=%v browser=%v", tr.activeThreads, tr.browserThreads)
+	}
+
+	// MarkTurnFailed cleans up a failed turn/start.
+	tr.MarkTurnStarted("failed-start", true)
+	tr.MarkTurnFailed("failed-start")
+	if len(tr.activeThreads) != 0 || len(tr.browserThreads) != 0 {
+		t.Fatalf("MarkTurnFailed did not clean up entry: active=%v browser=%v", tr.activeThreads, tr.browserThreads)
+	}
+
+	// A stale thread older than 2s that is no longer busy must be pruned on MarkTurnEnded.
+	tr.MarkTurnStarted("stale-ghost", true)
+	now = now.Add(3 * time.Second)
+	busy["cc-live"] = true
+	tr.MarkTurnStarted("cc-live", true)
+	delete(busy, "cc-live")
+	if !tr.MarkTurnEnded("cc-live") {
+		t.Fatal("expected stale non-busy thread to be pruned so cc-live end releases Chrome")
+	}
+
+	// A concurrently running busy thread started with browser must still prevent release.
+	busy["cc-a"] = true
+	busy["cc-b"] = true
+	tr.MarkTurnStarted("cc-a", true)
+	tr.MarkTurnStarted("cc-b", true)
+	delete(busy, "cc-a")
+	if tr.MarkTurnEnded("cc-a") {
+		t.Fatal("active busy browser thread cc-b must keep Chrome attached")
+	}
+	delete(busy, "cc-b")
+	if !tr.MarkTurnEnded("cc-b") {
+		t.Fatal("last browser thread ending must release Chrome")
 	}
 }

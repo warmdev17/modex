@@ -45,6 +45,7 @@ internal data class BackendCapabilities(
     val agentAccounts: Boolean = false,
     val orchestratorConfig: Boolean = false,
     val orchestratorRuns: Boolean = false,
+    val compactHistory: Boolean = false,
     val runtimes: List<String> = emptyList(),
     val backendLabel: String = "",
     internal val legacyHostCapabilities: Set<String> = emptySet(),
@@ -88,6 +89,7 @@ internal data class BackendCapabilities(
         "orchestrator/run/start", "orchestrator/run/list", "orchestrator/run/get",
         "orchestrator/run/approve", "orchestrator/run/cancel", "orchestrator/run/retry",
         "orchestrator/run/followup", "orchestrator/run/cleanup", "orchestrator/run/delete" -> orchestratorRuns
+        "threads/turn_activity" -> compactHistory
         else -> true
     }
 
@@ -177,6 +179,7 @@ internal data class BackendCapabilities(
                 agentAccounts = "agent_accounts" in keys,
                 orchestratorConfig = "orchestrator_config" in keys,
                 orchestratorRuns = "orchestrator_runs" in keys,
+                compactHistory = "compact_history" in keys,
                 runtimes = runtimes,
                 backendLabel = frame.optCleanString("backend_label"),
                 legacyHostCapabilities = legacyAgyKeys,

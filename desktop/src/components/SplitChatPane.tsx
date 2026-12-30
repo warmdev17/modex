@@ -50,6 +50,7 @@ export interface SplitChatPaneHostProps {
   t: Dict;
   client: ModexWSClient | null;
   connected?: boolean;
+  compactHistory?: boolean;
   detail?: DetailLevel;
   agents: AgentInfo[];
   sessions: SessionItem[];
@@ -73,6 +74,7 @@ export function SplitChatPaneHost({
   t,
   client,
   connected = false,
+  compactHistory = false,
   detail,
   agents,
   sessions,
@@ -91,7 +93,7 @@ export function SplitChatPaneHost({
   onOpenFileLink,
   onToast,
 }: SplitChatPaneHostProps) {
-  const pane = useSecondaryPane(client, sessions, { agents, onToast });
+  const pane = useSecondaryPane(client, sessions, { agents, compactHistory, onToast });
   const { openEmpty: openSecondaryEmpty, openThread: openSecondaryThread } = pane;
   const lastNonceRef = useRef(-1);
 

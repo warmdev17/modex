@@ -17,7 +17,12 @@ import { useDesktopShortcuts } from './hooks/useDesktopShortcuts';
 import { usePreviewAutoSuggest } from './hooks/usePreviewAutoSuggest';
 import { useComputerUse } from './hooks/useComputerUse';
 import {
+  SILENT_RECONNECT_BANNER_GRACE_MS,
+  resolveOfflineBannerMode,
+} from './lib/connectionBanner';
+import {
   appendPickedElementsBlock,
+  isComputerUseToolText,
   resolveLiveBrowserPreview,
   resolveTurnBrowserPreviews,
   type BrowserTab,
@@ -258,6 +263,23 @@ export function App() {
       ),
     [store.messages, computerUse.recentActions, computerUse.status?.browser],
   );
+  const activeTurnUsesBrowser = useMemo(() => {
+    if (!store.activeTurnId && !store.pendingTurn) return false;
+    let lastUserText = '';
+    for (let i = store.messages.length - 1; i >= 0; i -= 1) {
+      if (store.messages[i].role === 'user') {
+        lastUserText = store.messages[i].text ?? '';
+        break;
+      }
+    }
+    if (isComputerUseToolText(lastUserText)) return true;
+    for (let i = store.messages.length - 1; i >= 0; i -= 1) {
+      const m = store.messages[i];
+      if (m.role === 'user') break;
+      if (m.tools.some((tl) => isComputerUseToolText(tl.title))) return true;
+    }
+    return false;
+  }, [store.activeTurnId, store.pendingTurn, store.messages]);
   const liveBrowserPreview = useMemo(
     () =>
       resolveLiveBrowserPreview(
@@ -265,8 +287,9 @@ export function App() {
         computerUse.frame,
         computerUse.recentActions,
         store.turnStartedAt,
+        activeTurnUsesBrowser,
       ),
-    [computerUse.status, computerUse.frame, computerUse.recentActions, store.turnStartedAt],
+    [computerUse.status, computerUse.frame, computerUse.recentActions, store.turnStartedAt, activeTurnUsesBrowser],
   );
   const handleOpenComputerView = useCallback(() => setComputerOpen(true), []);
   const handleTakeOverComputer = useCallback(() => {
@@ -274,8 +297,9 @@ export function App() {
     setComputerOpen(true);
   }, [computerUse.setTakeover]);
   const handlePanicStopComputer = useCallback(() => {
-    void computerUse.panicStop(computerUse.status?.session?.state === 'frozen');
-  }, [computerUse.panicStop, computerUse.status?.session?.state]);
+    const isBrowserOnly = computerUse.status?.browser?.view_source === 'browser' && !computerUse.status?.session;
+    void computerUse.panicStop(isBrowserOnly ? false : computerUse.status?.session?.state === 'frozen');
+  }, [computerUse.panicStop, computerUse.status?.browser?.view_source, computerUse.status?.session]);
   const bodyWrapRef = useRef<HTMLDivElement | null>(null);
   const splitStageRef = useRef<HTMLDivElement | null>(null);
   const splitterDragCleanupRef = useRef<(() => void) | null>(null);
@@ -1040,7 +1064,31 @@ export function App() {
   }, []);
 
   const isClientOfflineForRemote = !browserOnline && store.activeHostId !== 'local';
-  const showOfflineBanner = Boolean(store.bridgeError) || !store.hubStatus.connected || isClientOfflineForRemote;
+  const isQuietReconnecting =
+    !store.bridgeError &&
+    !isClientOfflineForRemote &&
+    !store.hubStatus.connected &&
+    Boolean(store.hubStatus.reconnecting) &&
+    !store.hubStatus.error &&
+    !store.hubStatus.local_host_error &&
+    !(store.activeHostId === 'local' && (store.hubStatus.local_host_starting || store.startingLocalHost));
+  const [silentReconnectTimedOut, setSilentReconnectTimedOut] = useState(false);
+  useEffect(() => {
+    setSilentReconnectTimedOut(false);
+    if (!isQuietReconnecting) return undefined;
+    const timer = window.setTimeout(() => {
+      setSilentReconnectTimedOut(true);
+    }, SILENT_RECONNECT_BANNER_GRACE_MS);
+    return () => window.clearTimeout(timer);
+  }, [isQuietReconnecting, store.activeHostId]);
+  const offlineBannerMode = resolveOfflineBannerMode({
+    bridgeError: store.bridgeError,
+    isClientOfflineForRemote,
+    activeHostId: store.activeHostId,
+    hubStatus: store.hubStatus,
+    startingLocalHost: store.startingLocalHost,
+    silentReconnectTimedOut,
+  });
 
   const handleCloudHostConnected = useCallback(
     (res: { host_id: string; host_name: string; host_transport: string }) =>
@@ -1076,12 +1124,15 @@ export function App() {
       activeOrchRunId={store.activeOrchRunId}
       showArchived={store.showArchived}
       expandedProjects={store.prefs.expandedProjects}
+      projectsCollapsed={store.prefs.projectsCollapsed}
       hostname={store.hostname}
       versionStr={store.versionStr}
       desktopUpdateVersion={desktopUpdate?.update_available ? desktopUpdate.latest_version : undefined}
       onOpenDesktopUpdate={() => openSettingsModal('host')}
       onSetShowArchived={store.setShowArchived}
       onToggleProject={store.toggleProjectExpanded}
+      onToggleProjectsCollapsed={store.toggleProjectsCollapsed}
+      onCollapseAllProjects={store.collapseAllProjects}
       onTogglePinThread={store.togglePinThread}
       onPrunePinnedThreads={store.prunePinnedThreads}
       onRemoveExpandedProject={store.removeExpandedProject}
@@ -1219,10 +1270,8 @@ export function App() {
                 </div>
               </header>
             )}
-            {showOfflineBanner && (
-              store.activeHostId === 'local' &&
-              !store.bridgeError &&
-              (store.hubStatus.local_host_starting || store.startingLocalHost) ? (
+            {offlineBannerMode !== 'none' && (
+              offlineBannerMode === 'starting' ? (
                 <div
                   className="mx-status-banner starting"
                   style={{
@@ -1477,6 +1526,11 @@ export function App() {
                     loadingThread={store.loadingThread}
                     loadingOlder={store.loadingOlder}
                     historyCursor={store.historyCursor}
+                    newerHistoryCursor={store.newerHistoryCursor}
+                    loadingNewer={store.loadingNewer}
+                    onLoadNewer={() => void store.loadNewerHistory()}
+                    onReturnToLatest={store.returnToLatestHistory}
+                    onLoadTurnActivity={(turnId) => void store.loadTurnActivity(turnId)}
                     detail={store.prefs.detail}
                     connected={store.hubStatus.connected}
                     activeTurnMessageIds={activeTurnState.activeMessageIds}
@@ -1731,6 +1785,7 @@ export function App() {
                   t={store.t}
                   client={store.client}
                   connected={store.hubStatus.connected}
+                  compactHistory={store.compactHistorySupported}
                   detail={store.prefs.detail}
                   agents={store.agents}
                   sessions={store.allSessions}
@@ -1909,6 +1964,7 @@ export function App() {
               onStopInternalBrowser={computerUse.stopInternalBrowser}
               onOpenBrowserTab={computerUse.openBrowserTab}
               onSelectBrowserTab={computerUse.selectBrowserTab}
+              onAttachBrowserTab={computerUse.attachBrowserTab}
               onNavigateBrowserTab={computerUse.navigateBrowserTab}
               onCloseBrowserTab={computerUse.closeBrowserTab}
               onSetViewSource={computerUse.setViewSource}

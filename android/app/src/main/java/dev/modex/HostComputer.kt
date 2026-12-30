@@ -76,7 +76,10 @@ internal data class BrowserTab(
     val shared: Boolean = false,
     val attached: Boolean = false,
     val active: Boolean = false,
-)
+) {
+    val isStreamable: Boolean
+        get() = source == "internal" || shared || attached
+}
 
 @Immutable
 internal data class TaggedBrowserTab(
@@ -306,6 +309,7 @@ internal data class BrowserStatus(
     val extensionClients: Int = 0,
     val activeTabId: String = "",
     val viewSource: String = "sandbox",
+    val frozen: Boolean = false,
     val tabs: List<BrowserTab> = emptyList(),
     val persistentProfile: Boolean = true,
     val profileExists: Boolean = false,
@@ -319,6 +323,10 @@ internal data class BrowserStatus(
 ) {
     val isLiveBrowser: Boolean
         get() = internalRunning || (extensionConnected && tabs.isNotEmpty())
+    val activeTab: BrowserTab?
+        get() = tabs.firstOrNull { it.id == activeTabId } ?: tabs.firstOrNull()
+    val isActiveTabStreamable: Boolean
+        get() = !frozen && (activeTab?.isStreamable ?: internalRunning)
 }
 
 internal fun browserBrandLabel(brand: String, source: String): String =
@@ -503,6 +511,50 @@ private fun buildBrowserPreviewState(
     )
 }
 
+private val COMPUTER_USE_TOOL_KEYWORDS = listOf(
+    "modex-computer",
+    "[modex browser target]",
+    "[modex picked element]",
+    "@tab:",
+    "browser_observe",
+    "browser_click",
+    "browser_type",
+    "browser_key",
+    "browser_scroll",
+    "browser_navigate",
+    "browser_wait",
+    "browser_select",
+    "browser_fill_form",
+    "browser_upload",
+    "browser_console",
+    "browser_network",
+    "browser_tabs",
+    "browser_open",
+    "computer_observe",
+    "computer_click",
+    "computer_type",
+    "computer_key",
+    "computer_scroll",
+    "computer_start_sandbox",
+    "computer_launch_app",
+    "computer_request_takeover",
+)
+
+internal fun isComputerUseToolText(text: String): Boolean {
+    if (text.isBlank()) return false
+    val low = text.lowercase()
+    return COMPUTER_USE_TOOL_KEYWORDS.any { it in low }
+}
+
+internal fun turnBundleUsesComputer(bundle: TurnActivityBundle): Boolean {
+    if (isComputerUseToolText(bundle.promptEntry?.text.orEmpty())) return true
+    return bundle.steps.any { step ->
+        isComputerUseToolText(step.title) ||
+            isComputerUseToolText(step.commandText) ||
+            isComputerUseToolText(step.entry.activity)
+    }
+}
+
 internal fun resolveTurnBrowserPreviews(
     bundles: Collection<TurnActivityBundle>,
     actions: List<ComputerActionEvent>,
@@ -522,6 +574,7 @@ internal fun resolveTurnBrowserPreviews(
     val out = linkedMapOf<String, TurnBrowserPreviewState>()
     for (i in ordered.indices) {
         val (bundle, startMs) = ordered[i]
+        if (!turnBundleUsesComputer(bundle)) continue
         val nextStartMs = ordered.getOrNull(i + 1)?.second
         val upperMs = when {
             nextStartMs != null -> nextStartMs - 1L
@@ -541,30 +594,39 @@ internal fun resolveTurnBrowserPreviews(
 internal fun resolveLiveBrowserPreview(
     state: ComputerUseUiState,
     liveWork: ChatEntry?,
+    turnUsesBrowser: Boolean = true,
     onOpenComputerView: () -> Unit,
     onTakeOver: () -> Unit,
     onPanicStop: () -> Unit,
 ): TurnBrowserPreviewState? {
+    if (!turnUsesBrowser || state.browser.frozen || state.session?.isFrozen == true) return null
     val startMs = liveWork?.startedAtMs ?: return null
     if (startMs <= 0L) return null
     val matched = state.recentActions
         .filter { isBrowserPreviewAction(it) && it.timestampMs >= startMs }
         .sortedBy { it.timestampMs }
+    val latest = matched.lastOrNull() ?: return null
+    val stoppedAfter = state.recentActions.any {
+        it.kind == "panic_stop" && it.timestampMs >= latest.timestampMs
+    }
+    if (stoppedAfter) return null
+    if (latest.sessionId.startsWith("ext:")) {
+        val tab = state.browser.tabs.firstOrNull { it.id == latest.sessionId }
+        if (tab == null || !tab.isStreamable) return null
+    } else if (latest.sessionId.startsWith("int:")) {
+        if (!state.browser.internalRunning) return null
+    }
     val activeFrame = state.frame?.takeIf {
         it.sessionId.startsWith("ext:") || it.sessionId.startsWith("int:")
     }
-    val base = if (matched.isNotEmpty()) {
-        buildBrowserPreviewState(
-            matched = matched,
-            browser = state.browser,
-            liveFrame = activeFrame?.takeIf { it.sessionId == matched.last().sessionId } ?: activeFrame,
-            isLive = true,
-            isTakeover = state.browserTakeover || state.session?.isTakeover == true,
-            isFrozen = state.session?.isFrozen == true,
-        )
-    } else {
-        null
-    }
+    val base = buildBrowserPreviewState(
+        matched = matched,
+        browser = state.browser,
+        liveFrame = activeFrame?.takeIf { it.sessionId == latest.sessionId } ?: activeFrame,
+        isLive = true,
+        isTakeover = state.browserTakeover || state.session?.isTakeover == true,
+        isFrozen = false,
+    )
     return base?.copy(
         onOpenComputerView = onOpenComputerView,
         onTakeOver = onTakeOver,
@@ -637,6 +699,7 @@ internal data class ComputerUseBindings(
     val onStopInternalBrowser: () -> Unit = {},
     val onOpenBrowserTab: (String, String) -> Unit = { _, _ -> },
     val onSelectBrowserTab: (String) -> Unit = {},
+    val onAttachBrowserTab: (String) -> Unit = {},
     val onNavigateBrowserTab: (String, String) -> Unit = { _, _ -> },
     val onCloseBrowserTab: (String) -> Unit = {},
     val onClearBrowserProfile: () -> Unit = {},
@@ -734,6 +797,7 @@ internal fun parseBrowserStatus(obj: JSONObject?): BrowserStatus {
         extensionClients = obj.optInt("extension_clients", 0),
         activeTabId = obj.optString("active_tab_id").trim(),
         viewSource = if (obj.optString("view_source") == "browser") "browser" else "sandbox",
+        frozen = obj.optBoolean("frozen", false),
         tabs = tabs,
         persistentProfile = obj.optBoolean("persistent_profile", true),
         profileExists = obj.optBoolean("profile_exists", false),

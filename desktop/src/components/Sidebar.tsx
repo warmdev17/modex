@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Columns2, Download, Pin, PinOff, ScanSearch, ShieldAlert } from 'lucide-react';
+import { ChevronsDownUp, Columns2, Download, Pin, PinOff, ScanSearch, ShieldAlert } from 'lucide-react';
 import { ChatGlyph } from './icons/ChatGlyph';
 import { ConfirmDialog } from './ConfirmDialog';
 import {
@@ -39,12 +39,15 @@ interface SidebarProps {
   activeOrchRunId?: string;
   showArchived: boolean;
   expandedProjects: string[];
+  projectsCollapsed?: boolean;
   hostname: string;
   versionStr: string;
   desktopUpdateVersion?: string;
   onOpenDesktopUpdate?: () => void;
   onSetShowArchived: (val: boolean) => void;
   onToggleProject: (projectId: string) => void;
+  onToggleProjectsCollapsed?: () => void;
+  onCollapseAllProjects?: () => void;
   onTogglePinThread?: (threadId: string) => void;
   onPrunePinnedThreads?: (threadIds: string[]) => void;
   onRemoveExpandedProject?: (projectId: string) => void;
@@ -79,12 +82,15 @@ export function Sidebar({
   activeOrchRunId = '',
   showArchived,
   expandedProjects,
+  projectsCollapsed,
   hostname,
   versionStr,
   desktopUpdateVersion,
   onOpenDesktopUpdate,
   onSetShowArchived,
   onToggleProject,
+  onToggleProjectsCollapsed,
+  onCollapseAllProjects,
   onTogglePinThread,
   onPrunePinnedThreads,
   onRemoveExpandedProject,
@@ -105,6 +111,12 @@ export function Sidebar({
   const [statusFilter, setStatusFilter] = useState<SidebarStatusFilter>('all');
   const [agentFilter, setAgentFilter] = useState('');
   const [showAllOrch, setShowAllOrch] = useState(false);
+  const [localProjectsCollapsed, setLocalProjectsCollapsed] = useState(false);
+  const isProjectsCollapsed = projectsCollapsed ?? localProjectsCollapsed;
+  const handleToggleProjectsCollapsed = () => {
+    if (onToggleProjectsCollapsed) onToggleProjectsCollapsed();
+    else setLocalProjectsCollapsed((prev) => !prev);
+  };
   const [menuState, setMenuState] = useState<{ session: SessionItem; x: number; y: number } | null>(null);
   const [projMenuState, setProjMenuState] = useState<{ project: ProjectItem; x: number; y: number } | null>(null);
   const [renameTarget, setRenameTarget] = useState<SessionItem | null>(null);
@@ -550,40 +562,85 @@ export function Sidebar({
               </div>
             )}
 
-            {!showArchived && visibleProjects.length > 0 && (
-              <div>
-                <div className="mx-section-label">
-                  <span>{t.projectsSection}</span>
-                  <span className="tabular">{visibleProjects.length}</span>
+            {!showArchived && visibleProjects.length > 0 && (() => {
+              const effectiveProjectsCollapsed = isProjectsCollapsed && !hasActiveFilter;
+              const hasExpandedVisibleProject =
+                !effectiveProjectsCollapsed &&
+                !hasActiveFilter &&
+                visibleProjects.some((p) => expandedProjects.includes(p.id));
+              const collapsedHasRunningChild =
+                effectiveProjectsCollapsed &&
+                visibleProjects.some((p) =>
+                  (groupedByProject.map.get(p.id) ?? []).some((c) => runningThreadIds.has(c.id)),
+                );
+              return (
+                <div>
+                  <div className="mx-section-label">
+                    <button
+                      type="button"
+                      className="mx-section-toggle"
+                      aria-expanded={!effectiveProjectsCollapsed}
+                      aria-label={effectiveProjectsCollapsed ? t.expandProjectsSection : t.collapseProjectsSection}
+                      title={effectiveProjectsCollapsed ? t.expandProjectsSection : t.collapseProjectsSection}
+                      disabled={hasActiveFilter}
+                      onClick={handleToggleProjectsCollapsed}
+                    >
+                      <ChatGlyph name={effectiveProjectsCollapsed ? 'chevronRight' : 'chevronDown'} size={12} />
+                      <span>{t.projectsSection}</span>
+                      {collapsedHasRunningChild && (
+                        <span
+                          className="mx-session-spinner mx-project-spinner"
+                          role="status"
+                          aria-label={`${t.projectsSection} — ${t.working}`}
+                          title={`${t.projectsSection}: ${t.working}`}
+                        />
+                      )}
+                    </button>
+                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                      {hasExpandedVisibleProject && onCollapseAllProjects && (
+                        <button
+                          type="button"
+                          className="mx-btn mx-btn-icon mx-orch-new-btn"
+                          title={t.collapseAllProjects}
+                          aria-label={t.collapseAllProjects}
+                          onClick={onCollapseAllProjects}
+                        >
+                          <ChevronsDownUp size={12} />
+                        </button>
+                      )}
+                      <span className="tabular">{visibleProjects.length}</span>
+                    </div>
+                  </div>
+                  {!effectiveProjectsCollapsed &&
+                    visibleProjects.map((p) => {
+                      const children = groupedByProject.map.get(p.id) ?? [];
+                      const expanded = hasActiveFilter ? children.length > 0 : expandedProjects.includes(p.id);
+                      const hasRunningChild = !expanded && children.some((c) => runningThreadIds.has(c.id));
+                      return (
+                        <SidebarProjectGroup
+                          key={p.id}
+                          t={t}
+                          project={p}
+                          childrenSessions={children}
+                          expanded={expanded}
+                          hasRunningChild={hasRunningChild}
+                          onToggle={onToggleProject}
+                          onContextMenu={(project, clientX, clientY) => {
+                            setMenuState(null);
+                            setProjMenuState({
+                              project,
+                              x: Math.max(8, Math.min(clientX, window.innerWidth - 210)),
+                              y: Math.max(8, Math.min(clientY, window.innerHeight - 80)),
+                            });
+                          }}
+                          onRequestDelete={setDeleteProjTarget}
+                          renderSession={renderSessionRow}
+                        />
+                      );
+                    })}
                 </div>
-                {visibleProjects.map((p) => {
-                  const children = groupedByProject.map.get(p.id) ?? [];
-                  const expanded = hasActiveFilter ? children.length > 0 : expandedProjects.includes(p.id);
-                  const hasRunningChild = !expanded && children.some((c) => runningThreadIds.has(c.id));
-                  return (
-                    <SidebarProjectGroup
-                      key={p.id}
-                      t={t}
-                      project={p}
-                      childrenSessions={children}
-                      expanded={expanded}
-                      hasRunningChild={hasRunningChild}
-                      onToggle={onToggleProject}
-                      onContextMenu={(project, clientX, clientY) => {
-                        setMenuState(null);
-                        setProjMenuState({
-                          project,
-                          x: Math.max(8, Math.min(clientX, window.innerWidth - 210)),
-                          y: Math.max(8, Math.min(clientY, window.innerHeight - 80)),
-                        });
-                      }}
-                      onRequestDelete={setDeleteProjTarget}
-                      renderSession={renderSessionRow}
-                    />
-                  );
-                })}
-              </div>
-            )}
+              );
+            })()}
 
             {showArchived ? (
               <div>

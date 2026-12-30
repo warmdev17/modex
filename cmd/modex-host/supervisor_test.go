@@ -152,7 +152,7 @@ func TestSupervisorAttachCLIAdvertisesRunningBackend(t *testing.T) {
 	if gitpanel.Available() {
 		codexList = append(codexList, "workspace_git")
 	}
-	codexList = append(codexList, "multi_client", "pty")
+	codexList = append(codexList, "multi_client", "pty", "compact_history")
 	if gitpanel.Available() {
 		codexList = append(codexList, "worktrees")
 	}
@@ -164,7 +164,7 @@ func TestSupervisorAttachCLIAdvertisesRunningBackend(t *testing.T) {
 	if gitpanel.Available() {
 		opencodeList = append(opencodeList, "workspace_git")
 	}
-	opencodeList = append(opencodeList, "multi_client", "pty")
+	opencodeList = append(opencodeList, "multi_client", "pty", "compact_history")
 	if gitpanel.Available() {
 		opencodeList = append(opencodeList, "worktrees")
 	}

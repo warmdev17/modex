@@ -17,7 +17,7 @@ internal fun shouldSelectSession(
     return true
 }
 
-internal enum class HistoryMode { LATEST, OLDER, JUMP, JUMP_OLDER }
+internal enum class HistoryMode { LATEST, OLDER, JUMP, JUMP_OLDER, JUMP_NEWER }
 
 internal data class HistoryRequest(
     val thread: String,
@@ -71,6 +71,9 @@ internal fun ModexViewModel.syncHistoryLoadingFlagsImpl() {
     olderHistoryLoading = historyRequests.values.any {
         it.mode == HistoryMode.OLDER || (it.mode == HistoryMode.JUMP_OLDER && it.jumpGeneration == jumpGeneration)
     }
+    newerHistoryLoading = historyRequests.values.any {
+        it.mode == HistoryMode.JUMP_NEWER && it.jumpGeneration == jumpGeneration
+    }
     historyJumpLoading = historyRequests.values.any { it.mode == HistoryMode.JUMP && it.jumpGeneration == jumpGeneration }
 }
 
@@ -86,14 +89,23 @@ internal fun ModexViewModel.loadHistoryImpl(older: Boolean = false, backfillRema
         HistoryMode.LATEST -> ""
         HistoryMode.JUMP_OLDER -> activeJump?.cursor.orEmpty()
         HistoryMode.OLDER -> visibleHistory?.cursor.orEmpty()
-        HistoryMode.JUMP -> ""
+        HistoryMode.JUMP, HistoryMode.JUMP_NEWER -> ""
     }
     if (older && (cursor.isBlank() || olderHistoryLoading || historyLoading || historyJumpLoading)) return
     if (older) { olderHistoryLoading = true; error = "" } else historyLoading = true
     val gen = if (mode == HistoryMode.JUMP_OLDER) jumpGeneration else 0L
-    val limit = if (mode == HistoryMode.OLDER || mode == HistoryMode.JUMP_OLDER) 50 else 30
+    val useCompact = backendCapabilities.compactHistory
+    val limit = when {
+        useCompact -> 25
+        mode == HistoryMode.OLDER || mode == HistoryMode.JUMP_OLDER -> 50
+        else -> 30
+    }
     val nextBackfill = (backfillRemaining ?: if (older) MAX_HISTORY_BACKFILL_PAGES - 1 else MAX_HISTORY_BACKFILL_PAGES).coerceAtLeast(0)
     val params = withWorkspace(JSONObject().put("thread_id", selected).put("include_turns", true).put("limit", limit), selectedWorkspace)
+    if (useCompact) {
+        params.put("view", "compact")
+        if (mode == HistoryMode.LATEST) params.put("include_prompt_index", true)
+    }
     if (cursor.isNotBlank()) params.put("cursor", cursor)
     request("threads/read", params, selected)?.let {
         historyRequests[it] = HistoryRequest(
@@ -108,6 +120,54 @@ internal fun ModexViewModel.loadHistoryImpl(older: Boolean = false, backfillRema
     } ?: syncHistoryLoadingFlagsImpl()
 }
 
+internal fun ModexViewModel.loadNewerHistoryImpl() {
+    val activeJump = jumpedHistory ?: return
+    val afterCursor = activeJump.afterCursor
+    if (!connected || selected.isBlank() || ownedThread != selected || afterCursor.isBlank() ||
+        newerHistoryLoading || historyLoading || historyJumpLoading) return
+    val gen = jumpGeneration
+    newerHistoryLoading = true
+    error = ""
+    val params = withWorkspace(
+        JSONObject()
+            .put("thread_id", selected)
+            .put("include_turns", true)
+            .put("limit", 25)
+            .put("view", "compact")
+            .put("after_cursor", afterCursor),
+        selectedWorkspace,
+    )
+    request("threads/read", params, selected)?.let {
+        historyRequests[it] = HistoryRequest(
+            thread = selected,
+            cursor = afterCursor,
+            activity = sessions.activityVersion(selected),
+            before = emptyList(),
+            mode = HistoryMode.JUMP_NEWER,
+            jumpGeneration = gen,
+        )
+    } ?: syncHistoryLoadingFlagsImpl()
+}
+
+internal fun ModexViewModel.loadTurnActivityImpl(turnId: String) {
+    val cleanTurnId = turnId.trim()
+    if (!connected || selected.isBlank() || ownedThread != selected || cleanTurnId.isBlank() || !backendCapabilities.compactHistory) return
+    val cacheKey = "$selected\u0000$cleanTurnId"
+    if (cacheKey in loadedTurnActivities || cacheKey in loadingTurnActivityKeys) return
+    loadingTurnActivityKeys = loadingTurnActivityKeys + cacheKey
+    turnActivityErrors = turnActivityErrors - cacheKey
+    val params = withWorkspace(
+        JSONObject().put("thread_id", selected).put("turn_id", cleanTurnId),
+        selectedWorkspace,
+    )
+    val reqId = request("threads/turn_activity", params, selected)
+    if (reqId != null) {
+        turnActivityRequests[reqId] = selected to cleanTurnId
+    } else {
+        loadingTurnActivityKeys = loadingTurnActivityKeys - cacheKey
+    }
+}
+
 internal fun ModexViewModel.jumpToPromptImpl(anchor: PromptAnchor) {
     if (!connected || selected.isBlank() || ownedThread != selected ||
         historyLoading || historyJumpLoading ||
@@ -115,10 +175,12 @@ internal fun ModexViewModel.jumpToPromptImpl(anchor: PromptAnchor) {
     val gen = ++jumpGeneration
     historyJumpLoading = true
     error = ""
+    val useCompact = backendCapabilities.compactHistory
     val params = withWorkspace(
-        JSONObject().put("thread_id", selected).put("include_turns", true).put("limit", 15).put("cursor", anchor.cursor),
+        JSONObject().put("thread_id", selected).put("include_turns", true).put("limit", if (useCompact) 25 else 15).put("cursor", anchor.cursor),
         selectedWorkspace,
     )
+    if (useCompact) params.put("view", "compact")
     request("threads/read", params, selected)?.let {
         historyRequests[it] = HistoryRequest(
             thread = selected,
@@ -128,6 +190,7 @@ internal fun ModexViewModel.jumpToPromptImpl(anchor: PromptAnchor) {
             mode = HistoryMode.JUMP,
             jumpGeneration = gen,
             jumpTargetId = anchor.id,
+            backfillRemaining = MAX_HISTORY_BACKFILL_PAGES,
         )
     } ?: syncHistoryLoadingFlagsImpl()
 }
@@ -237,7 +300,7 @@ internal fun ModexViewModel.leaveSessionImpl() {
     quotaRevision++
     historyLoading = false; olderHistoryLoading = false; hasOlderHistory = false
     visibleHistory = null; selectionRequests.clear(); historyRequests.clear()
-    jumpGeneration++; jumpedHistory = null; latestPromptAnchor = null; historyJumpLoading = false; jumpedScrollTargetId = ""
+    jumpGeneration++; jumpedHistory = null; latestPromptAnchor = null; historyJumpLoading = false; newerHistoryLoading = false; jumpedScrollTargetId = ""; sessionPromptIndex = emptyList(); turnActivityRequests.clear(); loadingTurnActivityKeys = emptySet(); turnActivityErrors = emptyMap()
 }
 
 internal fun ModexViewModel.createImpl(model: String, mode: String, effort: String = "", workspace: String = "", projectId: String = "", agent: String = "") {
@@ -410,6 +473,17 @@ internal fun ModexViewModel.toggleProjectExpandedImpl(projectId: String) {
     schedulePersistImpl(urgent = false)
 }
 
+internal fun ModexViewModel.toggleProjectsCollapsedImpl() {
+    projectsCollapsed = !projectsCollapsed
+    schedulePersistImpl(urgent = false)
+}
+
+internal fun ModexViewModel.collapseAllProjectsImpl() {
+    if (expandedProjects.isEmpty()) return
+    expandedProjects = collapseAllExpandedProjects()
+    schedulePersistImpl(urgent = false)
+}
+
 internal fun ModexViewModel.togglePinThreadImpl(threadId: String) {
     val next = togglePinnedThread(pinnedThreads, threadId)
     if (next == pinnedThreads) return
@@ -533,7 +607,8 @@ internal fun ModexViewModel.observeImpl(target: String) {
     if (!connected || target.isBlank() || legacyIsSubagentThreadId(target) || target in knownSubagentIds || orchestratorState.isStepThread(target)) return
     if (observationRequests.values.any { it.first == target }) { observationAgain += target; return }
     if (observationRequests.size >= 32) return
-    val params = withWorkspace(JSONObject().put("thread_id", target).put("include_turns", true).put("limit", 30), threadWorkspaces[target].orEmpty())
+    val params = withWorkspace(JSONObject().put("thread_id", target).put("include_turns", true).put("limit", if (backendCapabilities.compactHistory) 25 else 30), threadWorkspaces[target].orEmpty())
+    if (backendCapabilities.compactHistory) params.put("view", "compact")
     request("threads/read", params, target)?.let { observationRequests[it] = target to sessions.activityVersion(target) }
 }
 

@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -23,6 +24,7 @@ func (m *Manager) BrowserStatus(_ context.Context) BrowserStatus {
 	br := m.browser
 	activeTab := m.activeTabID
 	viewSrc := m.viewSource
+	browserFrozen := m.browserFrozen
 	ws := m.workspace
 	stateDir := m.stateDir
 	m.mu.Unlock()
@@ -107,6 +109,7 @@ func (m *Manager) BrowserStatus(_ context.Context) BrowserStatus {
 		ExtensionClients:         extClients,
 		ActiveTabID:              activeTab,
 		ViewSource:               viewSrc,
+		Frozen:                   cfg.Enabled && browserFrozen,
 		Tabs:                     tabs,
 		PersistentProfile:        cfg.PersistentBrowserProfile,
 		ProfileExists:            profExists,
@@ -264,6 +267,9 @@ func (m *Manager) StopInternalBrowser(_ context.Context, reason string) error {
 	if m.handle != nil && m.viewSource == ViewSourceBrowser && m.bridge.ClientCount() == 0 {
 		m.viewSource = ViewSourceSandbox
 	}
+	if m.handle == nil {
+		m.browserFrozen = false
+	}
 	m.mu.Unlock()
 
 	var err error
@@ -321,6 +327,7 @@ func (m *Manager) SelectBrowserTab(tabID string) (BrowserStatus, error) {
 		return BrowserStatus{}, fmt.Errorf("invalid tab_id: %s", tabID)
 	}
 	m.mu.Lock()
+	m.browserFrozen = false
 	m.activeTabID = tabID
 	m.viewSource = ViewSourceBrowser
 	m.hasLastHash = false
@@ -330,6 +337,127 @@ func (m *Manager) SelectBrowserTab(tabID string) (BrowserStatus, error) {
 	m.emitTabsUpdated()
 	m.bumpBurst()
 	return m.BrowserStatus(context.Background()), nil
+}
+
+// AttachBrowserTab explicitly shares and attaches an extension tab (or selects an internal tab)
+// in response to a user action, enforcing Zero-Trust domain guard checks on the raw tab URL.
+func (m *Manager) AttachBrowserTab(ctx context.Context, tabID string) (BrowserStatus, error) {
+	tabID = strings.TrimSpace(tabID)
+	if tabID == "" {
+		return BrowserStatus{}, errors.New("tab_id is required")
+	}
+	src, rawID, ok := ParseBrowserTabID(tabID)
+	if !ok {
+		return BrowserStatus{}, fmt.Errorf("invalid tab_id: %s", tabID)
+	}
+	m.mu.Lock()
+	enabled := m.cfg.Enabled
+	extEnabled := m.cfg.BrowserExtensionEnabled
+	deny := append([]string(nil), m.cfg.DomainDenylist...)
+	allow := append([]string(nil), m.cfg.DomainAllowlist...)
+	br := m.browser
+	m.mu.Unlock()
+	if !enabled {
+		return BrowserStatus{}, ErrDisabled
+	}
+	if src == BrowserSourceExtension {
+		if !extEnabled {
+			return BrowserStatus{}, errors.New("browser_extension_disabled: Chrome Companion extension is disabled in Host Settings")
+		}
+		if m.bridge == nil || m.bridge.ClientCount() == 0 {
+			return BrowserStatus{}, errors.New("browser_extension_offline: Chrome Companion extension is not connected")
+		}
+		rawURL := ""
+		found := false
+		for _, rt := range m.bridge.Tabs() {
+			if rt.ID == tabID {
+				rawURL = rt.URL
+				found = true
+				break
+			}
+		}
+		if !found {
+			return BrowserStatus{}, fmt.Errorf("tab_not_found: tab %s is not open", tabID)
+		}
+		if err := CheckDomainAllowed(rawURL, deny, allow); err != nil {
+			return BrowserStatus{}, err
+		}
+		if err := m.bridge.AttachTab(ctx, rawID); err != nil {
+			return BrowserStatus{}, err
+		}
+	} else {
+		if br == nil || !br.Alive() {
+			return BrowserStatus{}, errors.New("internal_browser_stopped: internal browser is not running")
+		}
+		rawURL := ""
+		found := false
+		for _, rt := range br.ListTabs() {
+			if rt.ID == tabID {
+				rawURL = rt.URL
+				found = true
+				break
+			}
+		}
+		if !found {
+			return BrowserStatus{}, fmt.Errorf("tab_not_found: tab %s is not open", tabID)
+		}
+		if err := CheckDomainAllowed(rawURL, deny, allow); err != nil {
+			return BrowserStatus{}, err
+		}
+	}
+	m.mu.Lock()
+	m.browserFrozen = false
+	delete(m.agentControlledTabs, tabID)
+	m.activeTabID = tabID
+	m.viewSource = ViewSourceBrowser
+	m.hasLastHash = false
+	m.lastFrame = nil
+	m.mu.Unlock()
+
+	m.emitTabsUpdated()
+	m.bumpBurst()
+	return m.BrowserStatus(ctx), nil
+}
+
+func (m *Manager) isTabStreamable(tabID string) bool {
+	src, _, ok := ParseBrowserTabID(tabID)
+	if !ok {
+		return false
+	}
+	if src == BrowserSourceInternal {
+		return true
+	}
+	if m.bridge == nil {
+		return false
+	}
+	for _, t := range m.bridge.Tabs() {
+		if t.ID == tabID {
+			return t.Shared || t.Attached
+		}
+	}
+	return false
+}
+
+// hasStreamableBrowserTab reports whether the active browser tab is safe to stream passively
+// without triggering Chrome's debugger attach. Callers must NOT hold m.mu.
+func (m *Manager) hasStreamableBrowserTab() bool {
+	st := m.BrowserStatus(context.Background())
+	if st.ActiveTabID == "" {
+		return false
+	}
+	src, _, ok := ParseBrowserTabID(st.ActiveTabID)
+	if !ok {
+		return false
+	}
+	if src == BrowserSourceInternal {
+		return st.InternalRunning
+	}
+	for _, t := range st.Tabs {
+		if t.ID == st.ActiveTabID {
+			return t.Shared || t.Attached
+		}
+	}
+	return false
 }
 
 // OpenBrowserTab opens a new tab in either "extension" or "internal" (auto-starting internal if needed).
@@ -399,6 +527,12 @@ func (m *Manager) OpenBrowserTab(ctx context.Context, actor, source, rawURL stri
 		return BrowserTab{}, err
 	}
 	m.mu.Lock()
+	if actor == "agent" && tab.Source == BrowserSourceExtension {
+		if m.agentControlledTabs == nil {
+			m.agentControlledTabs = make(map[string]bool)
+		}
+		m.agentControlledTabs[tab.ID] = true
+	}
 	m.activeTabID = tab.ID
 	m.viewSource = ViewSourceBrowser
 	m.hasLastHash = false
@@ -429,6 +563,7 @@ func (m *Manager) CloseBrowserTab(ctx context.Context, tabID string) error {
 	}
 	m.mu.Lock()
 	delete(m.browserRefs, tabID)
+	delete(m.agentControlledTabs, tabID)
 	delete(m.recentChildTabs, tabID)
 	for k, v := range m.recentChildTabs {
 		if v.TabID == tabID {
@@ -463,7 +598,8 @@ func (m *Manager) NavigateBrowserTab(ctx context.Context, actor, tabID, rawURL s
 	if err := cdpNavigateTab(ctx, caller, resolvedID, rawURL); err != nil {
 		return err
 	}
-	cdpSettleAfterAction(ctx, caller, resolvedID, prevURL, 1200*time.Millisecond, true)
+	waitURLChange := strings.TrimSpace(rawURL) != strings.TrimSpace(prevURL)
+	cdpSettleAfterAction(ctx, caller, resolvedID, prevURL, 1000*time.Millisecond, waitURLChange)
 	thumb := m.cachedTabOverviewThumbnail(resolvedID, -1, -1)
 	m.recordBrowserAction(resolvedID, actor, "navigate", -1, -1, "navigate "+sanitizeActionText(rawURL, 72), thumb)
 	m.emitTabsUpdated()
@@ -473,47 +609,85 @@ func (m *Manager) NavigateBrowserTab(ctx context.Context, actor, tabID, rawURL s
 
 // ObserveBrowserTab snapshots @eN interactive elements and optionally attaches a JPEG screenshot.
 func (m *Manager) ObserveBrowserTab(ctx context.Context, tabID string, includeScreenshot bool) (BrowserObservation, error) {
+	return m.ObserveBrowserTabWithOptions(ctx, tabID, BrowserObserveOptions{IncludeScreenshot: includeScreenshot})
+}
+
+// ObserveBrowserTabWithOptions snapshots @eN interactive elements (or structured full-text reader mode)
+// and optionally captures a compact JPEG screenshot in parallel.
+func (m *Manager) ObserveBrowserTabWithOptions(ctx context.Context, tabID string, opts BrowserObserveOptions) (BrowserObservation, error) {
 	caller, resolvedID, err := m.requireBrowserCaller("agent", tabID, false)
 	if err != nil {
 		return BrowserObservation{}, err
 	}
-	obs, refs, err := cdpSnapshotTab(ctx, caller, resolvedID)
-	if err != nil {
-		return BrowserObservation{}, err
+	m.mu.Lock()
+	q := m.cfg.StreamJPEGQuality
+	maxB := m.cfg.MaxFrameBytes
+	m.mu.Unlock()
+	if q <= 0 || q > 58 {
+		q = 58
+	}
+	if maxB <= 0 || maxB > 98304 {
+		maxB = 98304
+	}
+
+	var (
+		obs        BrowserObservation
+		refs       map[string]BrowserElementRef
+		snapErr    error
+		shotData   []byte
+		shotW      int
+		shotH      int
+		shotErr    error
+		tookShot   = opts.IncludeScreenshot && !opts.FullText
+	)
+	if tookShot {
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			obs, refs, snapErr = cdpSnapshotTabWithOptions(ctx, caller, resolvedID, opts)
+		}()
+		go func() {
+			defer wg.Done()
+			shotData, shotW, shotH, shotErr = cdpCaptureTabJPEGWithOptions(ctx, caller, resolvedID, q, maxB, true)
+		}()
+		wg.Wait()
+	} else {
+		obs, refs, snapErr = cdpSnapshotTabWithOptions(ctx, caller, resolvedID, opts)
+	}
+	if snapErr != nil {
+		return BrowserObservation{}, snapErr
 	}
 	src, _, _ := ParseBrowserTabID(resolvedID)
 	obs.Source = src
 
 	m.mu.Lock()
 	m.browserRefs[resolvedID] = refs
-	q := m.cfg.StreamJPEGQuality
-	maxB := m.cfg.MaxFrameBytes
 	m.mu.Unlock()
 
 	overviewThumb := ""
-	if includeScreenshot {
-		data, w, h, ferr := cdpCaptureTabJPEGWithOptions(ctx, caller, resolvedID, q, maxB, true)
-		if ferr == nil {
-			m.mu.Lock()
-			m.frameSeq++
-			seq := m.frameSeq
-			f := Frame{
-				Seq:         seq,
-				SessionID:   resolvedID,
-				MimeType:    "image/jpeg",
-				Width:       w,
-				Height:      h,
-				DataBase64:  base64.StdEncoding.EncodeToString(data),
-				ByteSize:    len(data),
-				TimestampMs: m.nowFn().UnixMilli(),
-			}
-			m.lastFrame = &f
-			m.lastFrameHash = sha256.Sum256(data)
-			m.hasLastHash = true
-			m.mu.Unlock()
-			obs.Frame = &f
-			overviewThumb, _ = RenderOverviewThumbnailFromJPEG(data, OverviewThumbnailWidth, -1, -1)
+	if tookShot && shotErr == nil && len(shotData) > 0 {
+		overviewThumb, _ = RenderOverviewThumbnailFromJPEG(shotData, OverviewThumbnailWidth, -1, -1)
+		m.mu.Lock()
+		m.frameSeq++
+		seq := m.frameSeq
+		f := Frame{
+			Seq:         seq,
+			SessionID:   resolvedID,
+			MimeType:    "image/jpeg",
+			Width:       shotW,
+			Height:      shotH,
+			DataBase64:  base64.StdEncoding.EncodeToString(shotData),
+			ByteSize:    len(shotData),
+			TimestampMs: m.nowFn().UnixMilli(),
 		}
+		m.lastFrame = &f
+		m.lastFrameHash = sha256.Sum256(shotData)
+		m.hasLastHash = true
+		m.lastOverviewThumb = overviewThumb
+		m.lastOverviewSeq = seq
+		m.mu.Unlock()
+		obs.Frame = &f
 	}
 	if overviewThumb == "" {
 		overviewThumb = m.cachedTabOverviewThumbnail(resolvedID, -1, -1)
@@ -599,7 +773,7 @@ func (m *Manager) ClickBrowserTab(ctx context.Context, actor, tabID, ref string,
 	if err := cdpMouseClick(ctx, caller, resolvedID, px, py, button, count); err != nil {
 		return ActionEvent{}, err
 	}
-	waitDur := 150 * time.Millisecond
+	waitDur := 50 * time.Millisecond
 	if newTab {
 		waitDur = 450 * time.Millisecond
 	}
@@ -607,7 +781,7 @@ func (m *Manager) ClickBrowserTab(ctx context.Context, actor, tabID, ref string,
 	if opened != nil {
 		label = fmt.Sprintf("%s -> opened new tab %s", label, opened.TabID)
 	} else {
-		cdpSettleAfterAction(ctx, caller, resolvedID, "", 800*time.Millisecond, false)
+		cdpSettleAfterAction(ctx, caller, resolvedID, "", 450*time.Millisecond, false)
 	}
 	thumb := m.cachedTabOverviewThumbnail(resolvedID, nx, ny)
 	evt := m.recordBrowserActionWithMeta(resolvedID, actor, "click", nx, ny, label, thumb, "", "", "", opened)
@@ -984,8 +1158,15 @@ func (m *Manager) cachedTabOverviewThumbnail(tabID string, nx, ny int) string {
 	m.mu.Lock()
 	fr := m.lastFrame
 	var b64 string
+	var seq uint64
 	if fr != nil && fr.SessionID == tabID && fr.DataBase64 != "" {
+		if nx < 0 && ny < 0 && m.lastOverviewSeq == fr.Seq && m.lastOverviewThumb != "" {
+			cached := m.lastOverviewThumb
+			m.mu.Unlock()
+			return cached
+		}
 		b64 = fr.DataBase64
+		seq = fr.Seq
 	}
 	m.mu.Unlock()
 	if b64 == "" {
@@ -998,6 +1179,14 @@ func (m *Manager) cachedTabOverviewThumbnail(tabID string, nx, ny int) string {
 	thumb, err := RenderOverviewThumbnailFromJPEG(raw, OverviewThumbnailWidth, nx, ny)
 	if err != nil {
 		return ""
+	}
+	if nx < 0 && ny < 0 {
+		m.mu.Lock()
+		if m.lastFrame != nil && m.lastFrame.Seq == seq {
+			m.lastOverviewThumb = thumb
+			m.lastOverviewSeq = seq
+		}
+		m.mu.Unlock()
 	}
 	return thumb
 }
@@ -1158,6 +1347,9 @@ func (m *Manager) handleBrowserTabOpened(childID, openerID, title, url string) {
 	}
 	if openerID != "" {
 		m.recentChildTabs[openerID] = child
+		if m.agentControlledTabs[openerID] && strings.HasPrefix(childID, "ext:") {
+			m.agentControlledTabs[childID] = true
+		}
 		if list := m.tabWaiters[openerID]; len(list) > 0 {
 			waiters = append([]chan spawnedChildTab(nil), list...)
 		}
@@ -1181,6 +1373,7 @@ func (m *Manager) handleBrowserTabClosed(tabID string) {
 	now := m.nowFn()
 	m.mu.Lock()
 	delete(m.browserRefs, tabID)
+	delete(m.agentControlledTabs, tabID)
 	delete(m.recentChildTabs, tabID)
 	for k, v := range m.recentChildTabs {
 		if v.TabID == tabID {
@@ -1214,6 +1407,89 @@ func (m *Manager) handleBrowserTabClosed(tabID string) {
 	m.reconcileBrowserTabs()
 	m.emitTabsUpdated()
 	m.signalWake()
+}
+
+func (m *Manager) handleBrowserTabDetached(tabID, _ string) {
+	m.mu.Lock()
+	delete(m.agentControlledTabs, tabID)
+	if m.lastFrame != nil && m.lastFrame.SessionID == tabID {
+		m.lastFrame = nil
+		m.hasLastHash = false
+	}
+	m.browserLease = LeaseAgent
+	m.mu.Unlock()
+
+	m.reconcileBrowserTabs()
+	m.emitTabsUpdated()
+	m.signalWake()
+}
+
+// HasAgentControlledBrowserTabs reports whether any extension tab is currently owned by an agent turn.
+func (m *Manager) HasAgentControlledBrowserTabs() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.agentControlledTabs) > 0
+}
+
+// ReleaseAgentBrowserControl detaches extension tabs that were controlled by an agent turn,
+// clears any browser freeze left behind by a completed/interrupted turn, and hands control back
+// to the user. User-only attached tabs and active user takeover sessions are preserved.
+func (m *Manager) ReleaseAgentBrowserControl(ctx context.Context, _ string) {
+	m.mu.Lock()
+	wasFrozen := m.browserFrozen
+	m.browserFrozen = false
+	tabs := make([]string, 0, len(m.agentControlledTabs))
+	for tabID := range m.agentControlledTabs {
+		tabs = append(tabs, tabID)
+	}
+	m.agentControlledTabs = make(map[string]bool)
+	userTakeover := m.browserLease == LeaseUser
+	if !userTakeover {
+		m.browserLease = LeaseAgent
+	}
+	bb := m.bridge
+	m.mu.Unlock()
+
+	detachedAny := false
+	if !userTakeover && len(tabs) > 0 && bb != nil {
+		dctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		detachedSet := make(map[string]bool, len(tabs))
+		var failedTabs []string
+		for _, tabID := range tabs {
+			if src, rawID, ok := ParseBrowserTabID(tabID); ok && src == BrowserSourceExtension {
+				if err := bb.DetachTab(dctx, rawID); err != nil {
+					if bb.ClientCount() > 0 {
+						failedTabs = append(failedTabs, tabID)
+					}
+					continue
+				}
+				detachedSet[tabID] = true
+				detachedAny = true
+			}
+		}
+		cancel()
+		if len(failedTabs) > 0 || len(detachedSet) > 0 {
+			m.mu.Lock()
+			if len(failedTabs) > 0 {
+				if m.agentControlledTabs == nil {
+					m.agentControlledTabs = make(map[string]bool)
+				}
+				for _, tabID := range failedTabs {
+					m.agentControlledTabs[tabID] = true
+				}
+			}
+			if m.lastFrame != nil && detachedSet[m.lastFrame.SessionID] {
+				m.lastFrame = nil
+				m.hasLastHash = false
+			}
+			m.mu.Unlock()
+		}
+	}
+	if wasFrozen || detachedAny {
+		m.reconcileBrowserTabs()
+		m.emitTabsUpdated()
+		m.signalWake()
+	}
 }
 
 func (m *Manager) reconcileBrowserTabs() {
@@ -1446,6 +1722,14 @@ func (m *Manager) requireBrowserCaller(actor, tabID string, mutating bool) (CDPC
 		}
 	}
 	if src == BrowserSourceExtension {
+		if actor == "agent" {
+			m.mu.Lock()
+			if m.agentControlledTabs == nil {
+				m.agentControlledTabs = make(map[string]bool)
+			}
+			m.agentControlledTabs[resolved] = true
+			m.mu.Unlock()
+		}
 		return m.bridge, resolved, nil
 	}
 	return br, resolved, nil
@@ -1583,6 +1867,12 @@ func (m *Manager) captureActiveBrowserFrame(ctx context.Context, skipUnchanged b
 	caller, tabID, err := m.requireBrowserCaller("user", "", false)
 	if err != nil {
 		return Frame{}, false, err
+	}
+	if !m.isTabStreamable(tabID) {
+		return Frame{}, false, ErrTabNotShared
+	}
+	if bb, ok := caller.(*browserBridge); ok {
+		caller = passiveCDPCaller{bridge: bb}
 	}
 	m.mu.Lock()
 	q := m.cfg.StreamJPEGQuality

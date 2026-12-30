@@ -218,7 +218,7 @@ internal fun buildConsolidatedTranscriptItems(
                     promptEntryKey = nextActivityEntryKey(entry),
                 )
             }
-            "reasoning", "command", "web", "file_change" -> {
+            "reasoning", "command", "web", "file_change", "turn_summary" -> {
                 if (entry.role == "reasoning" && entry.text.isBlank()) continue
                 if (buckets.isEmpty()) {
                     buckets += ConsolidatedTurnBucket(prompt = null, promptEntryKey = null)
@@ -268,12 +268,13 @@ internal fun buildConsolidatedTranscriptItems(
             ?: prompt?.let { turnActivities.forPrompt(it) }
             ?: bucket.entries.firstOrNull { it.turnId.isNotBlank() }?.turnId?.let { turnActivities.byTurnId[it] }
 
-        if (!isActiveBucket && bundle != null && bundle.steps.isNotEmpty()) {
+        if (!isActiveBucket && bundle != null && (bundle.steps.isNotEmpty() || bundle.summaryMeta != null)) {
             val (diffAdded, diffRemoved) = resolveBundleDiffTotals(bundle)
             val resolvedTurnId = prompt?.turnId?.takeIf(String::isNotBlank)
+                ?: bucket.entries.firstOrNull { it.role == "turn_summary" && it.turnId.isNotBlank() }?.turnId
                 ?: bundle.steps.firstOrNull { it.entry.turnId.isNotBlank() }?.entry?.turnId.orEmpty()
             val hasVisibleReply = bucket.entries.any {
-                it.role !in listOf("reasoning", "command", "web", "file_change", "agent_activity") &&
+                it.role !in listOf("reasoning", "command", "web", "file_change", "agent_activity", "turn_summary") &&
                     (it.text.isNotBlank() || it.attachments.isNotEmpty())
             }
             result += TranscriptDisplayItem.TurnSummary(
@@ -290,7 +291,7 @@ internal fun buildConsolidatedTranscriptItems(
         }
 
         bucket.entries.forEach { entry ->
-            if (entry.role !in listOf("reasoning", "command", "web", "file_change")) {
+            if (entry.role !in listOf("reasoning", "command", "web", "file_change", "turn_summary")) {
                 result += TranscriptDisplayItem.Entry(entryKey(entry), entry)
             }
         }
