@@ -52,7 +52,20 @@ internal data class ComputerConfig(
     val domainDenylist: List<String> = emptyList(),
     val domainAllowlist: List<String> = emptyList(),
     val autoTakeoverSensitive: Boolean = true,
+    val extensionTabCloseAction: String = "detach",
 )
+
+internal fun normalizeExtensionTabCloseAction(raw: String?): String =
+    if (raw.orEmpty().trim().lowercase() == "close") "close" else "detach"
+
+internal fun shouldShowBrowserTabCloseButton(
+    tab: BrowserTab,
+    extensionTabCloseAction: String,
+): Boolean {
+    if (tab.source != "extension") return true
+    if (normalizeExtensionTabCloseAction(extensionTabCloseAction) == "close") return true
+    return tab.shared || tab.attached
+}
 
 @Immutable
 internal data class InstalledBrowser(
@@ -732,6 +745,7 @@ internal fun parseComputerConfig(obj: JSONObject?): ComputerConfig {
         domainDenylist = parseStringList(obj.optJSONArray("domain_denylist")),
         domainAllowlist = parseStringList(obj.optJSONArray("domain_allowlist")),
         autoTakeoverSensitive = obj.optBoolean("auto_takeover_sensitive", true),
+        extensionTabCloseAction = normalizeExtensionTabCloseAction(obj.optString("extension_tab_close_action")),
     )
 }
 

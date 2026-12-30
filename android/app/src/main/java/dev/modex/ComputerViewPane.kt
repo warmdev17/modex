@@ -312,14 +312,23 @@ internal fun ComputerViewPane(
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f),
                                         )
-                                        Box(
-                                            modifier = Modifier
-                                                .size(32.dp)
-                                                .clip(CircleShape)
-                                                .clickable { bindings.onCloseBrowserTab(tab.id) },
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            ChatGlyph(ChatIcon.Close, color = palette.subtext, glyphSize = 14.dp)
+                                        if (shouldShowBrowserTabCloseButton(tab, state.config.extensionTabCloseAction)) {
+                                            val isDetach = tab.source == "extension" &&
+                                                normalizeExtensionTabCloseAction(state.config.extensionTabCloseAction) == "detach"
+                                            val closeDesc = if (isDetach) {
+                                                tr("Stop sharing", "Ngắt chia sẻ")
+                                            } else {
+                                                tr("Close tab", "Đóng tab")
+                                            }
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(32.dp)
+                                                    .clip(CircleShape)
+                                                    .clickable { bindings.onCloseBrowserTab(tab.id) },
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                ChatGlyph(ChatIcon.Close, description = closeDesc, color = palette.subtext, glyphSize = 14.dp)
+                                            }
                                         }
                                     }
                                 }
@@ -694,14 +703,23 @@ internal fun ComputerViewPane(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.heightIn(max = 20.dp),
                                 )
-                                Box(
-                                    modifier = Modifier
-                                        .size(20.dp)
-                                        .clip(CircleShape)
-                                        .clickable { bindings.onCloseBrowserTab(tab.id) },
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    ChatGlyph(ChatIcon.Close, color = palette.subtext, glyphSize = 12.dp)
+                                if (shouldShowBrowserTabCloseButton(tab, state.config.extensionTabCloseAction)) {
+                                    val isDetach = tab.source == "extension" &&
+                                        normalizeExtensionTabCloseAction(state.config.extensionTabCloseAction) == "detach"
+                                    val closeDesc = if (isDetach) {
+                                        tr("Stop sharing", "Ngắt chia sẻ")
+                                    } else {
+                                        tr("Close tab", "Đóng tab")
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .size(20.dp)
+                                            .clip(CircleShape)
+                                            .clickable { bindings.onCloseBrowserTab(tab.id) },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        ChatGlyph(ChatIcon.Close, description = closeDesc, color = palette.subtext, glyphSize = 12.dp)
+                                    }
                                 }
                             }
                         }
