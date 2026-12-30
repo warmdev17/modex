@@ -198,6 +198,7 @@ internal fun runtimeCapabilities(host: BackendCapabilities, agents: List<ChatAge
         agentAccounts = host.agentAccounts,
         orchestratorConfig = host.orchestratorConfig,
         orchestratorRuns = host.orchestratorRuns,
+        compactHistory = "compact_history" in keys || host.compactHistory,
         runtimes = host.runtimes,
         backendLabel = resolvedLabel,
         legacyHostCapabilities = legacyAgy,

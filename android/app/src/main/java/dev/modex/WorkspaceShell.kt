@@ -1343,10 +1343,18 @@ private fun WorkspaceMainScaffold(
             }
         }
 
+        val loadedForSession = remember(chat.loadedTurnActivities, selected) {
+            val prefix = "$selected\u0000"
+            buildMap {
+                chat.loadedTurnActivities.forEach { (k, v) ->
+                    if (k.startsWith(prefix)) put(k.removePrefix(prefix), v)
+                }
+            }
+        }
         val reasoningTimeline = remember(chat.messages) { thinkingTimeline(chat.messages) }
-        val turnActivities = remember(chat.messages, appLang) { extractTurnActivities(chat.messages, appLang) }
+        val turnActivities = remember(chat.messages, appLang, loadedForSession) { extractTurnActivities(chat.messages, appLang, loadedForSession) }
         val jumpedMessages = chat.promptJump.jumpedMessages
-        val jumpedTurnActivities = remember(jumpedMessages, appLang) { jumpedMessages?.let { extractTurnActivities(it, appLang) } }
+        val jumpedTurnActivities = remember(jumpedMessages, appLang, loadedForSession) { jumpedMessages?.let { extractTurnActivities(it, appLang, loadedForSession) } }
         val activeTurnActivities = jumpedTurnActivities ?: turnActivities
         val chatHasOlderHistory = if (chat.promptJump.active) chat.promptJump.jumpedHasOlderHistory else chat.hasOlderHistory
         val latestPromptIndex = remember(reasoningTimeline) { reasoningTimeline.indexOfLast { it.role == "You" } }
@@ -2052,12 +2060,26 @@ private fun WorkspaceMainScaffold(
         ui.openTurnActivityTarget?.let { target ->
             val bundle = activeTurnActivities.byKey[target.turnKey]
                 ?: target.turnId.takeIf(String::isNotBlank)?.let { activeTurnActivities.byTurnId[it] }
-            if (bundle != null && bundle.steps.isNotEmpty()) {
+            if (bundle != null && (bundle.steps.isNotEmpty() || bundle.summaryMeta != null)) {
+                val resolvedTurnId = target.turnId.ifBlank {
+                    bundle.promptEntry?.turnId.orEmpty()
+                }
+                val cacheKey = if (resolvedTurnId.isNotBlank()) "$selected\u0000$resolvedTurnId" else ""
+                val isLoading = cacheKey.isNotEmpty() && cacheKey in chat.loadingTurnActivityKeys
+                val loadError = if (cacheKey.isNotEmpty()) chat.turnActivityErrors[cacheKey].orEmpty() else ""
+                LaunchedEffect(selected, resolvedTurnId, bundle.detailLoaded) {
+                    if (!bundle.detailLoaded && resolvedTurnId.isNotBlank()) {
+                        chat.onLoadTurnActivity(resolvedTurnId)
+                    }
+                }
                 TurnActivitySheet(
                     bundle = bundle,
                     workEntry = resolveTurnSheetWorkEntry(bundle, reasoningTimeline, work, chat.activeTurnId),
                     initialStepKey = target.focusStepKey,
                     autoExpandSteps = appPrefs?.autoExpandTurnActivity == true,
+                    loading = isLoading,
+                    loadError = loadError,
+                    onRetryLoad = if (resolvedTurnId.isNotBlank()) ({ chat.onLoadTurnActivity(resolvedTurnId) }) else null,
                     browserPreview = turnBrowserPreviews[bundle.turnKey],
                     onOpenComputerView = if (computerBindings.supported) ({
                         ui.openTurnActivityTarget = null

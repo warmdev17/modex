@@ -662,7 +662,7 @@ internal fun ModexViewModel.forgetImpl() {
     pendingAutoSend = null
     attachments.clear(); sentAttachmentPaths.clear(); steeringDrafts.clear(); modelChoices = emptyMap(); hostChoice = ModelChoice()
     disconnectImpl(); transport = null; connected = false; connecting = false; projectCreating = false; reconnectAllowed = false; saveDirty = false; saveUrgent = false; saveJobUrgent = false; saveWriting = false; saveJobSeq++; saveJob?.cancel()
-    historyCache.clear(); lastThread = ""; ownedThread = ""
+    historyCache.clear(); lastThread = ""; ownedThread = ""; loadedTurnActivities = emptyMap(); loadingTurnActivityKeys = emptySet(); turnActivityErrors = emptyMap(); turnActivityRequests.clear(); sessionPromptIndex = emptyList()
     saved.clear(); key?.fill(0); key = null; keyLoaded = false; savedConnection = null
     attachSynced = false
     projectsListGeneration++; projectListRequests.clear()
@@ -687,6 +687,11 @@ internal fun ModexViewModel.clearJournalStateImpl(replacement: JournalState = Jo
     failPendingNotificationCallbacksImpl("Connection reset")
     cancelExternalThreadsRefreshImpl()
     leaveSessionImpl()
+    loadedTurnActivities = emptyMap()
+    loadingTurnActivityKeys = emptySet()
+    turnActivityErrors = emptyMap()
+    turnActivityRequests.clear()
+    sessionPromptIndex = emptyList()
     reconnectThread = ""
     pendingSelectedThread = ""
     offlineViewingThread = ""

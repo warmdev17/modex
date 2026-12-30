@@ -165,6 +165,7 @@ internal fun resolvePreviousPromptTarget(
     headerOffset: Int,
     remoteAnchor: PromptAnchor?,
     hasOlderHistory: Boolean = true,
+    promptIndex: List<PromptIndexEntry> = emptyList(),
 ): PreviousPromptTarget? {
     val first = (firstVisibleItemIndex - headerOffset).coerceIn(0, displayItems.size)
     if ((displayItems.getOrNull(first) as? TranscriptDisplayItem.Entry)?.entry?.role == "You") return null
@@ -174,11 +175,33 @@ internal fun resolvePreviousPromptTarget(
     if (localIndex != null) {
         return PreviousPromptTarget.Local(localIndex, (displayItems[localIndex] as TranscriptDisplayItem.Entry).entry)
     }
-    val anchor = remoteAnchor?.takeIf { hasOlderHistory && it.cursor.isNotBlank() } ?: return null
-    if (anchor.id.isNotBlank() && displayItems.any { it is TranscriptDisplayItem.Entry && it.entry.id == anchor.id }) {
-        return null
+    val anchor = remoteAnchor?.takeIf { hasOlderHistory && it.cursor.isNotBlank() }
+    if (anchor != null && (anchor.id.isBlank() || displayItems.none { it is TranscriptDisplayItem.Entry && it.entry.id == anchor.id })) {
+        return PreviousPromptTarget.Remote(anchor)
     }
-    return PreviousPromptTarget.Remote(anchor)
+    if (promptIndex.isNotEmpty()) {
+        val loadedIds = displayItems.mapNotNullTo(mutableSetOf()) {
+            (it as? TranscriptDisplayItem.Entry)?.entry?.takeIf { e -> e.role == "You" && e.id.isNotBlank() }?.id
+        }
+        var firstLoadedIdx = promptIndex.indexOfFirst { it.id in loadedIds }
+        if (firstLoadedIdx < 0) {
+            val loadedTurnIds = displayItems.mapNotNullTo(mutableSetOf()) { item ->
+                when (item) {
+                    is TranscriptDisplayItem.Entry -> item.entry.turnId.takeIf(String::isNotBlank)
+                    is TranscriptDisplayItem.TurnSummary -> item.turnId.takeIf(String::isNotBlank)
+                    else -> null
+                }
+            }
+            firstLoadedIdx = promptIndex.indexOfFirst { it.turnId in loadedTurnIds }
+        }
+        if (firstLoadedIdx > 0) {
+            val prev = promptIndex[firstLoadedIdx - 1]
+            if (prev.cursor.isNotBlank()) {
+                return PreviousPromptTarget.Remote(PromptAnchor(id = prev.id, preview = prev.preview, cursor = prev.cursor))
+            }
+        }
+    }
+    return null
 }
 
 internal fun computeScrollToLatestVisible(
@@ -385,7 +408,7 @@ internal fun ChatPane(
     }
     val footerItemCount = if (!promptJump.active) {
         selectedDecisions.size + queuedQuestions.size + if (activePlan != null) 1 else 0
-    } else 0
+    } else if (promptJump.hasNewerHistory) 1 else 0
     val displayTurnTargets = remember(displayItems, emptyAndActivity.turnActivities) {
         resolveDisplayTurnTargets(displayItems, emptyAndActivity.turnActivities)
     }
@@ -419,7 +442,7 @@ internal fun ChatPane(
         wasJumped = promptJump.active
     }
     LaunchedEffect(activeDraftThread, promptJump.scrollGeneration) {
-        if (promptJump.scrollGeneration <= 0 || !promptJump.active) return@LaunchedEffect
+        if (promptJump.scrollGeneration <= 0 || (!promptJump.active && promptJump.scrollTargetId.isBlank())) return@LaunchedEffect
         scrollState = scrollState.copy(followLatest = false, allowAutoLoadEarlier = false, showPreviousPrompt = false)
         openAtLatest = false
         requestingOlder = false
@@ -436,6 +459,17 @@ internal fun ChatPane(
             scroll.scrollToItemAtTop(resolveReversedDisplayIndex(displayItems.size, footerItemCount, targetIdx))
         } finally {
             autoScrolling = false
+        }
+    }
+    LaunchedEffect(selected, connected, promptJump.active, promptJump.hasNewerHistory, promptJump.loadingNewer, promptJump.loading, historyLoading) {
+        if (connected && promptJump.active && promptJump.hasNewerHistory && !promptJump.loadingNewer && !promptJump.loading && !historyLoading) {
+            snapshotFlow {
+                scroll.firstVisibleItemIndex
+            }.collect { firstVisible ->
+                if (firstVisible <= 4 && scroll.isScrollInProgress) {
+                    promptJump.onLoadNewer()
+                }
+            }
         }
     }
     var activeBookmarkHighlightKey by remember(activeDraftThread) { mutableStateOf("") }
@@ -714,6 +748,28 @@ internal fun ChatPane(
                 ),
                 verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.Top),
             ) {
+                if (promptJump.active && promptJump.hasNewerHistory) {
+                    item(key = "history-newer", contentType = "history-loader") {
+                        Box(Modifier.fillMaxWidth().height(44.dp), contentAlignment = Alignment.Center) {
+                            if (promptJump.loadingNewer) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp, color = palette.subtext)
+                                    Text(tr("Loading newer messages…", "Đang tải tin nhắn mới hơn…"), color = palette.subtext, style = MaterialTheme.typography.bodySmall)
+                                }
+                            } else {
+                                TextButton(
+                                    enabled = connected && !historyLoading && !promptJump.loading,
+                                    onClick = promptJump.onLoadNewer,
+                                ) {
+                                    Text(tr("Load newer messages", "Tải tin nhắn mới hơn"), color = palette.subtext, style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                        }
+                    }
+                }
                 if (!promptJump.active) {
                     if (activePlan != null) {
                         item(key = "plan-review-${planKey(activePlan)}", contentType = "plan") {
@@ -1196,9 +1252,9 @@ private fun ChatTranscriptFloatingOverlays(
             onClick = onJumpToLatest,
         )
         if (selected.isNotBlank() && !historyLoading && !openAtLatest && !autoScrolling &&
-            showPreviousPrompt && ((!followLatest && scroll.canScrollBackward) || promptJump.active)
+            ((showPreviousPrompt && !followLatest && scroll.canScrollBackward) || promptJump.active)
         ) {
-            val previousPrompt by remember(displayItems, scroll, displayIndexByKey, promptJump.anchor, hasOlderHistory) {
+            val previousPrompt by remember(displayItems, scroll, displayIndexByKey, promptJump.anchor, promptJump.promptIndex, hasOlderHistory) {
                 derivedStateOf {
                     val topDisplayIdx = resolveTopVisibleDisplayIndex(
                         visibleKeys = scroll.layoutInfo.visibleItemsInfo.map { it.key },
@@ -1211,6 +1267,7 @@ private fun ChatTranscriptFloatingOverlays(
                         headerOffset = 0,
                         remoteAnchor = promptJump.anchor,
                         hasOlderHistory = hasOlderHistory,
+                        promptIndex = promptJump.promptIndex,
                     )
                 }
             }

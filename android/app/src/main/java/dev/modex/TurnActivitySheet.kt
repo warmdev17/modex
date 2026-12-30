@@ -33,6 +33,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -114,6 +115,9 @@ internal fun TurnActivitySheet(
     workEntry: ChatEntry? = bundle.promptEntry,
     initialStepKey: String? = null,
     autoExpandSteps: Boolean = false,
+    loading: Boolean = false,
+    loadError: String = "",
+    onRetryLoad: (() -> Unit)? = null,
     browserPreview: TurnBrowserPreviewState? = null,
     onOpenComputerView: (() -> Unit)? = null,
     onOpenFile: ((String) -> Unit)? = null,
@@ -168,28 +172,74 @@ internal fun TurnActivitySheet(
                     ),
                 ),
         ) {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = maxListHeight)
-                    .modexScrollEdgeFeather(topFade = 14.dp, bottomFade = 14.dp),
-                contentPadding = PaddingValues(top = 4.dp, bottom = 10.dp),
-            ) {
-                itemsIndexed(bundle.steps, key = { _, step -> step.key }) { idx, step ->
-                    val expanded = expandedMap[step.key] == true
-                    TurnActivityTimelineRow(
-                        step = step,
-                        isFirst = idx == 0,
-                        isLast = idx == bundle.steps.lastIndex,
-                        expanded = expanded,
-                        onOpenFile = onOpenFile,
-                        onToggle = {
-                            userToggled.add(step.key)
-                            expandedMap[step.key] = !expanded
-                        },
-                        onExpandFullscreen = { fullscreenTarget = it },
+            if (bundle.steps.isEmpty() && loading) {
+                val pulse = rememberSkeletonPulse("turnActivityLoading")
+                val countsSubtitle = remember(bundle) { formatTurnActivitySummaryCounts(bundle) }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 180.dp, max = maxListHeight)
+                        .padding(vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(
+                        countsSubtitle,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = palette.subtext,
+                        modifier = Modifier.padding(horizontal = 4.dp),
                     )
+                    repeat(3) {
+                        SkeletonBox(
+                            modifier = Modifier.fillMaxWidth().graphicsLayer { alpha = pulse.value },
+                            height = 48.dp,
+                            shape = RoundedCornerShape(12.dp),
+                        )
+                    }
+                }
+            } else if (bundle.steps.isEmpty() && loadError.isNotBlank()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 140.dp)
+                        .padding(horizontal = 8.dp, vertical = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        loadError,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = palette.danger,
+                    )
+                    if (onRetryLoad != null) {
+                        OutlinedButton(onClick = onRetryLoad) {
+                            Text(tr("Retry", "Thử lại"))
+                        }
+                    }
+                }
+            } else {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = maxListHeight)
+                        .modexScrollEdgeFeather(topFade = 14.dp, bottomFade = 14.dp),
+                    contentPadding = PaddingValues(top = 4.dp, bottom = 10.dp),
+                ) {
+                    itemsIndexed(bundle.steps, key = { _, step -> step.key }) { idx, step ->
+                        val expanded = expandedMap[step.key] == true
+                        TurnActivityTimelineRow(
+                            step = step,
+                            isFirst = idx == 0,
+                            isLast = idx == bundle.steps.lastIndex,
+                            expanded = expanded,
+                            onOpenFile = onOpenFile,
+                            onToggle = {
+                                userToggled.add(step.key)
+                                expandedMap[step.key] = !expanded
+                            },
+                            onExpandFullscreen = { fullscreenTarget = it },
+                        )
+                    }
                 }
             }
         }

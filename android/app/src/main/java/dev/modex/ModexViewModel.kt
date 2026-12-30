@@ -84,18 +84,28 @@ class ModexViewModel(application: Application, internal val storageName: String 
     internal var jumpedHistory by mutableStateOf<CachedHistory?>(null)
     internal var latestPromptAnchor by mutableStateOf<PromptAnchor?>(null)
     internal var historyJumpLoading by mutableStateOf(false)
+    internal var newerHistoryLoading by mutableStateOf(false)
     internal var jumpedScrollGeneration by mutableIntStateOf(0)
     internal var jumpedScrollTargetId by mutableStateOf("")
     internal var jumpGeneration = 0L
+    internal var sessionPromptIndex by mutableStateOf<List<PromptIndexEntry>>(emptyList())
+    internal var loadedTurnActivities by mutableStateOf<Map<String, List<ChatEntry>>>(emptyMap())
+    internal var loadingTurnActivityKeys by mutableStateOf<Set<String>>(emptySet())
+    internal var turnActivityErrors by mutableStateOf<Map<String, String>>(emptyMap())
+    internal val turnActivityRequests = mutableMapOf<Long, Pair<String, String>>()
     internal val promptJumpState: PromptJumpState
         get() = PromptJumpState(
             anchor = resolveActivePromptAnchor(jumpedHistory, latestPromptAnchor),
             jumpedMessages = jumpedHistory?.entries,
             jumpedHasOlderHistory = jumpedHistory?.cursor?.isNotBlank() == true,
+            hasNewerHistory = jumpedHistory?.afterCursor?.isNotBlank() == true,
             loading = historyJumpLoading,
+            loadingNewer = newerHistoryLoading,
             scrollGeneration = jumpedScrollGeneration,
             scrollTargetId = jumpedScrollTargetId,
+            promptIndex = sessionPromptIndex,
             onJump = ::jumpToPrompt,
+            onLoadNewer = ::loadNewerHistory,
             onReturnToLatest = ::returnToLatestHistory,
         )
     var olderHistoryLoading by mutableStateOf(false); internal set
@@ -653,6 +663,8 @@ class ModexViewModel(application: Application, internal val storageName: String 
     fun disconnect() { disconnectImpl(); refreshLiveConnectionNotification() }
 
     internal fun jumpToPrompt(anchor: PromptAnchor) = jumpToPromptImpl(anchor)
+    internal fun loadNewerHistory() = loadNewerHistoryImpl()
+    internal fun loadTurnActivity(turnId: String) = loadTurnActivityImpl(turnId)
     internal fun returnToLatestHistory() = returnToLatestHistoryImpl()
     fun loadOlderHistory() = loadHistoryImpl(true)
     internal fun openAgent(agent: AgentTimeline) = openAgentImpl(agent)
