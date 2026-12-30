@@ -817,4 +817,26 @@ class HostComputerTest {
         assertTrue(shouldShowBrowserTabCloseButton(sharedExt, "close"))
         assertTrue(shouldShowBrowserTabCloseButton(internalTab, "close"))
     }
+
+    @Test
+    fun browserBatchKeywordAndReloadExtensionRpc() {
+        assertTrue(isComputerUseToolText("mcp__modex-computer__browser_batch"))
+        assertTrue("computer/browser/reload_extension" in COMPUTER_RPC_METHODS)
+
+        val requests = mutableListOf<String>()
+        val ctrl = ComputerUseController(
+            isConnected = { true },
+            isSupported = { true },
+            onRequest = { method, _, _ ->
+                requests.add(method)
+                42L
+            },
+        )
+        ctrl.reloadBrowserExtension()
+        assertEquals(listOf("computer/browser/reload_extension"), requests)
+        ctrl.applyResponse(42L, "computer/browser/reload_extension", JSONObject().put("result", JSONObject().put("ok", true)))
+        assertFalse(ctrl.uiState.busy)
+        assertEquals("", ctrl.uiState.error)
+        assertTrue(ctrl.uiState.browserConnectNotice.isNotBlank())
+    }
 }

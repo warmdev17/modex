@@ -912,6 +912,7 @@ class ModexViewModel(application: Application, internal val storageName: String 
     fun closeBrowserTab(tabId: String) = computerState.closeBrowserTab(tabId)
     fun clearBrowserProfile() = computerState.clearBrowserProfile()
     fun connectBrowser(browserId: String) = computerState.connectBrowser(browserId)
+    fun reloadBrowserExtension() = computerState.reloadBrowserExtension()
     fun registerComputerMcp(agent: String, enabled: Boolean) = computerState.registerMcp(agent, enabled)
     fun setComputerViewSource(source: String, tabId: String = "") = computerState.setViewSource(source, tabId)
     fun pickBrowserElement(nx: Int, ny: Int, tabId: String = "") = computerState.pickBrowserElement(nx, ny, tabId)

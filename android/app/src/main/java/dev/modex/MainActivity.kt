@@ -963,6 +963,7 @@ internal fun HostWorkspace(
             onPanicStopComputer = vm::panicStopComputer,
             onClearBrowserProfile = vm::clearBrowserProfile,
             onConnectBrowser = vm::connectBrowser,
+            onReloadBrowserExtension = vm::reloadBrowserExtension,
             onRegisterComputerMcp = vm::registerComputerMcp,
         )
     }
