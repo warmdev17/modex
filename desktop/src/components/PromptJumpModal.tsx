@@ -3,23 +3,26 @@ import { ChatGlyph } from './icons/ChatGlyph';
 import type { Dict } from '../i18n/strings';
 import { buildHighlightedSnippet, renderHighlightedText } from '../lib/highlightMatches';
 import { includesNormalizedSearch } from '../lib/searchNormalize';
-import type { ChatMessage } from '../lib/types';
+import type { ChatMessage, PromptIndexEntry } from '../lib/types';
 
 interface PromptEntry {
   messageId: string;
   index: number;
   fullText: string;
   preview: string;
+  remote?: PromptIndexEntry;
 }
 
 interface PromptJumpModalProps {
   t: Dict;
   open: boolean;
   messages: ChatMessage[];
+  promptIndex?: PromptIndexEntry[];
   hasOlderHistory?: boolean;
   loadingOlder?: boolean;
   onLoadOlder?: () => void;
   onSelectPrompt: (messageId: string) => void;
+  onSelectRemotePrompt?: (entry: PromptIndexEntry) => void;
   onClose: () => void;
 }
 
@@ -36,10 +39,12 @@ export function PromptJumpModal({
   t,
   open,
   messages,
+  promptIndex = [],
   hasOlderHistory = false,
   loadingOlder = false,
   onLoadOlder,
   onSelectPrompt,
+  onSelectRemotePrompt,
   onClose,
 }: PromptJumpModalProps) {
   const [query, setQuery] = useState('');
@@ -55,11 +60,32 @@ export function PromptJumpModal({
   }, [open]);
 
   const prompts = useMemo<PromptEntry[]>(() => {
-    const entries: PromptEntry[] = [];
+    const localById = new Map<string, ChatMessage>();
     for (const msg of messages) {
-      if (msg.role !== 'user') continue;
+      if (msg.role === 'user' && msg.id) localById.set(msg.id, msg);
+    }
+    const entries: PromptEntry[] = [];
+    const seenIds = new Set<string>();
+    for (const idxItem of promptIndex) {
+      if (!idxItem.id && !idxItem.preview) continue;
+      if (idxItem.id && seenIds.has(idxItem.id)) continue;
+      if (idxItem.id) seenIds.add(idxItem.id);
+      const local = idxItem.id ? localById.get(idxItem.id) : undefined;
+      const fullText = local ? collapsePromptText(local) || idxItem.preview : idxItem.preview;
+      if (!fullText) continue;
+      entries.push({
+        messageId: idxItem.id || `remote-${entries.length}`,
+        index: entries.length + 1,
+        fullText,
+        preview: buildHighlightedSnippet(fullText, '', 160),
+        remote: !local && idxItem.cursor ? idxItem : undefined,
+      });
+    }
+    for (const msg of messages) {
+      if (msg.role !== 'user' || (msg.id && seenIds.has(msg.id))) continue;
       const fullText = collapsePromptText(msg);
       if (!fullText) continue;
+      if (msg.id) seenIds.add(msg.id);
       entries.push({
         messageId: msg.id,
         index: entries.length + 1,
@@ -68,7 +94,16 @@ export function PromptJumpModal({
       });
     }
     return entries;
-  }, [messages]);
+  }, [messages, promptIndex]);
+
+  const selectEntry = (entry: PromptEntry) => {
+    if (entry.remote && onSelectRemotePrompt) {
+      onSelectRemotePrompt(entry.remote);
+    } else {
+      onSelectPrompt(entry.messageId);
+    }
+    onClose();
+  };
 
   const filtered = useMemo(() => {
     const q = query.trim();
@@ -134,8 +169,7 @@ export function PromptJumpModal({
                 setSelected((i) => Math.max(0, i - 1));
               } else if (e.key === 'Enter' && filtered[selected]) {
                 e.preventDefault();
-                onSelectPrompt(filtered[selected].messageId);
-                onClose();
+                selectEntry(filtered[selected]);
               }
             }}
           />
@@ -158,10 +192,7 @@ export function PromptJumpModal({
               }}
               type="button"
               className={`mx-popup-row mx-prompt-jump-row ${idx === selected ? 'selected' : ''}`}
-              onClick={() => {
-                onSelectPrompt(entry.messageId);
-                onClose();
-              }}
+              onClick={() => selectEntry(entry)}
             >
               <span className="mx-prompt-jump-idx">
                 {renderHighlightedText(`#${entry.index}`, query, idx === selected)}

@@ -149,6 +149,32 @@ export interface ToolEvent {
   durationMs?: number;
 }
 
+export interface TurnSummaryMeta {
+  turnId: string;
+  headline: string;
+  leadKind: ToolEvent['kind'];
+  totalSteps: number;
+  thoughtCount: number;
+  commandCount: number;
+  webCount: number;
+  fileCount: number;
+  failedCount: number;
+  diffAdded: number;
+  diffRemoved: number;
+  durationMs?: number;
+  hasComputerUse?: boolean;
+  loaded?: boolean;
+  loading?: boolean;
+  loadError?: string;
+}
+
+export interface PromptIndexEntry {
+  id: string;
+  turnId: string;
+  preview: string;
+  cursor: string;
+}
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant' | 'system' | 'error';
@@ -163,6 +189,8 @@ export interface ChatMessage {
     marker: string;
   }>;
   tools: ToolEvent[];
+  turnId?: string;
+  turnSummary?: TurnSummaryMeta;
   streaming?: boolean;
   durationMs?: number;
   nativeMessageId?: string;

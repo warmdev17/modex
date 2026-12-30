@@ -30,6 +30,7 @@ import type {
   PendingPlanItem,
   PermissionProfile,
   ProjectItem,
+  PromptIndexEntry,
   QuotaGroup,
   RateLimitWindow,
   SessionGoal,
@@ -41,6 +42,7 @@ import type {
   SlashCommand,
   ThreadsUpdatedEvent,
   ToolEvent,
+  TurnSummaryMeta,
   WorkspaceFile,
 } from './types';
 
@@ -841,6 +843,75 @@ export function parseAttachments(raw: unknown): AttachmentItem[] {
   return out;
 }
 
+function mapSummaryLeadKind(raw: string): ToolEvent['kind'] {
+  switch (raw.trim()) {
+    case 'thought':
+      return 'thought';
+    case 'read':
+      return 'read';
+    case 'search':
+    case 'web':
+      return 'search';
+    case 'file_change':
+    case 'file':
+      return 'file';
+    case 'agent':
+      return 'agent';
+    case 'tool':
+      return 'tool';
+    default:
+      return 'command';
+  }
+}
+
+export function decodeTurnSummaryMeta(raw: unknown, turnId: string): TurnSummaryMeta | undefined {
+  const o = asObj(raw);
+  const totalSteps = asNum(o.total_steps) ?? 0;
+  if (totalSteps <= 0) return undefined;
+  const dur = asNum(o.duration_ms);
+  return {
+    turnId: turnId || asStr(o.turn_id).trim(),
+    headline: sanitizeSingleLine(asStr(o.headline)),
+    leadKind: mapSummaryLeadKind(asStr(o.lead_kind)),
+    totalSteps,
+    thoughtCount: asNum(o.thought_count) ?? 0,
+    commandCount: asNum(o.command_count) ?? 0,
+    webCount: asNum(o.web_count) ?? 0,
+    fileCount: asNum(o.file_count) ?? 0,
+    failedCount: asNum(o.failed_count) ?? 0,
+    diffAdded: asNum(o.diff_added) ?? 0,
+    diffRemoved: asNum(o.diff_removed) ?? 0,
+    ...(dur !== undefined && dur > 0 ? { durationMs: dur } : {}),
+    ...(o.has_computer_use === true ? { hasComputerUse: true } : {}),
+    loaded: false,
+  };
+}
+
+export function decodePromptIndex(raw: unknown): PromptIndexEntry[] {
+  if (!Array.isArray(raw)) return [];
+  const out: PromptIndexEntry[] = [];
+  const cap = Math.min(raw.length, 500);
+  for (let i = 0; i < cap; i++) {
+    const o = asObj(raw[i]);
+    const id = asStr(o.id).trim();
+    const turnId = asStr(o.turn_id).trim();
+    const preview = sanitizeSingleLine(asStr(o.preview));
+    const cursor = asStr(o.cursor).trim();
+    if (!id && !turnId && !preview) continue;
+    out.push({ id, turnId, preview, cursor });
+  }
+  return out;
+}
+
+export function mergeNewerHistoryMessages(current: ChatMessage[], newer: ChatMessage[]): ChatMessage[] {
+  if (newer.length === 0) return current;
+  if (current.length === 0) return newer;
+  const existingIds = new Set(current.map((m) => m.id));
+  const fresh = newer.filter((m) => !existingIds.has(m.id));
+  if (fresh.length === 0) return current;
+  return [...current, ...fresh];
+}
+
 export function mergeOlderHistoryMessages(older: ChatMessage[], current: ChatMessage[]): ChatMessage[] {
   if (older.length === 0) return current;
   if (current.length === 0) return older;
@@ -860,6 +931,8 @@ export function mergeOlderHistoryMessages(older: ChatMessage[], current: ChatMes
     const mergedFirst: ChatMessage = {
       ...firstCur,
       tools: [...olderTools, ...firstCur.tools],
+      turnSummary: firstCur.turnSummary ?? lastOlder.turnSummary,
+      turnId: firstCur.turnId || lastOlder.turnId,
       durationMs: firstCur.durationMs ?? lastOlder.durationMs,
     };
     return [...fresh.slice(0, -1), mergedFirst, ...current.slice(1)];
@@ -909,10 +982,26 @@ export function decodeHistoryMessages(items: unknown): ChatMessage[] {
     const m = asObj(items[i]);
     const role = asStr(m.role).trim();
     const id = asStr(m.id) || `msg-${i}`;
+    const turnId = asStr(m.turn_id).trim() || undefined;
     const bodyText = typeof m.display_text === 'string' ? m.display_text : asStr(m.text);
     const act = asObj(m.activity_item);
 
-    if (role === 'command') {
+    if (role === 'turn_summary') {
+      const summary = decodeTurnSummaryMeta(m.turn_summary, turnId ?? '');
+      if (!summary) continue;
+      out.push({
+        id,
+        role: 'assistant',
+        text: '',
+        attachments: [],
+        tools: [],
+        turnId: summary.turnId || turnId,
+        turnSummary: summary,
+        durationMs: summary.durationMs ?? lastUserDurationMs,
+        createdAt: now,
+      });
+      lastUserDurationMs = undefined;
+    } else if (role === 'command') {
       const cmdActions = Array.isArray(act.commandActions) ? act.commandActions : [];
       const { kind, title } = classifyCommandTool(asStr(m.command), cmdActions);
       const ec = asNum(m.exit_code) ?? null;
@@ -981,6 +1070,7 @@ export function decodeHistoryMessages(items: unknown): ChatMessage[] {
         last.id = id;
         last.text = cleanBody;
         last.attachments = atts;
+        if (turnId && !last.turnId) last.turnId = turnId;
         if (nativeMessageId) {
           last.nativeMessageId = nativeMessageId;
         }
@@ -996,6 +1086,7 @@ export function decodeHistoryMessages(items: unknown): ChatMessage[] {
         text: cleanBody,
         attachments: atts,
         tools: [],
+        ...(turnId ? { turnId } : {}),
         durationMs: lastUserDurationMs,
         ...(nativeMessageId ? { nativeMessageId } : {}),
         createdAt: now,
@@ -1025,6 +1116,7 @@ export function decodeHistoryMessages(items: unknown): ChatMessage[] {
         text: cleanBody,
         attachments: atts,
         tools: [],
+        ...(turnId ? { turnId } : {}),
         createdAt: now,
       });
     }

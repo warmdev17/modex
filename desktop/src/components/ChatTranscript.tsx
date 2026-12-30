@@ -18,6 +18,11 @@ interface ChatTranscriptProps {
   loadingThread: boolean;
   loadingOlder?: boolean;
   historyCursor: string | null;
+  newerHistoryCursor?: string | null;
+  loadingNewer?: boolean;
+  onLoadNewer?: () => void;
+  onReturnToLatest?: () => void;
+  onLoadTurnActivity?: (turnId: string) => void;
   detail?: DetailLevel;
   connected?: boolean;
   activeTurnMessageIds?: Set<string>;
@@ -67,6 +72,11 @@ export const ChatTranscript = memo(function ChatTranscript({
   loadingThread,
   loadingOlder = false,
   historyCursor,
+  newerHistoryCursor = null,
+  loadingNewer = false,
+  onLoadNewer,
+  onReturnToLatest,
+  onLoadTurnActivity,
   detail,
   connected = false,
   activeTurnMessageIds,
@@ -200,6 +210,9 @@ export const ChatTranscript = memo(function ChatTranscript({
       requestLoadOlder();
     }
     const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (distance < 240 && newerHistoryCursor && !loadingNewer && !loadingThread && onLoadNewer) {
+      onLoadNewer();
+    }
     const isNearBottom = distance < 72;
     if (jumpingRef.current) {
       if (isNearBottom) {
@@ -425,9 +438,42 @@ export const ChatTranscript = memo(function ChatTranscript({
                   onToggleBookmark={onToggleBookmark}
                   browserPreview={turnBrowserPreviews?.get(m.id) ?? null}
                   onOpenComputerView={onOpenComputerView}
+                  onLoadTurnActivity={onLoadTurnActivity}
                   onToast={onToast}
                 />
               ))}
+              {newerHistoryCursor && (onLoadNewer || onReturnToLatest) && (
+                <div
+                  style={{
+                    minHeight: 40,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: 8,
+                    padding: '6px 0',
+                  }}
+                >
+                  {loadingNewer ? (
+                    <div role="status" aria-busy="true" style={{ display: 'flex', alignItems: 'center', gap: 8, color: 'var(--mx-subtext)', fontSize: 12 }}>
+                      <Loader2 size={13} className="mx-spin" aria-hidden="true" />
+                      <span>{t.loadNewer}</span>
+                    </div>
+                  ) : (
+                    <>
+                      {onLoadNewer && (
+                        <button type="button" className="mx-btn mx-btn-sm mx-btn-outlined" onClick={onLoadNewer}>
+                          <span>{t.loadNewer}</span>
+                        </button>
+                      )}
+                      {onReturnToLatest && (
+                        <button type="button" className="mx-btn mx-btn-sm" onClick={onReturnToLatest}>
+                          <span>{t.returnToLatest}</span>
+                        </button>
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
               {showLiveActivity && (
                 <LiveTurnActivity
                   t={t}

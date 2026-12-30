@@ -1526,6 +1526,11 @@ export function App() {
                     loadingThread={store.loadingThread}
                     loadingOlder={store.loadingOlder}
                     historyCursor={store.historyCursor}
+                    newerHistoryCursor={store.newerHistoryCursor}
+                    loadingNewer={store.loadingNewer}
+                    onLoadNewer={() => void store.loadNewerHistory()}
+                    onReturnToLatest={store.returnToLatestHistory}
+                    onLoadTurnActivity={(turnId) => void store.loadTurnActivity(turnId)}
                     detail={store.prefs.detail}
                     connected={store.hubStatus.connected}
                     activeTurnMessageIds={activeTurnState.activeMessageIds}
@@ -1780,6 +1785,7 @@ export function App() {
                   t={store.t}
                   client={store.client}
                   connected={store.hubStatus.connected}
+                  compactHistory={store.compactHistorySupported}
                   detail={store.prefs.detail}
                   agents={store.agents}
                   sessions={store.allSessions}

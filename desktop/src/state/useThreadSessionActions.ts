@@ -83,6 +83,7 @@ export interface UseThreadSessionActionsDeps {
   setSubagents?: React.Dispatch<React.SetStateAction<SubagentItem[]>>;
   setHistoryCursor: React.Dispatch<React.SetStateAction<string | null>>;
   loadingOlderRef?: React.MutableRefObject<boolean>;
+  compactHistoryRef?: React.MutableRefObject<boolean>;
   setLoadingOlder?: React.Dispatch<React.SetStateAction<boolean>>;
   setUsage: React.Dispatch<React.SetStateAction<SessionUsage | null>>;
   setLoadingUsage: React.Dispatch<React.SetStateAction<boolean>>;
@@ -150,6 +151,7 @@ export function useThreadSessionActions({
   setSubagents,
   setHistoryCursor,
   loadingOlderRef,
+  compactHistoryRef,
   setLoadingOlder,
   setUsage,
   setLoadingUsage,
@@ -1077,13 +1079,16 @@ export function useThreadSessionActions({
         for (let page = 0; page < maxPages && nextCursor && !seenCursors.has(nextCursor); page += 1) {
           const reqCursor: string = nextCursor;
           seenCursors.add(reqCursor);
-          const res: Record<string, unknown> = await c.call<Record<string, unknown>>('threads/read', {
+          const useCompact = Boolean(compactHistoryRef?.current);
+          const readParams: Record<string, unknown> = {
             thread_id: reqThread,
             workspace: activeWorkspace,
             include_turns: true,
             cursor: reqCursor,
-            limit: 50,
-          });
+            limit: useCompact ? 25 : 50,
+          };
+          if (useCompact) readParams.view = 'compact';
+          const res: Record<string, unknown> = await c.call<Record<string, unknown>>('threads/read', readParams);
           if (gen !== openGenRef.current || reqThread !== activeThreadRef.current) return null;
           const older = settleHistoricalRunningTools(decodeHistoryMessages(res.messages), false);
           if (older.length > 0) {
