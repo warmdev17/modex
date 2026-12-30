@@ -567,9 +567,9 @@ class HostComputerTest {
         assertEquals(16L, strip.last().seq)
         assertTrue(strip.zipWithNext().all { (a, b) -> a.timestampMs < b.timestampMs })
 
-        // Turn preview resolution partitions browser actions strictly by turn windows.
-        val t1Prompt = ChatEntry(id = "p1", role = "You", status = "completed", startedAtMs = 1_000L, durationMs = 2_000L)
-        val t2Prompt = ChatEntry(id = "p2", role = "You", status = "completed", startedAtMs = 10_000L, durationMs = 3_000L)
+        // Turn preview resolution partitions browser actions strictly by turn windows and browser usage.
+        val t1Prompt = ChatEntry(id = "p1", role = "You", text = "Open @tab:ext-42", status = "completed", startedAtMs = 1_000L, durationMs = 2_000L)
+        val t2Prompt = ChatEntry(id = "p2", role = "You", text = "Click on @tab:ext-42", status = "completed", startedAtMs = 10_000L, durationMs = 3_000L)
         val b1 = TurnActivityBundle("t1", t1Prompt, emptyList(), 0, 0, 0, 0, running = false, hasError = false)
         val b2 = TurnActivityBundle("t2", t2Prompt, emptyList(), 0, 0, 0, 0, running = false, hasError = false)
         val a1 = evt.copy(seq = 1L, timestampMs = 1_500L, thumbnailBase64 = "T1")
@@ -738,5 +738,62 @@ class HostComputerTest {
         assertEquals("computer/browser/select", sent.last().first)
         assertEquals("ext:10", sent.last().second.getString("tab_id"))
         assertTrue(sent.last().second.getBoolean("attach"))
+    }
+
+    @Test
+    fun liveBrowserPreviewScopesToActiveTurnAndDismissesOnStopOrDetach() {
+        val streamableTab = BrowserTab(
+            id = "ext:10",
+            source = "extension",
+            brand = "chrome",
+            slug = "ext-10-yt",
+            title = "YouTube",
+            url = "https://youtube.com",
+            shared = true,
+            attached = true,
+            active = true,
+        )
+        val action = ComputerActionEvent(
+            seq = 1L,
+            sessionId = "ext:10",
+            actor = "agent",
+            kind = "observe",
+            summary = "observe YouTube",
+            thumbnailBase64 = "AQID",
+            timestampMs = 5_000L,
+        )
+        val work = ChatEntry(id = "w1", role = "command", startedAtMs = 1_000L, activity = "mcp__modex-computer__browser_observe")
+        val baseState = ComputerUseUiState(
+            browser = BrowserStatus(extensionConnected = true, activeTabId = "ext:10", viewSource = "browser", tabs = listOf(streamableTab)),
+            recentActions = listOf(action),
+        )
+
+        // Unrelated session (turnUsesBrowser = false) must never show live preview.
+        assertNull(resolveLiveBrowserPreview(baseState, work, turnUsesBrowser = false, {}, {}, {}))
+        // Browser-using turn with live streamable tab shows card.
+        assertNotNull(resolveLiveBrowserPreview(baseState, work, turnUsesBrowser = true, {}, {}, {}))
+        // Frozen browser dismisses card.
+        assertNull(resolveLiveBrowserPreview(baseState.copy(browser = baseState.browser.copy(frozen = true)), work, turnUsesBrowser = true, {}, {}, {}))
+        // Detached tab dismisses card.
+        val detached = baseState.browser.copy(tabs = listOf(streamableTab.copy(shared = false, attached = false)))
+        assertNull(resolveLiveBrowserPreview(baseState.copy(browser = detached), work, turnUsesBrowser = true, {}, {}, {}))
+        // panic_stop recorded after latest action dismisses card.
+        val stopped = action.copy(seq = 2L, kind = "panic_stop", summary = "stopped", timestampMs = 6_000L)
+        assertNull(resolveLiveBrowserPreview(baseState.copy(recentActions = listOf(action, stopped)), work, turnUsesBrowser = true, {}, {}, {}))
+
+        // computer/panic_stop clears frame, and computer/frame panic_stop_active suppresses red error.
+        val ctrl = ComputerUseController(
+            isConnected = { true },
+            isSupported = { true },
+            onRequest = { _, _, _ -> 1L },
+        )
+        ctrl.applyEvent("computer/frame", JSONObject().put("seq", 9L).put("session_id", "ext:10").put("data_base64", "AAAA"))
+        assertEquals("", ctrl.uiState.error)
+        ctrl.applyResponse(1L, "computer/panic_stop", JSONObject().put("result", JSONObject().put("session", JSONObject().put("id", "browser").put("mode", "browser").put("state", "frozen"))))
+        assertNull(ctrl.uiState.frame)
+        assertEquals("", ctrl.uiState.error)
+        ctrl.applyResponse(2L, "computer/frame", JSONObject().put("error", JSONObject().put("message", "panic_stop_active: sandbox input is frozen")))
+        assertNull(ctrl.uiState.frame)
+        assertEquals("", ctrl.uiState.error)
     }
 }

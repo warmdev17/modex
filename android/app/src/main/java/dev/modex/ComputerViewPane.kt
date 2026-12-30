@@ -89,7 +89,7 @@ internal fun ComputerViewPane(
     val hasBrowserLive = browser.isLiveBrowser
     val isLive = if (isBrowserMode) hasBrowserLive else session?.isLive == true
     val isTakeover = if (isBrowserMode) (state.browserTakeover || session?.isTakeover == true) else session?.isTakeover == true
-    val isFrozen = session?.isFrozen == true
+    val isFrozen = if (isBrowserMode) browser.frozen else session?.isFrozen == true
     val lifecycleOwner = LocalLifecycleOwner.current
     val containerSize = rememberContainerDpSize()
     val compactLandscape = isCompactLandscapeHeight(containerSize.height.value.toInt(), containerSize.width.value.toInt())
@@ -627,7 +627,10 @@ internal fun ComputerViewPane(
                             Text(tr("Keys", "Phím"), maxLines = 1)
                         }
                         Button(
-                            onClick = { showStopSheet = true },
+                            onClick = {
+                                if (isBrowserMode && session == null) bindings.onPanicStop(true)
+                                else showStopSheet = true
+                            },
                             enabled = bindings.connected && !state.busy,
                             shape = CircleShape,
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
@@ -890,7 +893,7 @@ internal fun ComputerViewPane(
                             }
                         }
                     }
-                    isBrowserMode && activeTab != null && !activeTab.isStreamable && frameBitmap == null -> {
+                    isBrowserMode && activeTab != null && (!activeTab.isStreamable || browser.frozen) && frameBitmap == null -> {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(10.dp),

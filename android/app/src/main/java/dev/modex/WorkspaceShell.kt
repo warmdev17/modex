@@ -1435,11 +1435,24 @@ private fun WorkspaceMainScaffold(
                 browser = computerBindings.state.browser,
             )
         }
-        val liveBrowserPreview = remember(computerBindings.supported, computerBindings.state, work) {
+        val liveTurnUsesBrowser = remember(chat.messages, work) {
+            if (work == null) false
+            else {
+                val lastPromptIdx = chat.messages.indexOfLast { it.role == "You" }
+                val promptText = if (lastPromptIdx >= 0) chat.messages[lastPromptIdx].text else ""
+                val trailingEntries = if (lastPromptIdx >= 0) chat.messages.subList(lastPromptIdx + 1, chat.messages.size) else chat.messages
+                isComputerUseToolText(work.activity) ||
+                    isComputerUseToolText(work.text) ||
+                    isComputerUseToolText(promptText) ||
+                    trailingEntries.any { isComputerUseToolText(it.activity) || isComputerUseToolText(it.text) }
+            }
+        }
+        val liveBrowserPreview = remember(computerBindings.supported, computerBindings.state, work, liveTurnUsesBrowser) {
             if (!computerBindings.supported) null
             else resolveLiveBrowserPreview(
                 state = computerBindings.state,
                 liveWork = work,
+                turnUsesBrowser = liveTurnUsesBrowser,
                 onOpenComputerView = {
                     promptActions.onDismissFocus()
                     ui.currentPane = WorkspacePane.COMPUTER
@@ -1450,7 +1463,7 @@ private fun WorkspaceMainScaffold(
                     ui.currentPane = WorkspacePane.COMPUTER
                 },
                 onPanicStop = {
-                    computerBindings.onPanicStop(computerBindings.state.session?.isFrozen == true)
+                    computerBindings.onPanicStop(false)
                 },
             )
         }

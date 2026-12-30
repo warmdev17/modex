@@ -246,6 +246,10 @@ internal class ComputerUseController(
         pending.remove(id)
         if (frame.has("error")) {
             val msg = frame.optJSONObject("error")?.optString("message").orEmpty().ifBlank { "Request failed" }
+            if (method == "computer/frame" && (msg.contains("panic_stop_active") || msg.contains("tab_not_shared"))) {
+                uiState = uiState.copy(loading = false, busy = false, pickingElement = false, frame = null, error = "")
+                return
+            }
             uiState = uiState.copy(loading = false, busy = false, pickingElement = false, error = msg)
             return
         }
@@ -332,7 +336,7 @@ internal class ComputerUseController(
                     busy = false,
                     error = "",
                     session = if (sess != null && sess.mode == "virtual_sandbox" && !stopped) sess else if (stopped) null else uiState.session,
-                    frame = if (stopped) null else uiState.frame,
+                    frame = null,
                     takeoverAlert = null,
                     browserTakeover = false,
                     watching = if (stopped) false else uiState.watching,
