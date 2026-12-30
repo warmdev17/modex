@@ -2062,3 +2062,140 @@ func TestCloseBrowserTabRespectsExtensionTabCloseAction(t *testing.T) {
 	_ = cExt.Close()
 	<-done
 }
+
+func TestScreencastPushDedupGuardsAndReloadExtension(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix domain socket browser bridge is not used on Windows")
+	}
+	dir, err := os.MkdirTemp("/tmp", "mcu-sc-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+
+	mgr := NewManager(ManagerOptions{StateDir: dir, Backend: &fakeBackend{ready: true}})
+	defer mgr.Close()
+	ctx := context.Background()
+	en := true
+	_, _ = mgr.UpdateConfig(ctx, ConfigPatch{Enabled: &en})
+
+	sock, err := mgr.StartBrowserBridge()
+	if err != nil {
+		t.Fatalf("StartBrowserBridge: %v", err)
+	}
+	cExt, err := net.Dial("unix", sock)
+	if err != nil {
+		t.Fatalf("dial bridge: %v", err)
+	}
+	defer cExt.Close()
+
+	enc := json.NewEncoder(cExt)
+	var mu sync.Mutex
+	var methods []string
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		dec := json.NewDecoder(cExt)
+		for {
+			var req map[string]any
+			if err := dec.Decode(&req); err != nil {
+				return
+			}
+			if req["type"] == "pong" {
+				continue
+			}
+			m, _ := req["method"].(string)
+			mu.Lock()
+			methods = append(methods, m)
+			mu.Unlock()
+			_ = enc.Encode(map[string]any{"id": req["id"], "result": map[string]any{"ok": true}})
+		}
+	}()
+
+	_ = enc.Encode(map[string]any{"type": "hello", "version": ExpectedExtensionVersion, "brand": "chrome"})
+	_ = enc.Encode(map[string]any{
+		"type": "tabs_snapshot",
+		"tabs": []map[string]any{
+			{"tab_id": 77, "title": "Live", "url": "https://live.test", "shared": true, "attached": true, "active": true},
+		},
+	})
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if len(mgr.BrowserStatus(ctx).Tabs) == 1 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	var buf bytes.Buffer
+	img := image.NewRGBA(image.Rect(0, 0, 16, 16))
+	_ = jpeg.Encode(&buf, img, &jpeg.Options{Quality: 70})
+	b64 := base64.StdEncoding.EncodeToString(buf.Bytes())
+
+	// Guard: viewerCount == 0 ignores pushed screencast frames.
+	mgr.mu.Lock()
+	mgr.viewSource = ViewSourceBrowser
+	mgr.activeTabID = "ext:77"
+	mgr.viewerCount = 0
+	mgr.mu.Unlock()
+	mgr.handleScreencastFrame("ext:77", b64, 16, 16)
+	mgr.mu.Lock()
+	if mgr.lastFrame != nil {
+		mgr.mu.Unlock()
+		t.Fatal("expected screencast frame ignored when viewerCount==0")
+	}
+	mgr.viewerCount = 1
+	mgr.mu.Unlock()
+
+	// Active viewer accepts pushed frame with passthrough base64 and deduplicates repeats.
+	mgr.handleScreencastFrame("ext:77", b64, 16, 16)
+	mgr.mu.Lock()
+	f1 := mgr.lastFrame
+	mgr.mu.Unlock()
+	if f1 == nil || f1.DataBase64 != b64 || f1.Seq != 1 {
+		t.Fatalf("expected passthrough screencast frame seq=1, got %+v", f1)
+	}
+	mgr.handleScreencastFrame("ext:77", b64, 16, 16)
+	mgr.mu.Lock()
+	seqAfterDup := mgr.frameSeq
+	mgr.mu.Unlock()
+	if seqAfterDup != 1 {
+		t.Fatalf("expected duplicate screencast frame deduplicated, seq=%d", seqAfterDup)
+	}
+
+	// Frozen / paused guards reject frames.
+	mgr.mu.Lock()
+	mgr.browserFrozen = true
+	mgr.mu.Unlock()
+	var buf2 bytes.Buffer
+	img2 := image.NewRGBA(image.Rect(0, 0, 24, 24))
+	_ = jpeg.Encode(&buf2, img2, &jpeg.Options{Quality: 70})
+	b64_2 := base64.StdEncoding.EncodeToString(buf2.Bytes())
+	mgr.handleScreencastFrame("ext:77", b64_2, 24, 24)
+	mgr.mu.Lock()
+	seqFrozen := mgr.frameSeq
+	mgr.mu.Unlock()
+	if seqFrozen != 1 {
+		t.Fatalf("expected frozen state to drop screencast frame, seq=%d", seqFrozen)
+	}
+
+	// ReloadBrowserExtension dispatches reload_extension over bridge.
+	if err := mgr.ReloadBrowserExtension(ctx); err != nil {
+		t.Fatalf("ReloadBrowserExtension: %v", err)
+	}
+	mu.Lock()
+	gotMethods := append([]string(nil), methods...)
+	mu.Unlock()
+	foundReload := false
+	for _, m := range gotMethods {
+		if m == "reload_extension" {
+			foundReload = true
+		}
+	}
+	if !foundReload {
+		t.Fatalf("expected reload_extension dispatched, got %v", gotMethods)
+	}
+
+	_ = cExt.Close()
+	<-done
+}

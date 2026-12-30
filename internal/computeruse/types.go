@@ -11,7 +11,7 @@ const (
 	DefaultIdleTimeoutSec    = 900
 	DefaultMaxStepsPerTurn   = 60
 	DefaultRateLimitPerSec   = 6
-	DefaultStreamMaxFPS      = 6
+	DefaultStreamMaxFPS      = 10
 	DefaultStreamIdleFPS     = 1
 	DefaultStreamJPEGQuality = 68
 	DefaultMaxFrameBytes     = 153600 // 150 KiB
@@ -138,7 +138,7 @@ func (c Config) Normalize() Config {
 	c.IdleTimeoutSec = clampOrDefault(c.IdleTimeoutSec, DefaultIdleTimeoutSec, 60, 7200)
 	c.MaxStepsPerTurn = clampOrDefault(c.MaxStepsPerTurn, DefaultMaxStepsPerTurn, 1, 500)
 	c.RateLimitPerSec = clampOrDefault(c.RateLimitPerSec, DefaultRateLimitPerSec, 1, 30)
-	c.StreamMaxFPS = clampOrDefault(c.StreamMaxFPS, DefaultStreamMaxFPS, 1, 10)
+	c.StreamMaxFPS = clampOrDefault(c.StreamMaxFPS, DefaultStreamMaxFPS, 1, 15)
 	c.StreamIdleFPS = clampOrDefault(c.StreamIdleFPS, DefaultStreamIdleFPS, 1, 5)
 	if c.StreamIdleFPS > c.StreamMaxFPS {
 		c.StreamIdleFPS = c.StreamMaxFPS

@@ -62,6 +62,9 @@ type Manager struct {
 	hasLastHash       bool
 	lastOverviewThumb string
 	lastOverviewSeq   uint64
+	screencastTabID   string
+	lastScreencastAt  time.Time
+	loadChans         map[string]chan struct{}
 	frameSeq          uint64
 	actionSeq     uint64
 	pickSeq       uint64
@@ -126,6 +129,7 @@ func NewManager(opts ManagerOptions) *Manager {
 		recentChildTabs: make(map[string]spawnedChildTab),
 		tabWaiters:      make(map[string][]chan spawnedChildTab),
 		closedTabs:      make(map[string]time.Time),
+		loadChans:       make(map[string]chan struct{}),
 	}
 	m.bridge = newBrowserBridge(func() {
 		m.reconcileBrowserTabs()
@@ -136,6 +140,8 @@ func NewManager(opts ManagerOptions) *Manager {
 	m.bridge.onTabClosed = m.handleBrowserTabClosed
 	m.bridge.onTabDetached = m.handleBrowserTabDetached
 	m.bridge.onElementPicked = m.handleExtensionElementPicked
+	m.bridge.onScreencastFrame = m.handleScreencastFrame
+	m.bridge.onLoadEvent = m.notifyTabLoaded
 	m.bridge.policyFn = func() ([]string, []string) {
 		m.mu.Lock()
 		defer m.mu.Unlock()
@@ -672,6 +678,7 @@ func (m *Manager) RequestTakeover(reason string) (SessionInfo, error) {
 // PanicStop immediately freezes sandbox/browser input, detaches all Chrome extension debuggers,
 // and optionally terminates Xvfb and the internal browser.
 func (m *Manager) PanicStop(ctx context.Context, terminate bool) (SessionInfo, error) {
+	m.stopActiveScreencast(ctx)
 	if m.bridge != nil {
 		dctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		m.bridge.DetachAll(dctx)
@@ -941,16 +948,30 @@ func (m *Manager) recordAction(sessionID, actor, kind string, x, y int, summary,
 }
 
 func (m *Manager) captureAndEncode(ctx context.Context, h VirtualHandle, sid string, skipUnchanged bool) (Frame, bool, error) {
-	img, err := h.CaptureImage(ctx)
-	if err != nil {
-		return Frame{}, false, err
-	}
 	m.mu.Lock()
 	cfg := m.cfg
 	m.mu.Unlock()
-	data, w, ht, err := EncodeBoundedJPEG(img, 1280, cfg.StreamJPEGQuality, cfg.MaxFrameBytes)
+	var (
+		data []byte
+		w    int
+		ht   int
+		err  error
+	)
+	if fc, ok := h.(fastJPEGCapturer); ok {
+		data, w, ht, err = fc.CaptureFastJPEG(ctx, cfg.StreamJPEGQuality, cfg.MaxFrameBytes)
+	} else {
+		err = errors.New("no fast capturer")
+	}
 	if err != nil {
-		return Frame{}, false, err
+		var img image.Image
+		img, err = h.CaptureImage(ctx)
+		if err != nil {
+			return Frame{}, false, err
+		}
+		data, w, ht, err = EncodeBoundedJPEG(img, 1280, cfg.StreamJPEGQuality, cfg.MaxFrameBytes)
+		if err != nil {
+			return Frame{}, false, err
+		}
 	}
 	sum := sha256.Sum256(data)
 
@@ -1040,6 +1061,9 @@ func (m *Manager) frameLoop() {
 		}
 
 		if !active {
+			sctx, scancel := context.WithTimeout(context.Background(), 2*time.Second)
+			m.stopActiveScreencast(sctx)
+			scancel()
 			select {
 			case <-m.stopCh:
 				return
@@ -1055,8 +1079,25 @@ func (m *Manager) frameLoop() {
 			err     error
 		)
 		if viewSrc == ViewSourceBrowser {
+			m.mu.Lock()
+			activeTab := m.activeTabID
+			m.mu.Unlock()
+			if m.syncBrowserScreencast(ctx, activeTab) {
+				cancel()
+				timer := time.NewTimer(500 * time.Millisecond)
+				select {
+				case <-m.stopCh:
+					timer.Stop()
+					return
+				case <-m.wakeCh:
+					timer.Stop()
+				case <-timer.C:
+				}
+				continue
+			}
 			f, changed, err = m.captureActiveBrowserFrame(ctx, true)
 		} else if h != nil {
+			m.stopActiveScreencast(ctx)
 			f, changed, err = m.captureAndEncode(ctx, h, sid, true)
 		}
 		cancel()

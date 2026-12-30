@@ -228,6 +228,8 @@ func (m *Manager) StartInternalBrowser(ctx context.Context, initialURL string) (
 	if err != nil {
 		return BrowserStatus{}, err
 	}
+	br.onScreencastFrame = m.handleScreencastFrame
+	br.onLoadEvent = m.notifyTabLoaded
 
 	m.mu.Lock()
 	if m.closed || !m.cfg.Enabled || (m.browser != nil && m.browser.Alive()) {
@@ -263,6 +265,10 @@ func (m *Manager) StopInternalBrowser(_ context.Context, reason string) error {
 		m.activeTabID = ""
 		m.hasLastHash = false
 		m.lastFrame = nil
+	}
+	if strings.HasPrefix(m.screencastTabID, "int:") {
+		m.screencastTabID = ""
+		m.lastScreencastAt = time.Time{}
 	}
 	if m.handle != nil && m.viewSource == ViewSourceBrowser && m.bridge.ClientCount() == 0 {
 		m.viewSource = ViewSourceSandbox
@@ -581,6 +587,10 @@ func (m *Manager) CloseBrowserTab(ctx context.Context, tabID string) error {
 		m.activeTabID = ""
 		m.hasLastHash = false
 		m.lastFrame = nil
+	}
+	if m.screencastTabID == tabID {
+		m.screencastTabID = ""
+		m.lastScreencastAt = time.Time{}
 	}
 	m.mu.Unlock()
 	m.reconcileBrowserTabs()
@@ -1886,7 +1896,7 @@ func (m *Manager) captureActiveBrowserFrame(ctx context.Context, skipUnchanged b
 	maxB := m.cfg.MaxFrameBytes
 	m.mu.Unlock()
 
-	data, w, h, err := cdpCaptureTabJPEG(ctx, caller, tabID, q, maxB)
+	data, rawB64, w, h, err := cdpCaptureTabJPEGBase64WithOptions(ctx, caller, tabID, q, maxB, false)
 	if err != nil {
 		return Frame{}, false, err
 	}
@@ -1904,7 +1914,7 @@ func (m *Manager) captureActiveBrowserFrame(ctx context.Context, skipUnchanged b
 		MimeType:    "image/jpeg",
 		Width:       w,
 		Height:      h,
-		DataBase64:  base64.StdEncoding.EncodeToString(data),
+		DataBase64:  rawB64,
 		ByteSize:    len(data),
 		TimestampMs: m.nowFn().UnixMilli(),
 	}
@@ -1913,6 +1923,160 @@ func (m *Manager) captureActiveBrowserFrame(ctx context.Context, skipUnchanged b
 	m.lastFrame = &f
 	m.mu.Unlock()
 	return f, true, nil
+}
+
+// ReloadBrowserExtension asks all connected Chrome Companion clients to reload themselves.
+func (m *Manager) ReloadBrowserExtension(ctx context.Context) error {
+	if m.bridge == nil {
+		return errors.New("browser_extension_offline: Chrome Companion extension is not connected")
+	}
+	return m.bridge.ReloadExtension(ctx)
+}
+
+func (m *Manager) notifyTabLoaded(tabID string) {
+	if tabID == "" {
+		return
+	}
+	m.mu.Lock()
+	if ch := m.loadChans[tabID]; ch != nil {
+		close(ch)
+		delete(m.loadChans, tabID)
+	}
+	m.mu.Unlock()
+}
+
+func (m *Manager) tabLoadChan(tabID string) <-chan struct{} {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.loadChans == nil {
+		m.loadChans = make(map[string]chan struct{})
+	}
+	ch := m.loadChans[tabID]
+	if ch == nil {
+		ch = make(chan struct{})
+		m.loadChans[tabID] = ch
+	}
+	return ch
+}
+
+func (m *Manager) handleScreencastFrame(tabID, b64Data string, w, h int) {
+	m.mu.Lock()
+	if !m.cfg.Enabled || m.viewerCount <= 0 || m.streamPaused || m.viewSource != ViewSourceBrowser || m.browserFrozen || m.activeTabID != tabID {
+		m.mu.Unlock()
+		return
+	}
+	maxB := m.cfg.MaxFrameBytes
+	q := m.cfg.StreamJPEGQuality
+	m.mu.Unlock()
+
+	if !m.isTabStreamable(tabID) {
+		return
+	}
+	rawBytes, err := base64.StdEncoding.DecodeString(b64Data)
+	if err != nil || len(rawBytes) == 0 {
+		return
+	}
+	outB64 := b64Data
+	if maxB > 0 && len(rawBytes) > maxB {
+		img, _, derr := image.Decode(bytes.NewReader(rawBytes))
+		if derr != nil {
+			return
+		}
+		re, rw, rh, eerr := EncodeBoundedJPEG(img, 1280, q, maxB)
+		if eerr != nil {
+			return
+		}
+		rawBytes = re
+		outB64 = base64.StdEncoding.EncodeToString(re)
+		w, h = rw, rh
+	}
+	sum := sha256.Sum256(rawBytes)
+	m.mu.Lock()
+	m.lastScreencastAt = m.nowFn()
+	if m.hasLastHash && m.lastFrameHash == sum && m.lastFrame != nil && m.lastFrame.SessionID == tabID {
+		m.mu.Unlock()
+		return
+	}
+	m.frameSeq++
+	f := Frame{
+		Seq:         m.frameSeq,
+		SessionID:   tabID,
+		MimeType:    "image/jpeg",
+		Width:       w,
+		Height:      h,
+		DataBase64:  outB64,
+		ByteSize:    len(rawBytes),
+		TimestampMs: m.nowFn().UnixMilli(),
+	}
+	m.lastFrameHash = sum
+	m.hasLastHash = true
+	m.lastFrame = &f
+	m.mu.Unlock()
+	m.enqueueFrame(f)
+}
+
+func (m *Manager) stopActiveScreencast(ctx context.Context) {
+	m.mu.Lock()
+	prev := m.screencastTabID
+	m.screencastTabID = ""
+	m.lastScreencastAt = time.Time{}
+	br := m.browser
+	m.mu.Unlock()
+	if prev == "" {
+		return
+	}
+	src, rawID, ok := ParseBrowserTabID(prev)
+	if !ok {
+		return
+	}
+	if src == BrowserSourceExtension && m.bridge != nil {
+		_ = m.bridge.StopScreencast(ctx, rawID)
+	} else if src == BrowserSourceInternal && br != nil && br.Alive() {
+		_ = br.StopScreencast(ctx, rawID)
+	}
+}
+
+// syncBrowserScreencast ensures CDP screencast is running on activeTabID and returns true
+// when fresh push frames are active so frameLoop can skip polling Page.captureScreenshot.
+func (m *Manager) syncBrowserScreencast(ctx context.Context, activeTabID string) bool {
+	if activeTabID == "" || !m.isTabStreamable(activeTabID) {
+		m.stopActiveScreencast(ctx)
+		return false
+	}
+	m.mu.Lock()
+	cur := m.screencastTabID
+	lastAt := m.lastScreencastAt
+	q := m.cfg.StreamJPEGQuality
+	br := m.browser
+	now := m.nowFn()
+	m.mu.Unlock()
+
+	if cur != activeTabID {
+		if cur != "" {
+			m.stopActiveScreencast(ctx)
+		}
+		src, rawID, ok := ParseBrowserTabID(activeTabID)
+		if !ok {
+			return false
+		}
+		var err error
+		if src == BrowserSourceExtension && m.bridge != nil {
+			err = m.bridge.StartScreencast(ctx, rawID, q, 1280, 720)
+		} else if src == BrowserSourceInternal && br != nil && br.Alive() {
+			err = br.StartScreencast(ctx, rawID, q, 1280, 720)
+		} else {
+			return false
+		}
+		if err != nil {
+			return false
+		}
+		m.mu.Lock()
+		m.screencastTabID = activeTabID
+		m.lastScreencastAt = time.Time{}
+		m.mu.Unlock()
+		return false
+	}
+	return !lastAt.IsZero() && now.Sub(lastAt) < 2*time.Second
 }
 
 func (m *Manager) buildPickedElementThumbnail(ctx context.Context, caller CDPCaller, tabID string, info cdpPickedElementInfo) string {

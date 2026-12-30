@@ -33,3 +33,9 @@ type VirtualHandle interface {
 	Alive() bool
 	Close() error
 }
+
+// fastJPEGCapturer is an optional interface implemented by backends that maintain a
+// persistent low-latency MJPEG capture stream (avoiding per-frame fork/PNG overhead).
+type fastJPEGCapturer interface {
+	CaptureFastJPEG(ctx context.Context, quality, maxBytes int) ([]byte, int, int, error)
+}

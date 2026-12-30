@@ -49,7 +49,7 @@ func TestConfigLoadSaveAndCorruptRecovery(t *testing.T) {
 	if warn != "" {
 		t.Fatalf("unexpected warning after valid save: %q", warn)
 	}
-	if !loaded.Enabled || loaded.Width != 1920 || loaded.StreamMaxFPS != 10 || loaded.StreamIdleFPS != 5 {
+	if !loaded.Enabled || loaded.Width != 1920 || loaded.StreamMaxFPS != 15 || loaded.StreamIdleFPS != 5 {
 		t.Fatalf("unexpected clamped config: %+v", loaded)
 	}
 

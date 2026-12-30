@@ -22,6 +22,9 @@ let detectedBrand = 'chrome';
 let expectedExtensionVersion = '';
 let hostDenylist = [];
 let hostAllowlist = [];
+const screencastTabs = new Set();
+const lastScreencastSentAt = new Map();
+const SCREENCAST_MIN_INTERVAL_MS = 100;
 
 function normalizeDomainPatterns(list) {
   if (!Array.isArray(list)) return [];
@@ -518,6 +521,8 @@ async function ensureAttached(tabId, allowAutoAttach) {
 async function detachTab(tabId, reason = '') {
   sharedTabIds.delete(tabId);
   openerByTabId.delete(tabId);
+  screencastTabs.delete(tabId);
+  lastScreencastSentAt.delete(tabId);
   prunePendingNetworkForTab(tabId);
   if (!attachedTabIds.has(tabId)) {
     overlayTokens.delete(tabId);
@@ -546,6 +551,8 @@ async function detachAllTabs() {
   const wasAttached = Array.from(attachedTabIds);
   sharedTabIds.clear();
   openerByTabId.clear();
+  screencastTabs.clear();
+  lastScreencastSentAt.clear();
   await Promise.all(
     wasAttached.map((tabId) => unmountControlOverlay(tabId).catch(() => {})),
   );
@@ -677,6 +684,48 @@ async function handleHostRequest(msg) {
         await detachTab(tabId);
         await chrome.tabs.remove(tabId);
         replyOk({ closed: true });
+        return;
+      }
+      case 'start_screencast': {
+        const tabId = Number(params.tab_id);
+        if (!Number.isInteger(tabId) || tabId <= 0) throw new Error('invalid tab_id');
+        if (!attachedTabIds.has(tabId)) {
+          throw new Error('tab_not_shared: tab must be attached before starting screencast');
+        }
+        const quality = Math.max(35, Math.min(85, Number(params.quality) || 68));
+        const maxWidth = Math.max(320, Math.min(1920, Number(params.max_width) || 1280));
+        const maxHeight = Math.max(240, Math.min(1080, Number(params.max_height) || 720));
+        screencastTabs.add(tabId);
+        await chrome.debugger.sendCommand({ tabId }, 'Page.startScreencast', {
+          format: 'jpeg',
+          quality,
+          maxWidth,
+          maxHeight,
+          everyNthFrame: 1,
+        });
+        replyOk({ started: true });
+        return;
+      }
+      case 'stop_screencast': {
+        const tabId = Number(params.tab_id);
+        if (!Number.isInteger(tabId) || tabId <= 0) throw new Error('invalid tab_id');
+        screencastTabs.delete(tabId);
+        lastScreencastSentAt.delete(tabId);
+        if (attachedTabIds.has(tabId)) {
+          await chrome.debugger.sendCommand({ tabId }, 'Page.stopScreencast', {}).catch(() => {});
+        }
+        replyOk({ stopped: true });
+        return;
+      }
+      case 'reload_extension': {
+        replyOk({ ok: true, reloading: true });
+        setTimeout(() => {
+          try {
+            chrome.runtime.reload();
+          } catch {
+            // Ignore shutdown races.
+          }
+        }, 120);
         return;
       }
       case 'set_takeover': {
@@ -840,6 +889,31 @@ function scheduleReconnect() {
 chrome.debugger.onEvent.addListener((source, method, params) => {
   const tabId = source && typeof source.tabId === 'number' ? source.tabId : 0;
   if (!tabId) return;
+  if (method === 'Page.screencastFrame' && params) {
+    if (params.sessionId !== undefined) {
+      chrome.debugger.sendCommand({ tabId }, 'Page.screencastFrameAck', { sessionId: params.sessionId }).catch(() => {});
+    }
+    if (screencastTabs.has(tabId) && typeof params.data === 'string' && params.data) {
+      const now = Date.now();
+      if (now - (lastScreencastSentAt.get(tabId) || 0) >= SCREENCAST_MIN_INTERVAL_MS) {
+        lastScreencastSentAt.set(tabId, now);
+        const meta = params.metadata || {};
+        sendNative({
+          type: 'screencast_frame',
+          tab_id: tabId,
+          data: params.data,
+          width: Number(meta.deviceWidth) || 1280,
+          height: Number(meta.deviceHeight) || 720,
+          timestamp_ms: now,
+        });
+      }
+    }
+    return;
+  }
+  if (method === 'Page.loadEventFired' || method === 'Page.domContentEventFired') {
+    sendNative({ type: 'page_loaded', tab_id: tabId, timestamp_ms: Date.now() });
+    return;
+  }
   if (method === 'Runtime.bindingCalled' && params && params.name === '__modexCompanionStop') {
     const expected = overlayTokens.get(tabId);
     if (expected && params.payload === expected) {
@@ -992,6 +1066,8 @@ chrome.debugger.onDetach.addListener((source, reason) => {
   if (!tabId) return;
   attachedTabIds.delete(tabId);
   sharedTabIds.delete(tabId);
+  screencastTabs.delete(tabId);
+  lastScreencastSentAt.delete(tabId);
   overlayTokens.delete(tabId);
   overlayScriptIds.delete(tabId);
   prunePendingNetworkForTab(tabId);
@@ -1036,6 +1112,8 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   const wasAttached = attachedTabIds.has(tabId);
   sharedTabIds.delete(tabId);
   attachedTabIds.delete(tabId);
+  screencastTabs.delete(tabId);
+  lastScreencastSentAt.delete(tabId);
   overlayTokens.delete(tabId);
   overlayScriptIds.delete(tabId);
   userStoppedUntil.delete(tabId);

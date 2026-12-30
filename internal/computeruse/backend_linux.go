@@ -219,6 +219,7 @@ func (linuxBackend) StartVirtual(ctx context.Context, opts VirtualStartOptions) 
 	}
 	xclipBin, _ := exec.LookPath("xclip")
 	i3Bin, _ := exec.LookPath("i3")
+	ffmpegBin, _ := exec.LookPath("ffmpeg")
 
 	dispNum, err := allocateDisplay()
 	if err != nil {
@@ -276,6 +277,7 @@ func (linuxBackend) StartVirtual(ctx context.Context, opts VirtualStartOptions) 
 		captureTool:   captureTool,
 		captureKind:   filepath.Base(captureTool),
 		xclipBin:      xclipBin,
+		ffmpegBin:     ffmpegBin,
 		xvfbCmd:       xvfbCmd,
 		xvfbPGID:      xvfbPGID,
 		xvfbDone:      make(chan struct{}),
@@ -499,6 +501,7 @@ type linuxVirtualHandle struct {
 	captureTool string
 	captureKind string
 	xclipBin    string
+	ffmpegBin   string
 	wmName      string
 
 	xvfbCmd  *exec.Cmd
@@ -511,6 +514,14 @@ type linuxVirtualHandle struct {
 	pgids      []int
 	clipPGID   int
 	appSeq     int
+
+	fastMu         sync.Mutex
+	fastPGID       int
+	fastRunning    bool
+	fastStop       chan struct{}
+	fastLatest     []byte
+	fastLatestAt   time.Time
+	fastLastReadAt time.Time
 }
 
 func minimalBaseEnv(sessionDir, runtimeTmpDir string) []string {
@@ -591,6 +602,7 @@ func (h *linuxVirtualHandle) Close() error {
 	h.pgids = nil
 	h.mu.Unlock()
 
+	h.stopFastCapture()
 	if clipPGID > 0 {
 		procgroup.TerminateRemaining(clipPGID, 200*time.Millisecond)
 	}
@@ -981,6 +993,199 @@ func (h *linuxVirtualHandle) CaptureImage(ctx context.Context) (image.Image, err
 		return nil, fmt.Errorf("decode captured PNG: %w", err)
 	}
 	return img, nil
+}
+
+const (
+	maxMJPEGBufferBytes = 2 * 1024 * 1024
+	fastCaptureIdleTTL  = 5 * time.Second
+)
+
+// extractMJPEGFrames extracts complete JPEG frames (SOI 0xFF 0xD8 .. EOI 0xFF 0xD9)
+// from a concatenated MJPEG byte stream while capping trailing buffer size at 2 MiB.
+func extractMJPEGFrames(buf []byte) (frames [][]byte, rest []byte) {
+	offset := 0
+	for {
+		relStart := bytes.Index(buf[offset:], []byte{0xFF, 0xD8})
+		if relStart < 0 {
+			return frames, nil
+		}
+		start := offset + relStart
+		relEnd := bytes.Index(buf[start+2:], []byte{0xFF, 0xD9})
+		if relEnd < 0 {
+			rem := buf[start:]
+			if len(rem) > maxMJPEGBufferBytes {
+				return frames, nil
+			}
+			cp := make([]byte, len(rem))
+			copy(cp, rem)
+			return frames, cp
+		}
+		end := start + 2 + relEnd + 2
+		frame := make([]byte, end-start)
+		copy(frame, buf[start:end])
+		frames = append(frames, frame)
+		offset = end
+	}
+}
+
+func (h *linuxVirtualHandle) stopFastCapture() {
+	h.fastMu.Lock()
+	stop := h.fastStop
+	pgid := h.fastPGID
+	h.fastStop = nil
+	h.fastPGID = 0
+	h.fastRunning = false
+	h.fastMu.Unlock()
+	if stop != nil {
+		select {
+		case <-stop:
+		default:
+			close(stop)
+		}
+	}
+	if pgid > 0 {
+		procgroup.TerminateRemaining(pgid, 250*time.Millisecond)
+	}
+}
+
+func (h *linuxVirtualHandle) ensureFastCapture() error {
+	if h.ffmpegBin == "" {
+		return errors.New("ffmpeg unavailable")
+	}
+	h.fastMu.Lock()
+	if h.fastRunning {
+		h.fastLastReadAt = time.Now()
+		h.fastMu.Unlock()
+		return nil
+	}
+	stopCh := make(chan struct{})
+	cmd := exec.Command(
+		h.ffmpegBin,
+		"-loglevel", "error",
+		"-f", "x11grab",
+		"-video_size", fmt.Sprintf("%dx%d", h.width, h.height),
+		"-framerate", "10",
+		"-i", h.display,
+		"-f", "mpjpeg",
+		"-q:v", "6",
+		"-",
+	)
+	cmd.Env = h.sandboxEnv()
+	cmd.Stderr = io.Discard
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		h.fastMu.Unlock()
+		return err
+	}
+	procgroup.Configure(cmd)
+	if err := cmd.Start(); err != nil {
+		h.fastMu.Unlock()
+		return err
+	}
+	pgid := procgroup.PGID(cmd)
+	now := time.Now()
+	h.fastPGID = pgid
+	h.fastStop = stopCh
+	h.fastRunning = true
+	h.fastLastReadAt = now
+	h.fastMu.Unlock()
+
+	go func() {
+		defer func() {
+			h.fastMu.Lock()
+			if h.fastStop == stopCh {
+				h.fastRunning = false
+				h.fastPGID = 0
+				h.fastStop = nil
+			}
+			h.fastMu.Unlock()
+			_ = stdout.Close()
+			if pgid > 0 {
+				procgroup.TerminateRemaining(pgid, 200*time.Millisecond)
+			}
+			_ = cmd.Wait()
+		}()
+		tmp := make([]byte, 64*1024)
+		var acc []byte
+		for {
+			select {
+			case <-stopCh:
+				return
+			default:
+			}
+			n, rerr := stdout.Read(tmp)
+			if n > 0 {
+				acc = append(acc, tmp[:n]...)
+				if len(acc) > maxMJPEGBufferBytes {
+					acc = nil
+					continue
+				}
+				frames, rest := extractMJPEGFrames(acc)
+				acc = rest
+				if len(frames) > 0 {
+					latest := frames[len(frames)-1]
+					h.fastMu.Lock()
+					idle := time.Since(h.fastLastReadAt) >= fastCaptureIdleTTL
+					h.fastLatest = latest
+					h.fastLatestAt = time.Now()
+					h.fastMu.Unlock()
+					if idle {
+						return
+					}
+				}
+			}
+			if rerr != nil {
+				return
+			}
+		}
+	}()
+	return nil
+}
+
+func (h *linuxVirtualHandle) CaptureFastJPEG(ctx context.Context, quality, maxBytes int) ([]byte, int, int, error) {
+	if !h.Alive() {
+		return nil, 0, 0, ErrNoSession
+	}
+	if h.ffmpegBin == "" {
+		return nil, 0, 0, errors.New("ffmpeg unavailable")
+	}
+	reqAt := time.Now()
+	if err := h.ensureFastCapture(); err != nil {
+		return nil, 0, 0, err
+	}
+	deadline := reqAt.Add(400 * time.Millisecond)
+	var jpg []byte
+	for {
+		h.fastMu.Lock()
+		h.fastLastReadAt = time.Now()
+		if len(h.fastLatest) > 0 && !h.fastLatestAt.IsZero() && time.Since(h.fastLatestAt) < 2*time.Second {
+			jpg = append([]byte(nil), h.fastLatest...)
+			h.fastMu.Unlock()
+			break
+		}
+		running := h.fastRunning
+		h.fastMu.Unlock()
+		if !running || time.Now().After(deadline) {
+			return nil, 0, 0, errors.New("ffmpeg fast capture frame timeout")
+		}
+		select {
+		case <-ctx.Done():
+			return nil, 0, 0, ctx.Err()
+		case <-time.After(15 * time.Millisecond):
+		}
+	}
+	w, ht := h.width, h.height
+	if cfg, _, cfgErr := image.DecodeConfig(bytes.NewReader(jpg)); cfgErr == nil && cfg.Width > 0 && cfg.Height > 0 {
+		w, ht = cfg.Width, cfg.Height
+	}
+	if maxBytes > 0 && len(jpg) > maxBytes {
+		img, _, derr := image.Decode(bytes.NewReader(jpg))
+		if derr != nil {
+			return nil, 0, 0, derr
+		}
+		return EncodeBoundedJPEG(img, 1280, quality, maxBytes)
+	}
+	return jpg, w, ht, nil
 }
 
 func (h *linuxVirtualHandle) ListWindows(ctx context.Context) ([]WindowInfo, error) {

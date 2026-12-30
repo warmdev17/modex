@@ -59,6 +59,16 @@ class PackageExtensionTests(unittest.TestCase):
         self.assertIn("openerByTabId.delete(tabId)", bg[detach_idx:detach_all_idx])
         self.assertIn("openerByTabId.clear()", bg[detach_all_idx : detach_all_idx + 400])
 
+    def test_v030_screencast_and_reload_guards(self) -> None:
+        manifest = json.loads((EXT_DIR / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["version"], "0.3.0")
+        bg = (EXT_DIR / "background.js").read_text(encoding="utf-8")
+        self.assertIn("case 'start_screencast':", bg)
+        self.assertIn("if (!attachedTabIds.has(tabId))", bg[bg.index("case 'start_screencast':") : bg.index("case 'stop_screencast':")])
+        self.assertIn("Page.screencastFrameAck", bg)
+        self.assertIn("case 'reload_extension':", bg)
+        self.assertIn("chrome.runtime.reload()", bg)
+
 
 if __name__ == "__main__":
     unittest.main()

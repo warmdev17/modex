@@ -199,6 +199,11 @@ func cdpCaptureTabJPEG(ctx context.Context, caller CDPCaller, tabID string, qual
 }
 
 func cdpCaptureTabJPEGWithOptions(ctx context.Context, caller CDPCaller, tabID string, quality, maxBytes int, hideOverlay bool) ([]byte, int, int, error) {
+	data, _, w, h, err := cdpCaptureTabJPEGBase64WithOptions(ctx, caller, tabID, quality, maxBytes, hideOverlay)
+	return data, w, h, err
+}
+
+func cdpCaptureTabJPEGBase64WithOptions(ctx context.Context, caller CDPCaller, tabID string, quality, maxBytes int, hideOverlay bool) ([]byte, string, int, int, error) {
 	if quality <= 0 {
 		quality = DefaultStreamJPEGQuality
 	}
@@ -222,17 +227,17 @@ func cdpCaptureTabJPEGWithOptions(ctx context.Context, caller CDPCaller, tabID s
 		raw, err = caller.CallCDP(ctx, tabID, "Page.captureScreenshot", params)
 	}
 	if err != nil {
-		return nil, 0, 0, err
+		return nil, "", 0, 0, err
 	}
 	var res struct {
 		Data string `json:"data"`
 	}
 	if err := json.Unmarshal(raw, &res); err != nil || res.Data == "" {
-		return nil, 0, 0, errors.New("empty screenshot returned by CDP")
+		return nil, "", 0, 0, errors.New("empty screenshot returned by CDP")
 	}
 	data, err := base64.StdEncoding.DecodeString(res.Data)
 	if err != nil {
-		return nil, 0, 0, fmt.Errorf("decode CDP screenshot: %w", err)
+		return nil, "", 0, 0, fmt.Errorf("decode CDP screenshot: %w", err)
 	}
 	cfg, _, cfgErr := image.DecodeConfig(bytes.NewReader(data))
 	w, h := DefaultWidth, DefaultHeight
@@ -243,11 +248,11 @@ func cdpCaptureTabJPEGWithOptions(ctx context.Context, caller CDPCaller, tabID s
 		img, _, derr := image.Decode(bytes.NewReader(data))
 		if derr == nil {
 			if redata, rw, rh, eerr := EncodeBoundedJPEG(img, 1280, quality, maxBytes); eerr == nil {
-				return redata, rw, rh, nil
+				return redata, base64.StdEncoding.EncodeToString(redata), rw, rh, nil
 			}
 		}
 	}
-	return data, w, h, nil
+	return data, res.Data, w, h, nil
 }
 
 const deepElementFromPointJS = `const deepElementFromPoint = (startX, startY) => {

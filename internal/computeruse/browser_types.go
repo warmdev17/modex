@@ -15,7 +15,7 @@ const (
 	ViewSourceSandbox        = "sandbox"
 	ViewSourceBrowser        = "browser"
 	DefaultExtensionID       = "hcigamnkpkhfdhjkeneogiapeobdceip"
-	ExpectedExtensionVersion = "0.2.0"
+	ExpectedExtensionVersion = "0.3.0"
 	BrowserBridgeSocketName  = "browser-bridge.sock"
 	MaxBrowserConsoleEntries = 100
 	MaxBrowserNetworkEntries = 50
