@@ -421,15 +421,20 @@ func serveAgentChatsWithHostOptions(ctx context.Context, in io.Reader, out io.Wr
 		}
 		if cmd.ID == supervisor.AttachmentCommandID && cmd.Method == "client/attached" {
 			var p struct {
-				CLISSH bool `json:"cli_ssh"`
+				CLISSH   bool  `json:"cli_ssh"`
+				Attached *bool `json:"attached"`
 			}
-			if json.Unmarshal(cmd.Params, &p) == nil && p.CLISSH {
-				for _, a := range reg.Adapters() {
-					if native, ok := a.(runtime.NativeCLIAdapter); ok {
-						native.ReleaseNativeCLIs()
+			if json.Unmarshal(cmd.Params, &p) == nil {
+				if p.CLISSH {
+					for _, a := range reg.Adapters() {
+						if native, ok := a.(runtime.NativeCLIAdapter); ok {
+							native.ReleaseNativeCLIs()
+						}
 					}
+					dc.NotifyChange()
+				} else if p.Attached != nil && !*p.Attached && cuMgr != nil {
+					cuMgr.SetStream(false, true)
 				}
-				dc.NotifyChange()
 			}
 		}
 		release, admitErr := dc.Admit(cmd.Method, cmd.Params)

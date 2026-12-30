@@ -319,10 +319,22 @@ func (bb *browserBridge) callClient(ctx context.Context, cl *bridgeClient, metho
 }
 
 func (bb *browserBridge) CallCDP(ctx context.Context, tabID, method string, params any) (json.RawMessage, error) {
-	return bb.CallCDPWithOptions(ctx, tabID, method, params, false)
+	return bb.callCDP(ctx, tabID, method, params, false, true)
 }
 
 func (bb *browserBridge) CallCDPWithOptions(ctx context.Context, tabID, method string, params any, hideOverlay bool) (json.RawMessage, error) {
+	return bb.callCDP(ctx, tabID, method, params, hideOverlay, true)
+}
+
+func (bb *browserBridge) CallCDPPassive(ctx context.Context, tabID, method string, params any) (json.RawMessage, error) {
+	return bb.callCDP(ctx, tabID, method, params, false, false)
+}
+
+func (bb *browserBridge) CallCDPPassiveWithOptions(ctx context.Context, tabID, method string, params any, hideOverlay bool) (json.RawMessage, error) {
+	return bb.callCDP(ctx, tabID, method, params, hideOverlay, false)
+}
+
+func (bb *browserBridge) callCDP(ctx context.Context, tabID, method string, params any, hideOverlay bool, allowAutoAttach bool) (json.RawMessage, error) {
 	_, rawID, ok := ParseBrowserTabID(tabID)
 	if !ok {
 		rawID = tabID
@@ -340,7 +352,35 @@ func (bb *browserBridge) CallCDPWithOptions(ctx context.Context, tabID, method s
 	if hideOverlay {
 		payload["hide_overlay"] = true
 	}
+	if !allowAutoAttach {
+		payload["auto_attach"] = false
+	}
 	return bb.callClient(ctx, cl, "cdp", payload)
+}
+
+func (bb *browserBridge) AttachTab(ctx context.Context, rawTabID string) error {
+	numID, err := strconv.Atoi(rawTabID)
+	if err != nil || numID <= 0 {
+		return fmt.Errorf("invalid extension tab_id: %s", rawTabID)
+	}
+	cl := bb.clientForTab(rawTabID)
+	_, err = bb.callClient(ctx, cl, "attach_tab", map[string]any{
+		"tab_id": numID,
+		"auto":   false,
+	})
+	if err == nil && cl != nil {
+		targetID := "ext:" + rawTabID
+		cl.mu.Lock()
+		for i := range cl.tabs {
+			if cl.tabs[i].ID == targetID {
+				cl.tabs[i].Shared = true
+				cl.tabs[i].Attached = true
+				break
+			}
+		}
+		cl.mu.Unlock()
+	}
+	return err
 }
 
 func (bb *browserBridge) OpenTab(ctx context.Context, rawURL string) (BrowserTab, error) {

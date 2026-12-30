@@ -1003,9 +1003,10 @@ func (m *Manager) frameLoop() {
 		}
 		m.mu.Lock()
 		viewSrc := m.viewSource
+		enabled := m.cfg.Enabled
+		watching := m.viewerCount > 0 && !m.streamPaused
 		hasSandbox := m.handle != nil && m.session != nil && m.session.State != StateFrozen
-		browserActive := viewSrc == ViewSourceBrowser && !m.browserFrozen && (m.browser != nil && m.browser.Alive() || (m.cfg.BrowserExtensionEnabled && m.bridge != nil && m.bridge.ClientCount() > 0))
-		active := m.cfg.Enabled && m.viewerCount > 0 && !m.streamPaused && ((viewSrc == ViewSourceBrowser && browserActive) || (viewSrc != ViewSourceBrowser && hasSandbox))
+		browserFrozen := m.browserFrozen
 		h := m.handle
 		var sid string
 		if m.session != nil {
@@ -1015,6 +1016,15 @@ func (m *Manager) frameLoop() {
 		maxFPS := m.cfg.StreamMaxFPS
 		burst := m.nowFn().Before(m.burstUntil)
 		m.mu.Unlock()
+
+		var active bool
+		if enabled && watching {
+			if viewSrc == ViewSourceBrowser {
+				active = !browserFrozen && m.hasStreamableBrowserTab()
+			} else {
+				active = hasSandbox
+			}
+		}
 
 		if !active {
 			select {

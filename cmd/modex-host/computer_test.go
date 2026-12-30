@@ -168,6 +168,9 @@ func TestComputerUseRPCsAndDrainPolicy(t *testing.T) {
 	if _, err := handleComputerCommand(ctx, mgr, bridge.Command{Method: "computer/browser/pick", Params: json.RawMessage(`{"x":1001,"y":200}`)}); err == nil {
 		t.Fatal("expected out-of-range x validation error for computer/browser/pick")
 	}
+	if _, err := handleComputerCommand(ctx, mgr, bridge.Command{Method: "computer/browser/select", Params: json.RawMessage(`{"tab_id":"ext:10","attach":true}`)}); err == nil || !strings.Contains(err.Error(), "browser_extension_offline") {
+		t.Fatalf("expected attach=true to dispatch AttachBrowserTab and fail offline, got %v", err)
+	}
 	if _, err := handleComputerCommand(ctx, mgr, bridge.Command{Method: "computer/mcp/register", Params: json.RawMessage(`{"agent":"codex","bogus":1}`)}); err == nil {
 		t.Fatal("expected strict JSON rejection for unknown mcp register param")
 	}

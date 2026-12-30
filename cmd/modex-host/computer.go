@@ -396,10 +396,14 @@ func handleComputerCommand(ctx context.Context, mgr *computeruse.Manager, cmd br
 
 	case "computer/browser/select":
 		var p struct {
-			TabID string `json:"tab_id"`
+			TabID  string `json:"tab_id"`
+			Attach bool   `json:"attach,omitempty"`
 		}
 		if err := decodeStrictJSONObject(cmd.Params, &p, "computer/browser/select"); err != nil {
 			return nil, err
+		}
+		if p.Attach {
+			return mgr.AttachBrowserTab(ctx, p.TabID)
 		}
 		return mgr.SelectBrowserTab(p.TabID)
 

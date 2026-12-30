@@ -54,6 +54,7 @@ var (
 	ErrInvalidKey     = errors.New("invalid_key_combo: key combination is not allowed")
 	ErrInvalidURL     = errors.New("invalid_url: only http and https URLs are allowed")
 	ErrDomainBlocked  = errors.New("domain_blocked: domain is blocked by Zero-Trust browser policy")
+	ErrTabNotShared   = errors.New("tab_not_shared: share this tab in Chrome Companion or click Share & View tab first")
 	ErrUnsupportedOS  = errors.New("unsupported_os: Linux Xvfb virtual sandbox is not available on this OS")
 )
 

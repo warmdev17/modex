@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -16,6 +17,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1345,6 +1347,163 @@ func TestRenderElementCropThumbnailAndPickElement(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for extension element_picked event")
+	}
+	_ = cExt.Close()
+	<-done
+}
+
+func TestUnsharedTabDoesNotAutoAttachAndAttachBrowserTab(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix domain socket browser bridge is not used on Windows")
+	}
+	img := image.NewRGBA(image.Rect(0, 0, 320, 180))
+	var jpg bytes.Buffer
+	if err := jpeg.Encode(&jpg, img, &jpeg.Options{Quality: 70}); err != nil {
+		t.Fatalf("jpeg.Encode: %v", err)
+	}
+	jpgB64 := base64.StdEncoding.EncodeToString(jpg.Bytes())
+
+	dir, err := os.MkdirTemp("/tmp", "mcu-noauto-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+
+	mgr := NewManager(ManagerOptions{
+		StateDir: dir,
+		Backend:  &fakeBackend{ready: true},
+	})
+	defer mgr.Close()
+	ctx := context.Background()
+	en := true
+	_, _ = mgr.UpdateConfig(ctx, ConfigPatch{Enabled: &en})
+
+	sock, err := mgr.StartBrowserBridge()
+	if err != nil {
+		t.Fatalf("StartBrowserBridge: %v", err)
+	}
+	cExt, err := net.Dial("unix", sock)
+	if err != nil {
+		t.Fatalf("dial bridge: %v", err)
+	}
+	defer cExt.Close()
+
+	enc := json.NewEncoder(cExt)
+	var mu sync.Mutex
+	var methods []string
+	var attachAutoVals []any
+	var cdpAutoAttachVals []any
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		dec := json.NewDecoder(cExt)
+		for {
+			var req map[string]any
+			if err := dec.Decode(&req); err != nil {
+				return
+			}
+			if req["type"] == "pong" {
+				continue
+			}
+			method, _ := req["method"].(string)
+			if method == "" {
+				continue
+			}
+			params, _ := req["params"].(map[string]any)
+			mu.Lock()
+			methods = append(methods, method)
+			if method == "attach_tab" {
+				attachAutoVals = append(attachAutoVals, params["auto"])
+			}
+			if method == "cdp" {
+				cdpAutoAttachVals = append(cdpAutoAttachVals, params["auto_attach"])
+			}
+			mu.Unlock()
+			switch method {
+			case "attach_tab":
+				_ = enc.Encode(map[string]any{
+					"type": "tabs_snapshot",
+					"tabs": []map[string]any{
+						{"tab_id": 10, "title": "New Tab", "url": "https://example.test", "shared": true, "attached": true, "active": true},
+						{"tab_id": 11, "title": "Vault", "url": "https://vault.bitwarden.com", "shared": false, "attached": false, "active": false},
+					},
+				})
+				_ = enc.Encode(map[string]any{"id": req["id"], "result": map[string]any{"tab_id": 10, "shared": true, "attached": true}})
+			case "cdp":
+				_ = enc.Encode(map[string]any{"id": req["id"], "result": map[string]any{"data": jpgB64}})
+			default:
+				_ = enc.Encode(map[string]any{"id": req["id"], "result": map[string]any{}})
+			}
+		}
+	}()
+
+	_ = enc.Encode(map[string]any{"type": "hello", "version": ExpectedExtensionVersion, "brand": "chrome"})
+	_ = enc.Encode(map[string]any{
+		"type": "tabs_snapshot",
+		"tabs": []map[string]any{
+			{"tab_id": 10, "title": "New Tab", "url": "https://example.test", "shared": false, "attached": false, "active": true},
+			{"tab_id": 11, "title": "Vault", "url": "https://vault.bitwarden.com", "shared": false, "attached": false, "active": false},
+		},
+	})
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if len(mgr.BrowserStatus(ctx).Tabs) == 1 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	// Switch to browser mode and enable streaming on an unshared tab.
+	if _, err := mgr.SetViewSource(ViewSourceBrowser, "ext:10"); err != nil {
+		t.Fatalf("SetViewSource: %v", err)
+	}
+	mgr.SetStream(true, false)
+	time.Sleep(150 * time.Millisecond)
+
+	if _, err := mgr.LatestFrame(ctx, true); !errors.Is(err, ErrTabNotShared) {
+		t.Fatalf("expected ErrTabNotShared for unshared tab, got %v", err)
+	}
+	mu.Lock()
+	if len(methods) != 0 {
+		mu.Unlock()
+		t.Fatalf("expected zero bridge RPCs for unshared tab, got %q", methods)
+	}
+	mu.Unlock()
+
+	// Blocked domain must be rejected by AttachBrowserTab before hitting bridge.
+	if _, err := mgr.AttachBrowserTab(ctx, "ext:11"); err == nil || !strings.Contains(err.Error(), "domain_blocked:") {
+		t.Fatalf("expected domain_blocked for vault tab, got %v", err)
+	}
+
+	// Explicit attach sends attach_tab with auto=false, then passive frame capture sends auto_attach=false.
+	st, err := mgr.AttachBrowserTab(ctx, "ext:10")
+	if err != nil {
+		t.Fatalf("AttachBrowserTab: %v", err)
+	}
+	if st.ActiveTabID != "ext:10" {
+		t.Fatalf("expected active tab ext:10, got %s", st.ActiveTabID)
+	}
+	// Wait briefly for tabs_snapshot to mark ext:10 shared/attached.
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if mgr.isTabStreamable("ext:10") {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	fr, err := mgr.LatestFrame(ctx, true)
+	if err != nil || fr.DataBase64 == "" {
+		t.Fatalf("expected valid JPEG frame after attach, got err=%v len=%d", err, len(fr.DataBase64))
+	}
+	mu.Lock()
+	gotAttachAuto := append([]any(nil), attachAutoVals...)
+	gotCDPAuto := append([]any(nil), cdpAutoAttachVals...)
+	mu.Unlock()
+	if len(gotAttachAuto) != 1 || gotAttachAuto[0] != false {
+		t.Fatalf("expected attach_tab auto=false, got %v", gotAttachAuto)
+	}
+	if len(gotCDPAuto) == 0 || gotCDPAuto[0] != false {
+		t.Fatalf("expected passive capture cdp auto_attach=false, got %v", gotCDPAuto)
 	}
 	_ = cExt.Close()
 	<-done

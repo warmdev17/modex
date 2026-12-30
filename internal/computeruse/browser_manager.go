@@ -332,6 +332,129 @@ func (m *Manager) SelectBrowserTab(tabID string) (BrowserStatus, error) {
 	return m.BrowserStatus(context.Background()), nil
 }
 
+// AttachBrowserTab explicitly shares and attaches an extension tab (or selects an internal tab)
+// in response to a user action, enforcing Zero-Trust domain guard checks on the raw tab URL.
+func (m *Manager) AttachBrowserTab(ctx context.Context, tabID string) (BrowserStatus, error) {
+	tabID = strings.TrimSpace(tabID)
+	if tabID == "" {
+		return BrowserStatus{}, errors.New("tab_id is required")
+	}
+	src, rawID, ok := ParseBrowserTabID(tabID)
+	if !ok {
+		return BrowserStatus{}, fmt.Errorf("invalid tab_id: %s", tabID)
+	}
+	m.mu.Lock()
+	enabled := m.cfg.Enabled
+	frozen := m.browserFrozen
+	extEnabled := m.cfg.BrowserExtensionEnabled
+	deny := append([]string(nil), m.cfg.DomainDenylist...)
+	allow := append([]string(nil), m.cfg.DomainAllowlist...)
+	br := m.browser
+	m.mu.Unlock()
+	if !enabled {
+		return BrowserStatus{}, ErrDisabled
+	}
+	if frozen {
+		return BrowserStatus{}, ErrFrozen
+	}
+	if src == BrowserSourceExtension {
+		if !extEnabled {
+			return BrowserStatus{}, errors.New("browser_extension_disabled: Chrome Companion extension is disabled in Host Settings")
+		}
+		if m.bridge == nil || m.bridge.ClientCount() == 0 {
+			return BrowserStatus{}, errors.New("browser_extension_offline: Chrome Companion extension is not connected")
+		}
+		rawURL := ""
+		found := false
+		for _, rt := range m.bridge.Tabs() {
+			if rt.ID == tabID {
+				rawURL = rt.URL
+				found = true
+				break
+			}
+		}
+		if !found {
+			return BrowserStatus{}, fmt.Errorf("tab_not_found: tab %s is not open", tabID)
+		}
+		if err := CheckDomainAllowed(rawURL, deny, allow); err != nil {
+			return BrowserStatus{}, err
+		}
+		if err := m.bridge.AttachTab(ctx, rawID); err != nil {
+			return BrowserStatus{}, err
+		}
+	} else {
+		if br == nil || !br.Alive() {
+			return BrowserStatus{}, errors.New("internal_browser_stopped: internal browser is not running")
+		}
+		rawURL := ""
+		found := false
+		for _, rt := range br.ListTabs() {
+			if rt.ID == tabID {
+				rawURL = rt.URL
+				found = true
+				break
+			}
+		}
+		if !found {
+			return BrowserStatus{}, fmt.Errorf("tab_not_found: tab %s is not open", tabID)
+		}
+		if err := CheckDomainAllowed(rawURL, deny, allow); err != nil {
+			return BrowserStatus{}, err
+		}
+	}
+	m.mu.Lock()
+	m.activeTabID = tabID
+	m.viewSource = ViewSourceBrowser
+	m.hasLastHash = false
+	m.lastFrame = nil
+	m.mu.Unlock()
+
+	m.emitTabsUpdated()
+	m.bumpBurst()
+	return m.BrowserStatus(ctx), nil
+}
+
+func (m *Manager) isTabStreamable(tabID string) bool {
+	src, _, ok := ParseBrowserTabID(tabID)
+	if !ok {
+		return false
+	}
+	if src == BrowserSourceInternal {
+		return true
+	}
+	if m.bridge == nil {
+		return false
+	}
+	for _, t := range m.bridge.Tabs() {
+		if t.ID == tabID {
+			return t.Shared || t.Attached
+		}
+	}
+	return false
+}
+
+// hasStreamableBrowserTab reports whether the active browser tab is safe to stream passively
+// without triggering Chrome's debugger attach. Callers must NOT hold m.mu.
+func (m *Manager) hasStreamableBrowserTab() bool {
+	st := m.BrowserStatus(context.Background())
+	if st.ActiveTabID == "" {
+		return false
+	}
+	src, _, ok := ParseBrowserTabID(st.ActiveTabID)
+	if !ok {
+		return false
+	}
+	if src == BrowserSourceInternal {
+		return st.InternalRunning
+	}
+	for _, t := range st.Tabs {
+		if t.ID == st.ActiveTabID {
+			return t.Shared || t.Attached
+		}
+	}
+	return false
+}
+
 // OpenBrowserTab opens a new tab in either "extension" or "internal" (auto-starting internal if needed).
 func (m *Manager) OpenBrowserTab(ctx context.Context, actor, source, rawURL string) (BrowserTab, error) {
 	m.mu.Lock()
@@ -1583,6 +1706,12 @@ func (m *Manager) captureActiveBrowserFrame(ctx context.Context, skipUnchanged b
 	caller, tabID, err := m.requireBrowserCaller("user", "", false)
 	if err != nil {
 		return Frame{}, false, err
+	}
+	if !m.isTabStreamable(tabID) {
+		return Frame{}, false, ErrTabNotShared
+	}
+	if bb, ok := caller.(*browserBridge); ok {
+		caller = passiveCDPCaller{bridge: bb}
 	}
 	m.mu.Lock()
 	q := m.cfg.StreamJPEGQuality

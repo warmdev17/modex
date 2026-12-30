@@ -27,6 +27,20 @@ type overlayAwareCDPCaller interface {
 	CallCDPWithOptions(ctx context.Context, tabID, method string, params any, hideOverlay bool) (json.RawMessage, error)
 }
 
+// passiveCDPCaller forces auto_attach=false on extension CDP calls so passive
+// frame captures can never attach Chrome's debugger to an unshared tab.
+type passiveCDPCaller struct {
+	bridge *browserBridge
+}
+
+func (p passiveCDPCaller) CallCDP(ctx context.Context, tabID, method string, params any) (json.RawMessage, error) {
+	return p.bridge.CallCDPPassive(ctx, tabID, method, params)
+}
+
+func (p passiveCDPCaller) CallCDPWithOptions(ctx context.Context, tabID, method string, params any, hideOverlay bool) (json.RawMessage, error) {
+	return p.bridge.CallCDPPassiveWithOptions(ctx, tabID, method, params, hideOverlay)
+}
+
 type cdpWireMessage struct {
 	ID        int64           `json:"id,omitempty"`
 	Method    string          `json:"method,omitempty"`
