@@ -285,6 +285,16 @@ export interface BrowserStatus {
   extension_version_mismatch?: boolean;
 }
 
+export function isBrowserTabStreamable(tab?: BrowserTab | null): boolean {
+  if (!tab) return false;
+  return tab.source === 'internal' || tab.shared || tab.attached;
+}
+
+export function activeBrowserTab(br?: BrowserStatus | null): BrowserTab | null {
+  if (!br || !br.tabs.length) return null;
+  return br.tabs.find((tb) => tb.id === br.active_tab_id) ?? br.tabs[0] ?? null;
+}
+
 export function browserBrandLabel(brand?: string, source?: BrowserSource): string {
   const norm = (brand || '').trim().toLowerCase();
   switch (norm) {

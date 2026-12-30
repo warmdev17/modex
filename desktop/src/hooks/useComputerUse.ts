@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  activeBrowserTab,
+  isBrowserTabStreamable,
   parseBrowserStatus,
   parseComputerStatus,
   parsePickedBrowserElement,
@@ -64,6 +66,11 @@ export function useComputerUse({
   frameRef.current = frame;
   const activeTabIdRef = useRef('');
   activeTabIdRef.current = status?.browser?.active_tab_id ?? '';
+  const activeTabStreamableRef = useRef(false);
+  const currentActiveTab = activeBrowserTab(status?.browser);
+  activeTabStreamableRef.current = currentActiveTab
+    ? isBrowserTabStreamable(currentActiveTab)
+    : Boolean(status?.browser?.internal_running);
   const watchingRef = useRef(false);
   watchingRef.current = watching;
   const hiddenRef = useRef(hidden);
@@ -194,15 +201,25 @@ export function useComputerUse({
               (br.view_source === 'browser' && br.active_tab_id && curFrame.session_id !== br.active_tab_id)),
         );
         const isLiveBr = br.internal_running || (br.extension_connected && br.tabs.length > 0);
+        const nextActiveTab = activeBrowserTab(br);
+        const nextStreamable = nextActiveTab ? isBrowserTabStreamable(nextActiveTab) : br.internal_running;
+        const becameStreamable = br.view_source === 'browser' && nextStreamable && !activeTabStreamableRef.current;
         const activeChanged = br.view_source === 'browser' && (br.active_tab_id ?? '') !== activeTabIdRef.current;
-        if (staleBrowserFrame || (br.view_source === 'browser' && !isLiveBr)) {
+        if (staleBrowserFrame || (br.view_source === 'browser' && (!isLiveBr || !nextStreamable))) {
           setFrame(null);
         }
         if (!isLiveBr) {
           setBrowserTakeover(false);
         }
         setStatus((prev) => (prev ? { ...prev, browser: br } : prev));
-        if (watchingRef.current && !hiddenRef.current && br.view_source === 'browser' && isLiveBr && (staleBrowserFrame || activeChanged)) {
+        if (
+          watchingRef.current &&
+          !hiddenRef.current &&
+          br.view_source === 'browser' &&
+          isLiveBr &&
+          nextStreamable &&
+          (staleBrowserFrame || activeChanged || becameStreamable)
+        ) {
           void clientRef.current
             ?.call<{ frame?: ComputerUseFrame }>('computer/frame', { force: true })
             .then((res) => {
@@ -241,12 +258,16 @@ export function useComputerUse({
       status.browser.view_source === 'browser' &&
       (status.browser.internal_running || (status.browser.extension_connected && status.browser.tabs.length > 0)),
   );
+  const hasStreamableBrowser = Boolean(
+    hasLiveBrowser &&
+      (currentActiveTab ? isBrowserTabStreamable(currentActiveTab) : status?.browser?.internal_running),
+  );
   const shouldWatch =
     panelOpen &&
     connected &&
     computerSupported &&
     Boolean(status?.config.enabled) &&
-    (hasLiveSandbox || hasLiveBrowser) &&
+    (hasLiveSandbox || hasStreamableBrowser) &&
     !hidden;
 
   useEffect(() => {
@@ -587,15 +608,53 @@ export function useComputerUse({
       if (!c || !connected) return;
       try {
         const res = await c.call<unknown>('computer/browser/select', { tab_id: tabId });
-        applyBrowserPatch(parseBrowserStatus(res));
-        void c
-          .call<{ frame?: ComputerUseFrame }>('computer/frame', { force: true })
-          .then((fr) => {
-            if (fr?.frame?.data_base64) setFrame(fr.frame);
-          })
-          .catch(() => undefined);
+        const br = parseBrowserStatus(res);
+        applyBrowserPatch(br);
+        const tab = activeBrowserTab(br);
+        const canFetch = tab ? isBrowserTabStreamable(tab) : Boolean(br?.internal_running);
+        if (canFetch) {
+          void c
+            .call<{ frame?: ComputerUseFrame }>('computer/frame', { force: true })
+            .then((fr) => {
+              if (fr?.frame?.data_base64) setFrame(fr.frame);
+            })
+            .catch(() => undefined);
+        } else {
+          setFrame(null);
+        }
       } catch (err) {
         onToast?.(err instanceof Error ? err.message : String(err), true);
+      }
+    },
+    [applyBrowserPatch, connected, onToast],
+  );
+
+  const attachBrowserTab = useCallback(
+    async (tabId: string) => {
+      const c = clientRef.current;
+      if (!c || !connected) return;
+      setBusy(true);
+      try {
+        const res = await c.call<unknown>('computer/browser/select', { tab_id: tabId, attach: true });
+        const br = parseBrowserStatus(res);
+        applyBrowserPatch(br);
+        setError('');
+        const tab = activeBrowserTab(br);
+        const canFetch = tab ? isBrowserTabStreamable(tab) : Boolean(br?.internal_running);
+        if (canFetch) {
+          void c
+            .call<{ frame?: ComputerUseFrame }>('computer/frame', { force: true })
+            .then((fr) => {
+              if (fr?.frame?.data_base64) setFrame(fr.frame);
+            })
+            .catch(() => undefined);
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setError(msg);
+        onToast?.(msg, true);
+      } finally {
+        setBusy(false);
       }
     },
     [applyBrowserPatch, connected, onToast],
@@ -669,14 +728,19 @@ export function useComputerUse({
         const payload: Record<string, string> = { source };
         if (tabId) payload.tab_id = tabId;
         const res = await c.call<unknown>('computer/view/source', payload);
-        applyBrowserPatch(parseBrowserStatus(res));
+        const br = parseBrowserStatus(res);
+        applyBrowserPatch(br);
         setFrame(null);
-        void c
-          .call<{ frame?: ComputerUseFrame }>('computer/frame', { force: true })
-          .then((fr) => {
-            if (fr?.frame?.data_base64) setFrame(fr.frame);
-          })
-          .catch(() => undefined);
+        const tab = activeBrowserTab(br);
+        const canFetch = source !== 'browser' || (tab ? isBrowserTabStreamable(tab) : Boolean(br?.internal_running));
+        if (canFetch) {
+          void c
+            .call<{ frame?: ComputerUseFrame }>('computer/frame', { force: true })
+            .then((fr) => {
+              if (fr?.frame?.data_base64) setFrame(fr.frame);
+            })
+            .catch(() => undefined);
+        }
       } catch (err) {
         onToast?.(err instanceof Error ? err.message : String(err), true);
       }
@@ -754,6 +818,7 @@ export function useComputerUse({
     stopInternalBrowser,
     openBrowserTab,
     selectBrowserTab,
+    attachBrowserTab,
     navigateBrowserTab,
     closeBrowserTab,
     clearBrowserProfile,

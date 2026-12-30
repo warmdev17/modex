@@ -1909,6 +1909,7 @@ export function App() {
               onStopInternalBrowser={computerUse.stopInternalBrowser}
               onOpenBrowserTab={computerUse.openBrowserTab}
               onSelectBrowserTab={computerUse.selectBrowserTab}
+              onAttachBrowserTab={computerUse.attachBrowserTab}
               onNavigateBrowserTab={computerUse.navigateBrowserTab}
               onCloseBrowserTab={computerUse.closeBrowserTab}
               onSetViewSource={computerUse.setViewSource}

@@ -880,4 +880,78 @@ describe('Computer Use desktop helpers & UI', () => {
     expect(onPick).toHaveBeenCalledWith(250, 500, 'ext:55');
     expect(onInput).not.toHaveBeenCalled();
   });
+
+  it('shows Share & View button for unshared extension tab and calls onAttachBrowserTab', () => {
+    const onAttach = vi.fn().mockResolvedValue(undefined);
+    render(
+      <ComputerViewPane
+        t={t}
+        open={true}
+        connected={true}
+        widthPct={45}
+        maximized={false}
+        status={{
+          config: {
+            enabled: true,
+            width: 1280,
+            height: 720,
+            idle_timeout_sec: 900,
+            max_steps_per_turn: 60,
+            rate_limit_per_sec: 6,
+            use_window_manager: true,
+            stream_max_fps: 6,
+            stream_idle_fps: 1,
+            stream_jpeg_quality: 68,
+            max_frame_bytes: 153600,
+          },
+          diagnostics: { os: 'linux', ready: true, tools: [] },
+          session: null,
+          browser: {
+            internal_running: false,
+            extension_connected: true,
+            extension_clients: 1,
+            active_tab_id: 'ext:10',
+            view_source: 'browser',
+            persistent_profile: true,
+            profile_exists: false,
+            tabs: [
+              {
+                id: 'ext:10',
+                source: 'extension',
+                brand: 'chrome',
+                slug: 'ext-10-new-tab',
+                marker: '@tab:ext-10-new-tab',
+                title: 'New Tab',
+                url: 'https://example.test',
+                shared: false,
+                attached: false,
+                active: true,
+              },
+            ],
+          },
+          recent_actions: [],
+        }}
+        frame={null}
+        busy={false}
+        error=""
+        browserTakeover={false}
+        onStartSandbox={vi.fn().mockResolvedValue(null)}
+        onStopSandbox={vi.fn().mockResolvedValue(null)}
+        onLaunchApp={vi.fn().mockResolvedValue(null)}
+        onSetTakeover={vi.fn().mockResolvedValue(null)}
+        onPanicStop={vi.fn().mockResolvedValue(null)}
+        onSendInput={vi.fn().mockResolvedValue(null)}
+        onClipboardGet={vi.fn().mockResolvedValue('')}
+        onClipboardSet={vi.fn().mockResolvedValue(true)}
+        onAttachBrowserTab={onAttach}
+        onOpenSettings={vi.fn()}
+        onToggleMaximize={vi.fn()}
+        onClosePane={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText(t.computerBrowserTabNotSharedTitle)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: t.computerBrowserShareAndView }));
+    expect(onAttach).toHaveBeenCalledWith('ext:10');
+  });
 });
