@@ -1,5 +1,3 @@
-//go:build !windows
-
 package computeruse
 
 import (
@@ -10,20 +8,25 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"path/filepath"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/warmdev/modex/internal/hoststate"
 )
 
 const maxIPCLineBytes = 4 * 1024 * 1024
 
-// StartIPC binds a mode-0600 Unix domain socket at <stateDir>/computeruse.sock.
+// StartIPC binds a private local AF_UNIX socket at SocketPath(m.stateDir)
+// (supported on Linux, macOS, and native Windows 10 1803+ / Windows 11).
 func (m *Manager) StartIPC() (string, error) {
 	sockPath := SocketPath(m.stateDir)
 	if sockPath == "" {
 		return "", errors.New("stateDir is required for IPC socket")
 	}
-	if err := os.MkdirAll(m.stateDir, 0o700); err != nil {
+	if err := hoststate.EnsurePrivateDir(filepath.Dir(sockPath)); err != nil {
 		return "", err
 	}
 	_ = os.Remove(sockPath)
@@ -31,10 +34,12 @@ func (m *Manager) StartIPC() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := os.Chmod(sockPath, 0o600); err != nil {
-		_ = ln.Close()
-		_ = os.Remove(sockPath)
-		return "", err
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(sockPath, 0o600); err != nil {
+			_ = ln.Close()
+			_ = os.Remove(sockPath)
+			return "", err
+		}
 	}
 
 	var closeOnce sync.Once
@@ -95,7 +100,7 @@ func (m *Manager) serveIPCConn(conn net.Conn) {
 	}
 }
 
-// UnixIPCClient dials modex-host's local computeruse Unix socket.
+// UnixIPCClient dials modex-host's local computeruse AF_UNIX socket.
 type UnixIPCClient struct {
 	sockPath string
 	mu       sync.Mutex
@@ -113,6 +118,9 @@ func (c *UnixIPCClient) Call(ctx context.Context, method string, params any, dst
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
+	if err := hoststate.ValidateUnixSocket(c.sockPath); err != nil {
+		return fmt.Errorf("validate computeruse socket: %w", err)
+	}
 	var d net.Dialer
 	conn, err := d.DialContext(ctx, "unix", c.sockPath)
 	if err != nil {

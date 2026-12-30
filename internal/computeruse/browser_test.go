@@ -148,8 +148,9 @@ func TestExtensionBridgeTabsConsoleCDPAndPanicDetach(t *testing.T) {
 	if err != nil || len(written) == 0 {
 		t.Fatalf("InstallExtensionNativeHost failed: written=%v err=%v", written, err)
 	}
-	if !strings.HasSuffix(sockPath, filepath.Join("agent-chats", BrowserBridgeSocketName)) {
-		t.Fatalf("unexpected sockPath: %q", sockPath)
+	expectedSock := BrowserBridgeSocketPath(filepath.Join(supDir, "agent-chats"))
+	if sockPath != expectedSock || len(sockPath) > maxUnixSocketPathLen {
+		t.Fatalf("unexpected sockPath: got %q (len=%d), want %q", sockPath, len(sockPath), expectedSock)
 	}
 	rawWrapper, err := os.ReadFile(wrapper)
 	if err != nil || !strings.Contains(string(rawWrapper), sockPath) {

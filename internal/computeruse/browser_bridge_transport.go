@@ -1,22 +1,24 @@
-//go:build !windows
-
 package computeruse
 
 import (
 	"errors"
 	"net"
 	"os"
+	"path/filepath"
+	"runtime"
 	"sync"
+
+	"github.com/warmdev/modex/internal/hoststate"
 )
 
-// StartBrowserBridge binds a mode-0600 Unix domain socket at <stateDir>/browser-bridge.sock
-// for Chrome Native Messaging bridge connections (modex __browser-bridge).
+// StartBrowserBridge binds a private local AF_UNIX socket at BrowserBridgeSocketPath(m.stateDir)
+// for Chrome Native Messaging bridge connections (modex __browser-bridge) across Linux, macOS, and Windows.
 func (m *Manager) StartBrowserBridge() (string, error) {
 	sockPath := BrowserBridgeSocketPath(m.stateDir)
 	if sockPath == "" {
 		return "", errors.New("stateDir is required for browser bridge socket")
 	}
-	if err := os.MkdirAll(m.stateDir, 0o700); err != nil {
+	if err := hoststate.EnsurePrivateDir(filepath.Dir(sockPath)); err != nil {
 		return "", err
 	}
 	_ = os.Remove(sockPath)
@@ -24,10 +26,12 @@ func (m *Manager) StartBrowserBridge() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := os.Chmod(sockPath, 0o600); err != nil {
-		_ = ln.Close()
-		_ = os.Remove(sockPath)
-		return "", err
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(sockPath, 0o600); err != nil {
+			_ = ln.Close()
+			_ = os.Remove(sockPath)
+			return "", err
+		}
 	}
 
 	var closeOnce sync.Once

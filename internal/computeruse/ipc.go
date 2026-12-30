@@ -2,20 +2,39 @@ package computeruse
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 )
 
 const SocketFileName = "computeruse.sock"
 
-// SocketPath returns the private local IPC socket path inside stateDir.
+const maxUnixSocketPathLen = 95
+
+func shortUnixSocketPath(stateDir, fileName string) string {
+	clean := filepath.Clean(strings.TrimSpace(stateDir))
+	if clean == "" || clean == "." {
+		return ""
+	}
+	candidate := filepath.Join(clean, fileName)
+	if len(candidate) <= maxUnixSocketPathLen {
+		return candidate
+	}
+	sum := sha256.Sum256([]byte(strings.ToLower(clean)))
+	return filepath.Join(os.TempDir(), "modex-"+hex.EncodeToString(sum[:6]), fileName)
+}
+
+// SocketPath returns the private local IPC socket path inside stateDir,
+// falling back to a short deterministic temp dir if candidate exceeds sun_path limits.
 func SocketPath(stateDir string) string {
 	if strings.TrimSpace(stateDir) == "" {
 		return ""
 	}
-	return filepath.Join(stateDir, SocketFileName)
+	return shortUnixSocketPath(stateDir, SocketFileName)
 }
 
 // IPCRequest is one line-delimited JSON RPC sent by modex __computer-mcp.

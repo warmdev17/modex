@@ -372,12 +372,13 @@ func BrowserDisplayName(brand string) string {
 	}
 }
 
-// BrowserBridgeSocketPath returns the local socket path for Native Messaging extension bridges.
+// BrowserBridgeSocketPath returns the local socket path for Native Messaging extension bridges,
+// falling back to a short deterministic temp dir if candidate exceeds sun_path limits.
 func BrowserBridgeSocketPath(stateDir string) string {
 	if strings.TrimSpace(stateDir) == "" {
 		return ""
 	}
-	return filepath.Join(stateDir, BrowserBridgeSocketName)
+	return shortUnixSocketPath(stateDir, BrowserBridgeSocketName)
 }
 
 // ParseBrowserTabID splits a unified tab ID ("ext:42" or "int:ABC") into source and raw ID.
