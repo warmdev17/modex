@@ -17,6 +17,10 @@ import { useDesktopShortcuts } from './hooks/useDesktopShortcuts';
 import { usePreviewAutoSuggest } from './hooks/usePreviewAutoSuggest';
 import { useComputerUse } from './hooks/useComputerUse';
 import {
+  SILENT_RECONNECT_BANNER_GRACE_MS,
+  resolveOfflineBannerMode,
+} from './lib/connectionBanner';
+import {
   appendPickedElementsBlock,
   resolveLiveBrowserPreview,
   resolveTurnBrowserPreviews,
@@ -1040,7 +1044,31 @@ export function App() {
   }, []);
 
   const isClientOfflineForRemote = !browserOnline && store.activeHostId !== 'local';
-  const showOfflineBanner = Boolean(store.bridgeError) || !store.hubStatus.connected || isClientOfflineForRemote;
+  const isQuietReconnecting =
+    !store.bridgeError &&
+    !isClientOfflineForRemote &&
+    !store.hubStatus.connected &&
+    Boolean(store.hubStatus.reconnecting) &&
+    !store.hubStatus.error &&
+    !store.hubStatus.local_host_error &&
+    !(store.activeHostId === 'local' && (store.hubStatus.local_host_starting || store.startingLocalHost));
+  const [silentReconnectTimedOut, setSilentReconnectTimedOut] = useState(false);
+  useEffect(() => {
+    setSilentReconnectTimedOut(false);
+    if (!isQuietReconnecting) return undefined;
+    const timer = window.setTimeout(() => {
+      setSilentReconnectTimedOut(true);
+    }, SILENT_RECONNECT_BANNER_GRACE_MS);
+    return () => window.clearTimeout(timer);
+  }, [isQuietReconnecting, store.activeHostId]);
+  const offlineBannerMode = resolveOfflineBannerMode({
+    bridgeError: store.bridgeError,
+    isClientOfflineForRemote,
+    activeHostId: store.activeHostId,
+    hubStatus: store.hubStatus,
+    startingLocalHost: store.startingLocalHost,
+    silentReconnectTimedOut,
+  });
 
   const handleCloudHostConnected = useCallback(
     (res: { host_id: string; host_name: string; host_transport: string }) =>
@@ -1219,10 +1247,8 @@ export function App() {
                 </div>
               </header>
             )}
-            {showOfflineBanner && (
-              store.activeHostId === 'local' &&
-              !store.bridgeError &&
-              (store.hubStatus.local_host_starting || store.startingLocalHost) ? (
+            {offlineBannerMode !== 'none' && (
+              offlineBannerMode === 'starting' ? (
                 <div
                   className="mx-status-banner starting"
                   style={{

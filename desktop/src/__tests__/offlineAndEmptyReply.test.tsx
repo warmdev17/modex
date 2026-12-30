@@ -52,5 +52,18 @@ describe('offline & empty reply UX', () => {
       />,
     );
     expect(screen.queryByRole('note')).toBeNull();
+
+    rerender(
+      <MessageBubble
+        t={t}
+        msg={{
+          ...emptySettled,
+          tools: [{ id: 'ag-1', kind: 'agent', title: 'completed: Reviewer', status: 'completed' }],
+        }}
+        client={null}
+        onPreviewImage={vi.fn()}
+      />,
+    );
+    expect(screen.queryByRole('note')).toBeNull();
   });
 });

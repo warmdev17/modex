@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { ChatGlyph } from './icons/ChatGlyph';
 import { MarkdownText } from './MarkdownView';
+import { ModexVideoPlayer } from './ModexVideoPlayer';
 import { Skeleton, SkeletonLines } from './Skeleton';
 import type { Dict } from '../i18n/strings';
 import { formatCodeQuote, formatLineSelectionLabel } from '../lib/codeQuote';
@@ -573,14 +574,7 @@ export function FileViewerModal({
                   <div style={{ fontSize: 13, color: 'var(--mx-subtext)' }}>{t.fileViewerVideoError}</div>
                 </div>
               ) : (
-                <video
-                  className="mx-video-player"
-                  controls
-                  playsInline
-                  preload="metadata"
-                  src={mediaUrl}
-                  onError={() => setVideoError(true)}
-                />
+                <ModexVideoPlayer src={mediaUrl} onError={() => setVideoError(true)} />
               )}
             </div>
           ) : meta?.kind === 'code' && viewMode === 'preview' && isMarkdown ? (

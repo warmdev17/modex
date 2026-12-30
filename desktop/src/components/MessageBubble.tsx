@@ -384,7 +384,7 @@ export const MessageBubble = memo(function MessageBubble({
           onOpenComputerView={onOpenComputerView}
         />
       )}
-      {!hideActivity && !msg.streaming && !markdownText.trim() && msg.tools.length > 0 && (
+      {!hideActivity && !msg.streaming && !markdownText.trim() && msg.tools.some((tool) => tool.kind !== 'agent') && (
         <div className="mx-empty-reply-hint" role="note">
           {t.emptyTurnNoTextHint}
         </div>
