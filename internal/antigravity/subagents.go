@@ -1688,7 +1688,11 @@ func (r *Router) applyReconciledSubagentsLocked(c *chat, parentTurn string, stat
 			} else {
 				item.Action = "completed"
 			}
-			item.ID = ref.ID + ":" + st.status
+			if !st.active && strings.Contains(c.messages[idx].ID, ":summary:") {
+				item.ID = ref.ID + ":summary:" + st.status
+			} else {
+				item.ID = ref.ID + ":" + st.status
+			}
 			c.messages[idx].ID = item.ID
 			if st.active {
 				r.ensureSubagentWatcherLocked(ref)
@@ -1735,6 +1739,9 @@ func (r *Router) applyReconciledSubagentsLocked(c *chat, parentTurn string, stat
 				action = "started"
 			}
 			id := ref.ID + ":" + st.status
+			if !st.active && tagTurn == "" {
+				id = ref.ID + ":summary:" + st.status
+			}
 			item := invocationItem{
 				ID:      id,
 				Type:    "agentActivity",
