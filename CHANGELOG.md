@@ -6,6 +6,25 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [v0.1.0-dev.127] - 2026-12-30
+
+### Added
+- **Modex Computer Use v1 & v2 (Go Host/MCP, Chrome Companion `v0.2.0`, Android & Desktop):** Added an isolated Linux Xvfb virtual sandbox, persistent internal CDP browser, and Zero-Trust **Chrome Companion MV3 (`v0.2.0`)** extension over Native Messaging (zero open TCP debug ports, deterministic Extension ID `hcigamnkpkhfdhjkeneogiapeobdceip`), complete with 1-click **Connect Browser** discovery and **Register `modex-computer` MCP** across Codex, Claude Code, OpenCode, and Antigravity (`1a3a20d`, `fca4526`, `7c3ddbb`, `4a44938`, `2b73fa8`, `3767443`, `51e5b15`, `38d3c1f`).
+- **`@tab:` targeting, inline chat previews & smart browser actions:** Added clean `@tab:` tab chips with hidden `[Modex Browser Target]` metadata blocks, zero-extra-CDP `360px`/16 KiB overview thumbnails, Codex-style inline browser preview cards (`148dp`/`148px` fixed viewport, Zero-Layout-Shift) with `80x45` summary thumbs and 4-step Activity filmstrips on Android & Desktop, `browser_wait` / auto-settle, `browser_select`, `browser_fill_form` (upfront ref validation, child-tab waiter), and workspace-confined `browser_upload` (`53a1486`, `da3dd93`, `07df71b`, `6e035c2`).
+- **Open Shadow DOM / iframe snapshots & Zero-Trust `browser_network` inspector:** Extended DOM snapshots through open Shadow DOM (depth 6) and same-origin iframes (depth 3, border+padding offset) with composed-tree modal checks and feed deduplication, plus a header-free, body-free, query-redacted `browser_network` ring buffer (50/tab, 200 total) (`bc1e783`, `1b8a1eb`).
+- **Zero-Trust Domain Guard, Auto-Takeover & Point-to-Prompt Element Picker:** Added fail-closed `DomainDenylist`/`DomainAllowlist` (denylist always wins, default banking/vault blocklist), sensitive-action Auto-Takeover (password/OTP/card/payment/delete) with amber Chrome overlay v3 and `v0.2.0` version-mismatch handshake, **Point-to-Prompt Element Picker** (`computer/browser/pick` read-only RPC, cropped highlighted thumbnails, overlay v4 hover picker with token-authenticated `__modexCompanionPick`, fail-closed raw-tab domain guard, sensitive password/OTP/2FA/card/CVV input value redaction, Android & Desktop Pick mode without Take Over, composer element chips, `turn/steer` cleanup, and clean user bubble pills), plus deterministic `scripts/package_extension.py` bundling CWS (`key` stripped) and unpacked (`key` kept) Chrome Companion ZIPs into GitHub releases (`b1c54f5`, `f9f2744`, `cc1f5f2`, `2b60843`, `0b88a12`, `fdd6566`, `a8891c3`, `823e727`, `56cd25b`).
+
+### Changed
+- **Release Android `versionCode` offset bump & extension release bundling:** Updated `.github/workflows/release.yml` `MODEX_VERSION_CODE` offset `+1053 → +1071` (`versionCode 1108` at run `#37`, upgrading cleanly over `v0.1.0-dev.126` `1089` and local `preview.18` `1107`) and bundled `modex-browser-companion-v0.2.0-{cws,unpacked}.zip` into `checksums.txt` and release assets.
+- **Claude MCP approval ergonomics & Computer View polish:** Added read-only `modex-computer` auto-allow, `Allow session` MCP permission grants, automatic tagged-tab authorization, Light-mode Liquid Glass optics polish, compact landscape Computer View sheet controls, and removed the noisy action log UI (`33535d1`, `7af3de2`, `fec0cda`, `f134a1a`, `f1f8f0a`).
+
+### Performance
+- **RAM/GPU streaming diet & zero-extra-CDP previews:** Throttled live thinking dots, offloaded Android code highlighting, optimized history cache eviction, skipped redundant pre-click captures, and reused cached frames for overview/element crop thumbnails (`ecfe168`, `b87fa96`, `da3dd93`).
+
+### Fixed
+- **Crash recovery & offline UX:** Recovered corrupt `engine.json` on boot, paused interrupted active goals, preserved cached chat on drops, added offline/host-restarted turn banners across Android & Desktop, and added automatic retry when Relay reconnects (`918eb47`, `6d4d445`, `5da5e30`).
+- **OpenCode deadlock, security hardening & cross-OS portability:** Resolved OpenCode deadlock and security findings (`3bf7ad3`), prevented Chrome overlay click/screenshot occlusion with `OVERLAY_VERSION` hot-upgrades (`2ae7032`, `6bf2123`), tracked child tabs & purged closed-tab frames (`b87fa96`), fixed Android landscape composer cutout seams & empty-draft browser tab persistence (`697c2ed`, `fec0cda`), and fixed Windows browser teardown & macOS/Windows CI test portability (`a435572`).
+
 ## [v0.1.0-dev.126] - 2026-12-28
 
 ### Added
