@@ -1124,12 +1124,15 @@ export function App() {
       activeOrchRunId={store.activeOrchRunId}
       showArchived={store.showArchived}
       expandedProjects={store.prefs.expandedProjects}
+      projectsCollapsed={store.prefs.projectsCollapsed}
       hostname={store.hostname}
       versionStr={store.versionStr}
       desktopUpdateVersion={desktopUpdate?.update_available ? desktopUpdate.latest_version : undefined}
       onOpenDesktopUpdate={() => openSettingsModal('host')}
       onSetShowArchived={store.setShowArchived}
       onToggleProject={store.toggleProjectExpanded}
+      onToggleProjectsCollapsed={store.toggleProjectsCollapsed}
+      onCollapseAllProjects={store.collapseAllProjects}
       onTogglePinThread={store.togglePinThread}
       onPrunePinnedThreads={store.prunePinnedThreads}
       onRemoveExpandedProject={store.removeExpandedProject}

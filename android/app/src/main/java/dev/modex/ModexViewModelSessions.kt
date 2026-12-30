@@ -410,6 +410,17 @@ internal fun ModexViewModel.toggleProjectExpandedImpl(projectId: String) {
     schedulePersistImpl(urgent = false)
 }
 
+internal fun ModexViewModel.toggleProjectsCollapsedImpl() {
+    projectsCollapsed = !projectsCollapsed
+    schedulePersistImpl(urgent = false)
+}
+
+internal fun ModexViewModel.collapseAllProjectsImpl() {
+    if (expandedProjects.isEmpty()) return
+    expandedProjects = collapseAllExpandedProjects()
+    schedulePersistImpl(urgent = false)
+}
+
 internal fun ModexViewModel.togglePinThreadImpl(threadId: String) {
     val next = togglePinnedThread(pinnedThreads, threadId)
     if (next == pinnedThreads) return

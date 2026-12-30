@@ -85,6 +85,7 @@ export interface PersistedPrefs {
   onboardingCompleted: boolean;
   userGoals: string[];
   expandedProjects: string[];
+  projectsCollapsed: boolean;
   pinnedThreads: string[];
   notifications: NotificationClientConfig;
   keybindings: PrefsKeybindings;
@@ -290,6 +291,7 @@ export function bundleToPrefs(
     onboardingCompleted: typeof d.onboarding_completed === 'boolean' ? d.onboarding_completed : hasPriorSavedState,
     userGoals: normalizeUserGoals(d.user_goals),
     expandedProjects: Array.isArray(d.expanded_projects) ? d.expanded_projects : [],
+    projectsCollapsed: Boolean(d.projects_collapsed),
     pinnedThreads: normalizePinnedThreads(d.pinned_threads),
     notifications: normalizeNotificationPrefs(s.notifications),
     keybindings: normalizePrefsKeybindings(d.keybindings as Partial<PrefsKeybindings> | undefined),
@@ -339,6 +341,7 @@ export function prefsToConfigPatch(prefs: PersistedPrefs): ClientConfigPatch {
       onboarding_completed: Boolean(prefs.onboardingCompleted),
       user_goals: normalizeUserGoals(prefs.userGoals),
       expanded_projects: prefs.expandedProjects,
+      projects_collapsed: Boolean(prefs.projectsCollapsed),
       pinned_threads: normalizePinnedThreads(prefs.pinnedThreads),
       keybindings: normalizePrefsKeybindings(prefs.keybindings),
     } as ClientConfigPatch['desktop'],
@@ -411,6 +414,7 @@ export function defaultDesktopPrefsSlice(): Omit<
     onboardingCompleted: false,
     userGoals: [],
     expandedProjects: [],
+    projectsCollapsed: false,
     pinnedThreads: [],
     keybindings: {
       ...DEFAULT_DESKTOP_KEYBINDINGS,
@@ -463,6 +467,7 @@ export function loadPrefs(): PersistedPrefs {
         onboardingCompleted: typeof p.onboardingCompleted === 'boolean' ? p.onboardingCompleted : true,
         userGoals: normalizeUserGoals(p.userGoals),
         expandedProjects: Array.isArray(p.expandedProjects) ? p.expandedProjects : [],
+        projectsCollapsed: Boolean(p.projectsCollapsed),
         pinnedThreads: normalizePinnedThreads(p.pinnedThreads),
         notifications: normalizeNotificationPrefs(p.notifications),
         keybindings: normalizePrefsKeybindings(p.keybindings),

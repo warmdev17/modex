@@ -190,6 +190,23 @@ export function useThemeAndPrefs({ client, clientRef, pushToast }: UseThemeAndPr
     [setPrefsTracked],
   );
 
+  const toggleProjectsCollapsed = useCallback(() => {
+    setPrefsTracked((prev) => ({
+      ...prev,
+      projectsCollapsed: !prev.projectsCollapsed,
+    }));
+  }, [setPrefsTracked]);
+
+  const collapseAllProjects = useCallback(() => {
+    setPrefsTracked((prev) => {
+      if (prev.expandedProjects.length === 0) return prev;
+      return {
+        ...prev,
+        expandedProjects: [],
+      };
+    });
+  }, [setPrefsTracked]);
+
   const togglePinThread = useCallback(
     (threadId: string) => {
       const clean = threadId.trim();
@@ -292,6 +309,8 @@ export function useThemeAndPrefs({ client, clientRef, pushToast }: UseThemeAndPr
     syntax,
     hydrateConfig,
     toggleProjectExpanded,
+    toggleProjectsCollapsed,
+    collapseAllProjects,
     togglePinThread,
     prunePinnedThreads,
     removeExpandedProject,

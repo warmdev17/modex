@@ -49,6 +49,7 @@ internal class WorkspaceUiState(
     val expandSessionStatusOnOpenState: MutableState<Boolean>,
     val sessionDrawerOpenNonceState: MutableState<Int>,
     val localExpandedProjectsState: MutableState<List<String>>,
+    val localProjectsCollapsedState: MutableState<Boolean>,
     val searchState: MutableState<String>,
     val agentFilterState: MutableState<String>,
     val editingPromptTextState: MutableState<String?>,
@@ -97,6 +98,7 @@ internal class WorkspaceUiState(
     var expandSessionStatusOnOpen by expandSessionStatusOnOpenState
     var sessionDrawerOpenNonce by sessionDrawerOpenNonceState
     var localExpandedProjects by localExpandedProjectsState
+    var localProjectsCollapsed by localProjectsCollapsedState
     var search by searchState
     var agentFilter by agentFilterState
     var editing by editingPromptTextState
@@ -167,6 +169,9 @@ internal fun rememberWorkspaceUiState(
     val localExpandedProjectsState = rememberSaveable(stateSaver = StringListStateSaver) {
         mutableStateOf<List<String>>(emptyList())
     }
+    val localProjectsCollapsedState = rememberSaveable {
+        mutableStateOf(false)
+    }
     val searchState = rememberSaveable { mutableStateOf("") }
     val agentFilterState = rememberSaveable { mutableStateOf(ALL_AGENTS) }
     val editingPromptTextState = remember(activeDraftThread) { mutableStateOf<String?>(null) }
@@ -224,6 +229,7 @@ internal fun rememberWorkspaceUiState(
             expandSessionStatusOnOpenState = expandSessionStatusOnOpenState,
             sessionDrawerOpenNonceState = sessionDrawerOpenNonceState,
             localExpandedProjectsState = localExpandedProjectsState,
+            localProjectsCollapsedState = localProjectsCollapsedState,
             searchState = searchState,
             agentFilterState = agentFilterState,
             editingPromptTextState = editingPromptTextState,
@@ -411,6 +417,7 @@ internal fun WorkspaceSidebarDrawerOverlay(
     runtime: WorkspaceRuntimeControlsBindings,
     orchestratorWorkspace: OrchestratorWorkspaceState,
     activeExpandedProjects: List<String>,
+    activeProjectsCollapsed: Boolean = false,
     queuedCountsByThread: Map<String, Int> = emptyMap(),
     onDismissFocus: () -> Unit,
     onOpenNewChat: (String, String) -> Unit,
@@ -473,6 +480,17 @@ internal fun WorkspaceSidebarDrawerOverlay(
             agentFilter = ui.agentFilter,
             onAgentFilter = { ui.agentFilter = it },
             expandedProjects = activeExpandedProjects,
+            projectsCollapsed = activeProjectsCollapsed,
+            onToggleProjectsCollapsed = {
+                val external = sessions.onToggleProjectsCollapsed
+                if (external != null) external()
+                else ui.localProjectsCollapsed = !ui.localProjectsCollapsed
+            },
+            onCollapseAllProjects = {
+                val external = sessions.onCollapseAllProjects
+                if (external != null) external()
+                else ui.localExpandedProjects = collapseAllExpandedProjects()
+            },
             pinnedThreads = sessions.pinnedThreads,
             unreadThreads = sessions.unreadThreads,
             queuedCountsByThread = queuedCountsByThread,

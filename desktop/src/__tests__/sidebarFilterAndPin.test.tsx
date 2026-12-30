@@ -423,4 +423,89 @@ describe('Sidebar power-filter chips and pin favorite chats', () => {
     expect(screen.queryByText(t.projectsSection)).toBeNull();
     expect(screen.queryByText(t.recentsSection)).toBeNull();
   });
+
+  it('collapses entire PROJECTS section with running indicator, auto-expands on search, and collapses open folders', () => {
+    const onCollapseAllProjects = vi.fn();
+    const { container, rerender } = render(
+      <Sidebar
+        t={t}
+        client={null}
+        agents={AGENTS}
+        projects={PROJECTS}
+        sessions={[
+          { id: 's1', agent: 'codex', title: 'Inside Modex', workspace: '/work/modex', projectId: 'p1', updatedAt: Date.now() },
+          { id: 's2', agent: 'claude', title: 'Regular chat', workspace: '/work/misc', projectId: '', updatedAt: Date.now() - 1000 },
+        ]}
+        runningThreadIds={new Set(['s1'])}
+        unreadThreadIds={new Set()}
+        activeThreadId=""
+        showArchived={false}
+        expandedProjects={['p1']}
+        hostname="devbox"
+        versionStr="0.1.0-dev.128"
+        onSetShowArchived={vi.fn()}
+        onToggleProject={vi.fn()}
+        onCollapseAllProjects={onCollapseAllProjects}
+        onNewChat={vi.fn()}
+        onNewProject={vi.fn()}
+        onSelectSession={vi.fn()}
+        onRefresh={vi.fn()}
+        onToast={vi.fn()}
+      />,
+    );
+
+    const collapseFoldersBtn = screen.getByRole('button', { name: t.collapseAllProjects });
+    fireEvent.click(collapseFoldersBtn);
+    expect(onCollapseAllProjects).toHaveBeenCalledTimes(1);
+
+    const sectionToggle = screen.getByRole('button', { name: t.collapseProjectsSection });
+    expect(sectionToggle.getAttribute('aria-expanded')).toBe('true');
+    expect(container.querySelectorAll('.mx-project-group')).toHaveLength(PROJECTS.length);
+
+    // Collapse entire PROJECTS section -> hides all project rows, shows running spinner, keeps RECENTS visible.
+    fireEvent.click(sectionToggle);
+    expect(container.querySelectorAll('.mx-project-group')).toHaveLength(0);
+    expect(screen.getByText('Regular chat')).toBeTruthy();
+    const expandedToggle = screen.getByRole('button', { name: t.expandProjectsSection });
+    expect(expandedToggle.getAttribute('aria-expanded')).toBe('false');
+    expect(within(expandedToggle).getByRole('status')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: t.collapseAllProjects })).toBeNull();
+
+    // Active search auto-shows matching projects even while PROJECTS section is collapsed.
+    const searchInput = screen.getByPlaceholderText(t.searchSessions);
+    fireEvent.change(searchInput, { target: { value: 'Inside Modex' } });
+    expect(container.querySelectorAll('.mx-project-group')).toHaveLength(1);
+    expect(screen.getByText('Inside Modex')).toBeTruthy();
+
+    // Clearing search returns to collapsed state; with 0 expanded folders, Collapse open folders button stays hidden.
+    fireEvent.change(searchInput, { target: { value: '' } });
+    rerender(
+      <Sidebar
+        t={t}
+        client={null}
+        agents={AGENTS}
+        projects={PROJECTS}
+        sessions={[
+          { id: 's1', agent: 'codex', title: 'Inside Modex', workspace: '/work/modex', projectId: 'p1', updatedAt: Date.now() },
+        ]}
+        runningThreadIds={new Set()}
+        unreadThreadIds={new Set()}
+        activeThreadId=""
+        showArchived={false}
+        expandedProjects={[]}
+        projectsCollapsed={false}
+        hostname="devbox"
+        versionStr="0.1.0-dev.128"
+        onSetShowArchived={vi.fn()}
+        onToggleProject={vi.fn()}
+        onCollapseAllProjects={onCollapseAllProjects}
+        onNewChat={vi.fn()}
+        onNewProject={vi.fn()}
+        onSelectSession={vi.fn()}
+        onRefresh={vi.fn()}
+        onToast={vi.fn()}
+      />,
+    );
+    expect(screen.queryByRole('button', { name: t.collapseAllProjects })).toBeNull();
+  });
 });

@@ -28,6 +28,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpOffset
@@ -68,6 +69,9 @@ internal fun SessionsScreen(
     onAgentFilter: (String) -> Unit,
     expandedProjects: List<String>,
     onToggleProject: (String) -> Unit,
+    projectsCollapsed: Boolean = false,
+    onToggleProjectsCollapsed: () -> Unit = {},
+    onCollapseAllProjects: () -> Unit = {},
     pinnedThreads: List<String> = emptyList(),
     unreadThreads: Set<String> = emptySet(),
     queuedCountsByThread: Map<String, Int> = emptyMap(),
@@ -275,38 +279,6 @@ internal fun SessionsScreen(
                         }
                     }
                 }
-                if (backendCapabilities.projects && !archived && (visibleProjects.isNotEmpty() || (!hasActiveFilter && backendCapabilities.projectCreation))) {
-                    item(key = "projects-header") {
-                        Text(
-                            tr("PROJECTS", "DỰ ÁN"),
-                            Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                            color = palette.subtext,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
-                }
-                if (backendCapabilities.projects && !archived && projectStatus.isNotEmpty()) {
-                    item { Text(projectStatus, Modifier.padding(12.dp), color = palette.subtext, style = MaterialTheme.typography.bodySmall) }
-                }
-                if (backendCapabilities.projects && !archived && threadListLoading && registeredProjects.isEmpty() && !hasActiveFilter) {
-                    item(key = "projects-skeleton") {
-                        Column(Modifier.fillMaxWidth().padding(bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            repeat(2) {
-                                SkeletonCard(lines = listOf(0.55f), contentDesc = tr("Loading projects", "Đang tải dự án"))
-                            }
-                        }
-                    }
-                } else if (backendCapabilities.projects && !archived && backendCapabilities.projectCreation && registeredProjects.isEmpty() && !hasActiveFilter) {
-                    item(key = "projects-empty") {
-                        EmptyProjectsCard(
-                            createEnabled = canSwitch && !attachmentWorking,
-                            cardBase = cardBase,
-                            glassy = glassy,
-                            onCreate = { onClose(); onNewProject() },
-                        )
-                    }
-                }
                 if (!archived && previousThreadId != null && previousThreadId != selected) {
                     val prevTitle = titles[previousThreadId] ?: previousThreadId.take(8)
                     item(key = "quick-prev-chat") {
@@ -353,56 +325,209 @@ internal fun SessionsScreen(
                         )
                     }
                 }
-                visibleProjects
-                    .forEach { project ->
-                        val path = project.id
-                        val ids = projects[path].orEmpty()
-                        val expanded = path in expandedProjects || (hasActiveFilter && ids.isNotEmpty())
-                        val projectBusy = project.id in actionProjects
-                        val canProjectMenu = backendCapabilities.projectDeletion && canSwitch && !projectBusy
-                        item(key = "folder:$path") {
-                            ProjectFolderRow(
-                                project = project,
-                                expanded = expanded,
-                                connected = connected,
-                                canSwitch = canSwitch,
-                                projectBusy = projectBusy,
-                                canProjectMenu = canProjectMenu,
-                                cardBase = cardBase,
-                                glassy = glassy,
-                                onToggle = { onToggleProject(path) },
-                                onNewChat = { onNewChat(project.roots.firstOrNull().orEmpty(), project.id) },
-                                onDeleteProject = { onDeleteProject(project) },
-                            )
+                val effectiveProjectsCollapsed = isProjectsSectionCollapsed(
+                    collapsed = projectsCollapsed,
+                    hasActiveFilter = hasActiveFilter,
+                    visibleProjectCount = visibleProjects.size,
+                )
+                val hasExpandedVisibleProject = !effectiveProjectsCollapsed &&
+                    !hasActiveFilter &&
+                    visibleProjects.any { it.id in expandedProjects }
+                val collapsedHasRunningChild = effectiveProjectsCollapsed &&
+                    visibleProjects.any { p -> projects[p.id].orEmpty().any { it in runningThreads } }
+                if (backendCapabilities.projects && !archived && (visibleProjects.isNotEmpty() || (!hasActiveFilter && backendCapabilities.projectCreation))) {
+                    item(key = "projects-header") {
+                        val headerEnabled = visibleProjects.isNotEmpty() && !hasActiveFilter
+                        val headerInteraction = remember { MutableInteractionSource() }
+                        val headerStateDesc = if (effectiveProjectsCollapsed) {
+                            tr("collapsed", "đang thu gọn")
+                        } else {
+                            tr("expanded", "đang mở rộng")
                         }
-                        if (expanded) {
-                            items(ids, key = { "project:$it" }) { id ->
-                                val runtime = threadAgents[id] ?: connectionThreadAgent(backendCapabilities, JSONObject().put("id", id))
-                                val rowCaps = runtimeCapabilities(backendCapabilities, chatAgents, runtime)
-                                FullSessionRow(
-                                    id = id,
-                                    title = titles[id],
-                                    agentId = runtime,
-                                    agentLabel = chatAgents.firstOrNull { it.id == runtime }?.label ?: rowCaps.label,
-                                    selected = !viewingOrchestratorPane && (id == selected || (!connected && id == offlineViewingThread)),
-                                    enabled = canSwitch || (!connected && id in cachedThreadIds),
-                                    running = id in runningThreads,
-                                    unread = !archived && id in unreadThreads,
-                                    queuedCount = queuedCountsByThread[id] ?: 0,
-                                    pinned = id in pinnedSet,
-                                    onTogglePin = if (!archived) ({ onTogglePinThread(id) }) else null,
-                                    modifier = Modifier.padding(start = 16.dp),
-                                    archived = archived,
-                                    working = id in actionThreads,
-                                    canFork = decisions.none { it.optString("thread_id") == id },
-                                    actionsEnabled = rowCaps.sessionLifecycle,
-                                    renameEnabled = rowCaps.sessionRename,
-                                    onAction = onSessionAction,
-                                    onClick = { onSelect(id); onClose() },
+                        val headerDesc = if (effectiveProjectsCollapsed) {
+                            tr("Expand projects", "Mở rộng danh sách dự án")
+                        } else {
+                            tr("Collapse all projects", "Thu gọn toàn bộ dự án")
+                        }
+                        val runningProjectDesc = tr("Project has running turn", "Có phiên đang chạy trong dự án")
+                        val collapseAllInteraction = remember { MutableInteractionSource() }
+                        val collapseAllPillColor = if (glassy) {
+                            modexGlassSurfaceColor(cardBase, palette, strong = false)
+                        } else {
+                            palette.surface
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .padding(horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .then(
+                                        if (headerEnabled) {
+                                            Modifier
+                                                .clickable(
+                                                    interactionSource = headerInteraction,
+                                                    indication = null,
+                                                    role = Role.Button,
+                                                    onClick = onToggleProjectsCollapsed,
+                                                )
+                                                .semantics {
+                                                    contentDescription = headerDesc
+                                                    stateDescription = headerStateDesc
+                                                }
+                                        } else {
+                                            Modifier
+                                        },
+                                    )
+                                    .padding(horizontal = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                if (visibleProjects.isNotEmpty()) {
+                                    Box(Modifier.size(16.dp), contentAlignment = Alignment.Center) {
+                                        ChatGlyph(
+                                            if (effectiveProjectsCollapsed) ChatIcon.ChevronRight else ChatIcon.ChevronDown,
+                                            color = palette.subtext,
+                                        )
+                                    }
+                                }
+                                Text(
+                                    tr("PROJECTS", "DỰ ÁN"),
+                                    color = palette.subtext,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
                                 )
+                                if (visibleProjects.isNotEmpty()) {
+                                    Text(
+                                        "${visibleProjects.size}",
+                                        color = palette.subtext.copy(alpha = 0.8f),
+                                        style = MaterialTheme.typography.labelSmall,
+                                    )
+                                }
+                                if (collapsedHasRunningChild) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier
+                                            .size(12.dp)
+                                            .semantics { contentDescription = runningProjectDesc },
+                                        strokeWidth = 1.5.dp,
+                                        color = palette.accent,
+                                    )
+                                }
+                            }
+                            if (hasExpandedVisibleProject) {
+                                val collapseFoldersDesc = tr(
+                                    "Collapse open project folders",
+                                    "Thu gọn tất cả thư mục dự án",
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .clickable(
+                                            interactionSource = collapseAllInteraction,
+                                            indication = null,
+                                            role = Role.Button,
+                                            onClick = onCollapseAllProjects,
+                                        )
+                                        .semantics { contentDescription = collapseFoldersDesc }
+                                        .padding(horizontal = 4.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .background(collapseAllPillColor, CircleShape)
+                                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                                    ) {
+                                        Text(
+                                            tr("Collapse all", "Thu gọn"),
+                                            color = palette.subtext,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Medium,
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
+                }
+                if (backendCapabilities.projects && !archived && projectStatus.isNotEmpty()) {
+                    item { Text(projectStatus, Modifier.padding(12.dp), color = palette.subtext, style = MaterialTheme.typography.bodySmall) }
+                }
+                if (backendCapabilities.projects && !archived && threadListLoading && registeredProjects.isEmpty() && !hasActiveFilter) {
+                    item(key = "projects-skeleton") {
+                        Column(Modifier.fillMaxWidth().padding(bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            repeat(2) {
+                                SkeletonCard(lines = listOf(0.55f), contentDesc = tr("Loading projects", "Đang tải dự án"))
+                            }
+                        }
+                    }
+                } else if (backendCapabilities.projects && !archived && backendCapabilities.projectCreation && registeredProjects.isEmpty() && !hasActiveFilter) {
+                    item(key = "projects-empty") {
+                        EmptyProjectsCard(
+                            createEnabled = canSwitch && !attachmentWorking,
+                            cardBase = cardBase,
+                            glassy = glassy,
+                            onCreate = { onClose(); onNewProject() },
+                        )
+                    }
+                }
+                if (!effectiveProjectsCollapsed) {
+                    visibleProjects
+                        .forEach { project ->
+                            val path = project.id
+                            val ids = projects[path].orEmpty()
+                            val expanded = path in expandedProjects || (hasActiveFilter && ids.isNotEmpty())
+                            val projectBusy = project.id in actionProjects
+                            val canProjectMenu = backendCapabilities.projectDeletion && canSwitch && !projectBusy
+                            item(key = "folder:$path") {
+                                ProjectFolderRow(
+                                    project = project,
+                                    expanded = expanded,
+                                    connected = connected,
+                                    canSwitch = canSwitch,
+                                    projectBusy = projectBusy,
+                                    canProjectMenu = canProjectMenu,
+                                    cardBase = cardBase,
+                                    glassy = glassy,
+                                    onToggle = { onToggleProject(path) },
+                                    onNewChat = { onNewChat(project.roots.firstOrNull().orEmpty(), project.id) },
+                                    onDeleteProject = { onDeleteProject(project) },
+                                )
+                            }
+                            if (expanded) {
+                                items(ids, key = { "project:$it" }) { id ->
+                                    val runtime = threadAgents[id] ?: connectionThreadAgent(backendCapabilities, JSONObject().put("id", id))
+                                    val rowCaps = runtimeCapabilities(backendCapabilities, chatAgents, runtime)
+                                    FullSessionRow(
+                                        id = id,
+                                        title = titles[id],
+                                        agentId = runtime,
+                                        agentLabel = chatAgents.firstOrNull { it.id == runtime }?.label ?: rowCaps.label,
+                                        selected = !viewingOrchestratorPane && (id == selected || (!connected && id == offlineViewingThread)),
+                                        enabled = canSwitch || (!connected && id in cachedThreadIds),
+                                        running = id in runningThreads,
+                                        unread = !archived && id in unreadThreads,
+                                        queuedCount = queuedCountsByThread[id] ?: 0,
+                                        pinned = id in pinnedSet,
+                                        onTogglePin = if (!archived) ({ onTogglePinThread(id) }) else null,
+                                        modifier = Modifier.padding(start = 16.dp),
+                                        archived = archived,
+                                        working = id in actionThreads,
+                                        canFork = decisions.none { it.optString("thread_id") == id },
+                                        actionsEnabled = rowCaps.sessionLifecycle,
+                                        renameEnabled = rowCaps.sessionRename,
+                                        onAction = onSessionAction,
+                                        onClick = { onSelect(id); onClose() },
+                                    )
+                                }
+                            }
+                        }
+                }
 
                 val recents = unpinnedVisible.filterNot(projectThreads::contains)
                 if (visible.isEmpty()) {

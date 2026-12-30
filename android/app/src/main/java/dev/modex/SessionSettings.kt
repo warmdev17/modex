@@ -871,6 +871,14 @@ internal fun markProjectExpanded(
     return (current.filterNot { it == id } + id).takeLast(maxEntries.coerceAtLeast(1))
 }
 
+internal fun isProjectsSectionCollapsed(
+    collapsed: Boolean,
+    hasActiveFilter: Boolean,
+    visibleProjectCount: Int,
+): Boolean = collapsed && !hasActiveFilter && visibleProjectCount > 0
+
+internal fun collapseAllExpandedProjects(): List<String> = emptyList()
+
 internal const val MAX_VISITED_THREADS = 24
 
 internal fun recordVisitedThread(

@@ -147,6 +147,7 @@ type DesktopConfig struct {
 	ShowComposerHints   bool               `json:"show_composer_hints"`
 	CloseToTray         bool               `json:"close_to_tray"`
 	ExpandedProjects    []string           `json:"expanded_projects"`
+	ProjectsCollapsed   bool               `json:"projects_collapsed,omitempty"`
 	PinnedThreads       []string           `json:"pinned_threads,omitempty"`
 	UIStyle             string             `json:"ui_style"`
 	BackdropIntensity   string             `json:"backdrop_intensity"`

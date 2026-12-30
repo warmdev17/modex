@@ -118,6 +118,7 @@ describe('Desktop Disk Config Sync', () => {
         show_composer_hints: false,
         close_to_tray: true,
         expanded_projects: ['p1', 'p2'],
+        projects_collapsed: true,
         pinned_threads: ['th-pin-1', 'th-pin-1', '  th-pin-2  '],
         keybindings: {
           ...makeBundle().desktop.keybindings,
@@ -163,6 +164,7 @@ describe('Desktop Disk Config Sync', () => {
       onboardingCompleted: true,
       userGoals: [],
       expandedProjects: ['p1', 'p2'],
+      projectsCollapsed: true,
       pinnedThreads: ['th-pin-1', 'th-pin-2'],
       notifications: {
         in_app: false,
@@ -229,6 +231,7 @@ describe('Desktop Disk Config Sync', () => {
       onboarding_completed: true,
       user_goals: [],
       expanded_projects: ['p1', 'p2'],
+      projects_collapsed: true,
       pinned_threads: ['th-pin-1', 'th-pin-2'],
       keybindings: {
         ...makeBundle().desktop.keybindings,
@@ -237,6 +240,10 @@ describe('Desktop Disk Config Sync', () => {
         toggle_split_pane: 'ctrl+\\',
       },
     });
+    expect(bundleToPrefs(makeBundle()).projectsCollapsed).toBe(false);
+    expect(
+      bundleToPrefs(makeBundle({ desktop: { ...makeBundle().desktop, projects_collapsed: true } })).projectsCollapsed,
+    ).toBe(true);
     expect(bundleToPrefs(makeBundle()).closeToTray).toBe(true);
     expect(
       bundleToPrefs(makeBundle({ desktop: { ...makeBundle().desktop, close_to_tray: false } })).closeToTray,

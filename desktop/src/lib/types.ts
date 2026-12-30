@@ -852,6 +852,7 @@ export interface DesktopClientConfig {
   onboarding_completed?: boolean;
   user_goals?: string[];
   expanded_projects: string[];
+  projects_collapsed?: boolean;
   pinned_threads?: string[];
   keybindings: DesktopKeybindings;
 }

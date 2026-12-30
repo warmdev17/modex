@@ -69,4 +69,13 @@ class ExpandedProjectsTest {
             .put("p4")
         assertEquals(listOf("p1", "p3", "p4"), readExpandedProjects(raw, maxEntries = 3))
     }
+
+    @Test
+    fun projectsSectionCollapseRespectsFilterAndEmptyList() {
+        assertEquals(true, isProjectsSectionCollapsed(collapsed = true, hasActiveFilter = false, visibleProjectCount = 3))
+        assertEquals(false, isProjectsSectionCollapsed(collapsed = true, hasActiveFilter = true, visibleProjectCount = 3))
+        assertEquals(false, isProjectsSectionCollapsed(collapsed = true, hasActiveFilter = false, visibleProjectCount = 0))
+        assertEquals(false, isProjectsSectionCollapsed(collapsed = false, hasActiveFilter = false, visibleProjectCount = 3))
+        assertEquals(emptyList<String>(), collapseAllExpandedProjects())
+    }
 }

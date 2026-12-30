@@ -824,6 +824,7 @@ internal fun ChatWorkspace(
                 onClearPendingMessageJump = { pendingMessageJump = null },
             )
             val activeExpandedProjects = sessions.expandedProjects ?: ui.localExpandedProjects
+            val activeProjectsCollapsed = sessions.projectsCollapsed ?: ui.localProjectsCollapsed
             WorkspaceSidebarDrawerOverlay(
                 ui = ui,
                 draggingSidebar = { draggingSidebar },
@@ -837,6 +838,7 @@ internal fun ChatWorkspace(
                 runtime = runtime,
                 orchestratorWorkspace = orchestratorWorkspace,
                 activeExpandedProjects = activeExpandedProjects,
+                activeProjectsCollapsed = activeProjectsCollapsed,
                 queuedCountsByThread = queuedCountsByThread,
                 onDismissFocus = { dismissComposerFocus() },
                 onOpenNewChat = { ws, pid -> openNewChat(ws, pid) },
