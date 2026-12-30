@@ -598,10 +598,33 @@ async function handleHostRequest(msg) {
       case 'attach_tab': {
         const tabId = Number(params.tab_id);
         if (!Number.isInteger(tabId) || tabId <= 0) throw new Error('invalid tab_id');
+        let addedShared = false;
         if (params.auto === false) {
+          let targetTab = null;
+          try {
+            targetTab = await chrome.tabs.get(tabId);
+          } catch (err) {
+            throw new Error(formatTabError(err, tabId));
+          }
+          const tabUrl = String(targetTab.url || targetTab.pendingUrl || '');
+          if (!isControllableUrl(tabUrl)) {
+            throw new Error('restricted_url: only http and https tabs can be attached');
+          }
+          if (!isDomainAllowed(tabUrl)) {
+            throw new Error(`domain_blocked: ${extractHost(tabUrl)} is blocked by Zero-Trust guard`);
+          }
           userStoppedUntil.delete(tabId);
+          if (!sharedTabIds.has(tabId)) {
+            sharedTabIds.add(tabId);
+            addedShared = true;
+          }
         }
-        await ensureAttached(tabId, params.auto !== false);
+        try {
+          await ensureAttached(tabId, params.auto !== false);
+        } catch (err) {
+          if (addedShared) sharedTabIds.delete(tabId);
+          throw err;
+        }
         const tab = await chrome.tabs.get(tabId);
         replyOk({
           tab_id: tabId,
@@ -611,6 +634,7 @@ async function handleHostRequest(msg) {
           attached: true,
           active: Boolean(tab.active),
         });
+        scheduleTabsSnapshot();
         return;
       }
       case 'detach_tab': {
@@ -685,9 +709,10 @@ async function handleHostRequest(msg) {
         const cdpMethod = String(params.method || '').trim();
         const cdpParams = params.params && typeof params.params === 'object' ? params.params : {};
         const hideOverlay = Boolean(params.hide_overlay);
+        const allowAutoAttach = params.auto_attach !== false;
         if (!Number.isInteger(tabId) || tabId <= 0) throw new Error('invalid tab_id');
         if (!cdpMethod) throw new Error('cdp method is required');
-        await ensureAttached(tabId, true);
+        await ensureAttached(tabId, allowAutoAttach);
         if (
           cdpMethod === 'Input.dispatchMouseEvent' &&
           ['mousePressed', 'mouseReleased', 'mouseWheel'].includes(String(cdpParams.type || ''))
