@@ -259,40 +259,29 @@ async function mountControlOverlay(tabId) {
     overlayTokens.set(tabId, token);
   }
   const source = buildOverlayMountScript(token);
-  try {
-    await chrome.debugger.sendCommand({ tabId }, 'Page.enable', {});
-  } catch {
-    // Best-effort.
-  }
-  try {
-    await chrome.debugger.sendCommand({ tabId }, 'Runtime.addBinding', { name: '__modexCompanionStop' });
-  } catch {
-    // Best-effort (may already be registered).
-  }
-  try {
-    await chrome.debugger.sendCommand({ tabId }, 'Runtime.addBinding', { name: '__modexCompanionPick' });
-  } catch {
-    // Best-effort (may already be registered).
-  }
+  const tasks = [
+    chrome.debugger.sendCommand({ tabId }, 'Page.enable', {}).catch(() => {}),
+    chrome.debugger.sendCommand({ tabId }, 'Runtime.addBinding', { name: '__modexCompanionStop' }).catch(() => {}),
+    chrome.debugger.sendCommand({ tabId }, 'Runtime.addBinding', { name: '__modexCompanionPick' }).catch(() => {}),
+  ];
   if (!overlayScriptIds.has(tabId)) {
-    try {
-      const added = await chrome.debugger.sendCommand(
-        { tabId },
-        'Page.addScriptToEvaluateOnNewDocument',
-        { source },
-      );
-      if (added && added.identifier) {
-        overlayScriptIds.set(tabId, added.identifier);
-      }
-    } catch {
-      // Best-effort.
-    }
+    tasks.push(
+      chrome.debugger
+        .sendCommand({ tabId }, 'Page.addScriptToEvaluateOnNewDocument', { source })
+        .then((added) => {
+          if (added && added.identifier) {
+            overlayScriptIds.set(tabId, added.identifier);
+          }
+        })
+        .catch(() => {}),
+    );
   }
-  try {
-    await chrome.debugger.sendCommand({ tabId }, 'Runtime.evaluate', { expression: source, silent: true });
-  } catch {
-    // Best-effort; navigation script will mount once ready.
-  }
+  tasks.push(
+    chrome.debugger
+      .sendCommand({ tabId }, 'Runtime.evaluate', { expression: source, silent: true })
+      .catch(() => {}),
+  );
+  await Promise.all(tasks);
   syncOverlayHeartbeat();
 }
 
@@ -510,18 +499,18 @@ async function ensureAttached(tabId, allowAutoAttach) {
     throw new Error(formatTabError(err, tabId));
   }
   attachedTabIds.add(tabId);
-  // Best-effort console/log/network domain enable so telemetry is available immediately.
-  try {
-    await chrome.debugger.sendCommand({ tabId }, 'Runtime.enable', {});
-    await chrome.debugger.sendCommand({ tabId }, 'Log.enable', {});
-    await chrome.debugger.sendCommand({ tabId }, 'Network.enable', {
-      maxTotalBufferSize: 0,
-      maxResourceBufferSize: 0,
-    });
-  } catch {
-    // Some pages temporarily block domain enable until navigation completes.
-  }
-  await mountControlOverlay(tabId);
+  // Best-effort console/log/network domain enable + overlay mount in parallel to minimize attach latency.
+  await Promise.all([
+    chrome.debugger.sendCommand({ tabId }, 'Runtime.enable', {}).catch(() => {}),
+    chrome.debugger.sendCommand({ tabId }, 'Log.enable', {}).catch(() => {}),
+    chrome.debugger
+      .sendCommand({ tabId }, 'Network.enable', {
+        maxTotalBufferSize: 0,
+        maxResourceBufferSize: 0,
+      })
+      .catch(() => {}),
+    mountControlOverlay(tabId).catch(() => {}),
+  ]);
   updateBadge();
   scheduleTabsSnapshot();
 }
@@ -715,7 +704,7 @@ async function handleHostRequest(msg) {
         await ensureAttached(tabId, allowAutoAttach);
         if (
           cdpMethod === 'Input.dispatchMouseEvent' &&
-          ['mousePressed', 'mouseReleased', 'mouseWheel'].includes(String(cdpParams.type || ''))
+          ['mousePressed', 'mouseWheel'].includes(String(cdpParams.type || ''))
         ) {
           await withTimeout(
             chrome.debugger
