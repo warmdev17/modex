@@ -6,6 +6,26 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [v0.1.0-dev.128] - 2026-12-30
+
+### Added
+- **3-Tier Compact Turn History, Lazy Turn Activity & Full-Session Prompt Jump (Go Host, Android & Desktop):** Added `internal/historycompact`, the `"compact_history"` capability, and the read-only out-of-band `threads/turn_activity` RPC across Antigravity, Claude Code (+ subagents), Codex, and OpenCode; enabled whole-turn `view="compact"` pagination, bidirectional `turn:<N>` jump & `after_cursor` forward loading, full-session `prompt_index` (cap 500), lazy `TurnActivitySheet` (Android) / `ActivitySteps` (Desktop) with bounded caches and Retry, and 1-tap `Previous prompt` / `Ctrl+G` jumps across long sessions without manual `Load earlier` paging (`7d833ec`, `631a1c1`, `22fa4b9`).
+- **Collapsible `PROJECTS` sidebar & `Collapse all` (Android & Desktop):** Added persisted `projects_collapsed` toggling on the `PROJECTS` header (project count, active-turn spinner when hidden, auto-expand on search/filter), a trailing `Collapse all` folders action, and reordered Android `SessionsScreen` so quick-prev-chat and `PINNED` appear above `PROJECTS` for immediate access to `RECENTS` (`be78f5b`).
+- **Desktop custom auto-hiding `ModexVideoPlayer`:** Added a Catppuccin video player in `FileViewerModal` that auto-hides controls during playback (`1800ms`) and toggles controls cleanly when clicking empty video stage (`3fe393d`).
+
+### Changed
+- **Release Android `versionCode` offset bump:** Updated `.github/workflows/release.yml` `MODEX_VERSION_CODE` offset `+1071 → +1075` (`versionCode 1113` at run `#38`, upgrading cleanly over `v0.1.0-dev.127` `1108` and local `preview.4` `1112`).
+- **Desktop composer & Computer Use ergonomics:** Removed accidental `Backspace` attachment deletion (use `×` only), tightened the inline `Take Over` pill (`max-width: 420px`), and added explicit **Share & View** browser tab actions on Android & Desktop (`3fe393d`, `d6449a8`, `9d1960f`, `7bb1bd4`).
+
+### Performance
+- **Fast agent web reading (`modex-computer` & Chrome Companion `v0.2.0`):** Switched `browser_observe` to DOM-first (`include_screenshot=false` default, parallel capped JPEG when requested), introduced a zero-reflow fast DOM walk (`maxVisited=4000`, `href`, scroll telemetry, CSS `scopeQuery`) and structured `full_text=true` 14k-char reader skipping boilerplate chrome, enabled auto-snapshots on `browser_navigate`/`browser_click`/`browser_scroll`, tightened action settle waits, and parallelized extension debugger attach/overlay mount skipping redundant `mouseReleased` prepareInput (`b4c8cb1`, `f36f4d1`).
+- **Fast structural `history_revision` & compact turn payloads:** Replaced heavy full-payload hashing on Antigravity/Claude with fast structural `history_revision` and shrunk long-session initial loads to compact turn summaries plus lazy step fetching.
+
+### Fixed
+- **No auto-attach / `"started debugging"` banner on Chrome launch:** Gated passive `frameLoop` capture on `shared || attached`, honored `auto_attach=false` in Chrome Companion passive CDP, and reset `viewerCount` cleanly on disconnect (`228e297`, `faa8b42`, `9d1960f`, `7bb1bd4`).
+- **Computer Use cross-session isolation, reliable Chrome auto-release on turn end & clean Stop:** Scoped live browser preview cards strictly to the turn/thread driving Computer Use, auto-released agent-controlled Chrome tabs immediately when the driving turn finishes or interrupts (with `isThreadBusy`/`activeTurnCount` tracker-poisoning protection, `conv_*` wire-ID resolution, `4s` detach timeout, and `openerByTabId` cleanup), cleanly dismissed live cards on Stop/unfreeze, and suppressed red `panic_stop_active`/`tab_not_shared` frame errors (`9d899aa`, `789b46b`, `d6449a8`, `fbccb91`).
+- **Phantom empty-reply notes & Desktop startup reconnect banner flash:** Marked unmatched historical reconciled Antigravity subagents as `:summary:` entries, ignored subagent-only rows in Desktop empty-reply checks, and added a `2500ms` quiet-reconnect grace suppressing transient `"modex-host is unreachable"` startup flashes (`8268a75`, `3fe393d`).
+
 ## [v0.1.0-dev.127] - 2026-12-30
 
 ### Added
