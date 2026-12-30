@@ -1,16 +1,22 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
+import { ActivitySteps, LiveTurnActivity } from '../components/ActivitySteps';
 import { Composer } from '../components/Composer';
 import { ComputerViewPane } from '../components/ComputerViewPane';
 import { MessageBubble } from '../components/MessageBubble';
 import { ComputerUseTab } from '../components/settings/ComputerUseTab';
 import { stringsFor } from '../i18n/strings';
 import {
+  appendPickedElementsBlock,
   browserTabDisplayName,
   mapClientPointToNorm,
   parseBrowserStatus,
   parseBrowserTargetBlock,
   parseComputerStatus,
+  parsePickedBrowserElement,
+  resolveTurnBrowserPreviews,
+  selectBrowserPreviewFilmstrip,
+  type ComputerUseAction,
   type ComputerUseStatus,
 } from '../lib/computerUse';
 import type { ModexWSClient } from '../lib/wsClient';
@@ -604,5 +610,274 @@ describe('Computer Use desktop helpers & UI', () => {
       '',
       expect.arrayContaining([expect.objectContaining({ id: 'ext:11', title: 'Google' })]),
     );
+  });
+
+  it('deduplicates filmstrip, scopes turn previews, and renders inline preview + expanded filmstrip', () => {
+    const baseAction: ComputerUseAction = {
+      seq: 10,
+      session_id: 'ext:42',
+      actor: 'agent',
+      kind: 'click',
+      x: 500,
+      y: 300,
+      summary: 'click @e1',
+      thumbnail_base64: 'AQID',
+      timestamp_ms: 1_000,
+      tab_url: 'https://example.test/page',
+      tab_title: 'Example Page',
+      brand: 'brave',
+    };
+    const many: ComputerUseAction[] = [
+      baseAction,
+      { ...baseAction, seq: 11, timestamp_ms: 1_100 }, // adjacent dup
+      { ...baseAction, seq: 12, kind: 'navigate', summary: 'nav 2', thumbnail_base64: 'B', timestamp_ms: 1_500 },
+      { ...baseAction, seq: 13, kind: 'type', summary: 'type 3', thumbnail_base64: 'C', timestamp_ms: 2_000 },
+      { ...baseAction, seq: 14, kind: 'select', summary: 'sel 4', thumbnail_base64: 'D', timestamp_ms: 2_500 },
+      { ...baseAction, seq: 15, kind: 'fill_form', summary: 'form 5', thumbnail_base64: 'E', timestamp_ms: 3_000 },
+      { ...baseAction, seq: 16, kind: 'observe', summary: 'obs 6', thumbnail_base64: 'F', timestamp_ms: 3_500 },
+    ];
+    const strip = selectBrowserPreviewFilmstrip(many, 4);
+    expect(strip).toHaveLength(4);
+    expect(strip[0].seq).toBe(10);
+    expect(strip[3].seq).toBe(16);
+
+    const msgs = [
+      { id: 'u1', role: 'user', createdAt: 900 },
+      { id: 'a1', role: 'assistant', createdAt: 4_000, durationMs: 3_000 },
+      { id: 'u2', role: 'user', createdAt: 10_000 },
+      { id: 'a2', role: 'assistant', createdAt: 13_000, durationMs: 2_500 },
+    ];
+    const turn2Act: ComputerUseAction = {
+      ...baseAction,
+      seq: 20,
+      timestamp_ms: 11_000,
+      tab_title: 'Second Tab',
+      thumbnail_base64: 'Z',
+    };
+    const previews = resolveTurnBrowserPreviews(msgs, [...many, turn2Act], baseStatus.browser);
+    expect(previews.get('a1')?.steps).toHaveLength(4);
+    expect(previews.get('a2')?.latestAction.seq).toBe(20);
+    expect(previews.get('a2')?.title).toBe('Second Tab');
+    expect(previews.get('a2')?.host).toBe('example.test');
+
+    const onOpen = vi.fn();
+    const onTakeOver = vi.fn();
+    const onPanicStop = vi.fn();
+    const livePreview = { ...previews.get('a1')!, isLive: true };
+    const { unmount } = render(
+      <LiveTurnActivity
+        t={t}
+        tools={[]}
+        turnStartedAt={900}
+        browserPreview={livePreview}
+        onOpenComputerView={onOpen}
+        onTakeOverComputer={onTakeOver}
+        onPanicStopComputer={onPanicStop}
+      />,
+    );
+    expect(screen.getByText('Example Page')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: t.computerViewTitle }));
+    expect(onOpen).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: t.computerTakeOver }));
+    expect(onTakeOver).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: t.computerPanicStop }));
+    expect(onPanicStop).toHaveBeenCalledTimes(1);
+    unmount();
+
+    const { container } = render(
+      <ActivitySteps
+        t={t}
+        tools={[{ id: 'tool-1', kind: 'thought', title: 'Checked page', status: 'completed' }]}
+        durationMs={2_000}
+        browserPreview={previews.get('a1')!}
+        onOpenComputerView={onOpen}
+      />,
+    );
+    expect(container.querySelector('.mx-browser-summary-thumb')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /Checked page/i }));
+    expect(screen.getByText(t.computerPreviewSnapshots)).toBeTruthy();
+    expect(container.querySelectorAll('.mx-browser-filmstrip-item')).toHaveLength(4);
+  });
+
+  it('shows extension version mismatch alert and saves domain guard policy', async () => {
+    const calls: Array<{ method: string; params: unknown }> = [];
+    const mockClient = {
+      call: vi.fn(async (method: string, params: unknown) => {
+        calls.push({ method, params });
+        if (method === 'computer/status') {
+          return {
+            ...baseStatus,
+            config: {
+              ...baseStatus.config,
+              enabled: true,
+              auto_takeover_sensitive: true,
+              domain_denylist: ['*.chase.com'],
+              domain_allowlist: ['github.com'],
+            },
+            browser: {
+              internal_running: false,
+              extension_connected: true,
+              extension_clients: 1,
+              view_source: 'browser',
+              tabs: [],
+              persistent_profile: true,
+              profile_exists: false,
+              extension_version: '0.1.0',
+              expected_extension_version: '0.2.0',
+              extension_version_mismatch: true,
+            },
+          };
+        }
+        return { ok: true };
+      }),
+    } as unknown as ModexWSClient;
+
+    render(
+      <ComputerUseTab
+        t={t}
+        connected={true}
+        client={mockClient}
+        computerSupported={true}
+        onToast={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert').textContent).toContain('0.1.0');
+      expect(screen.getByRole('alert').textContent).toContain('0.2.0');
+    });
+
+    const denyInput = screen.getByLabelText(t.computerDenylistLabel) as HTMLInputElement;
+    fireEvent.change(denyInput, { target: { value: '*.chase.com, *.paypal.com' } });
+    fireEvent.click(screen.getByRole('button', { name: t.computerGuardSaveBtn }));
+    await waitFor(() => {
+      expect(calls).toContainEqual({
+        method: 'computer/config/set',
+        params: {
+          domain_denylist: ['*.chase.com', '*.paypal.com'],
+          domain_allowlist: ['github.com'],
+        },
+      });
+    });
+
+    fireEvent.click(screen.getByRole('switch', { name: t.computerAutoTakeoverLabel }));
+    await waitFor(() => {
+      expect(calls).toContainEqual({
+        method: 'computer/config/set',
+        params: { auto_takeover_sensitive: false },
+      });
+    });
+  });
+
+  it('parses picked elements alongside browser targets and triggers pick without Take Over', () => {
+    const el = parsePickedBrowserElement({
+      id: 'pick-9',
+      tab_id: 'ext:55',
+      tag: 'button',
+      role: 'button',
+      name: 'Deploy now',
+      selector: '#deploy-btn',
+      text_excerpt: 'Deploy now',
+      x: 240,
+      y: 180,
+      width: 120,
+      height: 44,
+      thumbnail_base64: 'AQID',
+    });
+    expect(el).not.toBeNull();
+    const combined =
+      `${appendPickedElementsBlock('Turn this green @tab:ext-55-app', [el!])}\n\n[Modex Browser Target]\n` +
+      `- @tab:ext-55-app -> tab_id=ext:55 source=extension brand=chrome title="App" url=https://app.test`;
+    const parsed = parseBrowserTargetBlock(combined);
+    expect(parsed.cleanText).toBe('Turn this green');
+    expect(parsed.tabs).toHaveLength(1);
+    expect(parsed.pickedElements).toHaveLength(1);
+    expect(parsed.pickedElements[0].selector).toBe('#deploy-btn');
+
+    const onlyPicked = parseBrowserTargetBlock(appendPickedElementsBlock('Fix padding', [el!]));
+    expect(onlyPicked.cleanText).toBe('Fix padding');
+    expect(onlyPicked.tabs).toHaveLength(0);
+    expect(onlyPicked.pickedElements).toHaveLength(1);
+
+    const onPick = vi.fn().mockResolvedValue(null);
+    const onInput = vi.fn().mockResolvedValue(null);
+    render(
+      <ComputerViewPane
+        t={t}
+        open={true}
+        connected={true}
+        widthPct={45}
+        maximized={false}
+        status={{
+          ...baseStatus,
+          config: { ...baseStatus.config, enabled: true },
+          browser: {
+            internal_running: false,
+            extension_connected: true,
+            extension_clients: 1,
+            active_tab_id: 'ext:55',
+            view_source: 'browser',
+            persistent_profile: true,
+            profile_exists: false,
+            tabs: [
+              {
+                id: 'ext:55',
+                source: 'extension',
+                brand: 'chrome',
+                slug: 'ext-55-app',
+                marker: '@tab:ext-55-app',
+                title: 'App',
+                url: 'https://app.test',
+                shared: true,
+                attached: true,
+                active: true,
+              },
+            ],
+          },
+        }}
+        frame={{
+          seq: 1,
+          session_id: 'ext:55',
+          mime_type: 'image/jpeg',
+          width: 1280,
+          height: 720,
+          data_base64: 'AQID',
+          byte_size: 3,
+          timestamp_ms: 1,
+        }}
+        busy={false}
+        error=""
+        browserTakeover={false}
+        onStartSandbox={vi.fn().mockResolvedValue(null)}
+        onStopSandbox={vi.fn().mockResolvedValue(null)}
+        onLaunchApp={vi.fn().mockResolvedValue(null)}
+        onSetTakeover={vi.fn().mockResolvedValue(null)}
+        onPanicStop={vi.fn().mockResolvedValue(null)}
+        onSendInput={onInput}
+        onClipboardGet={vi.fn().mockResolvedValue('')}
+        onClipboardSet={vi.fn().mockResolvedValue(true)}
+        onPickElement={onPick}
+        onOpenSettings={vi.fn()}
+        onToggleMaximize={vi.fn()}
+        onClosePane={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: t.computerPickElement }));
+    const img = screen.getByAltText(t.computerViewTitle) as HTMLImageElement;
+    vi.spyOn(img, 'getBoundingClientRect').mockReturnValue({
+      x: 0,
+      y: 0,
+      left: 0,
+      top: 0,
+      right: 1000,
+      bottom: 500,
+      width: 1000,
+      height: 500,
+      toJSON: () => ({}),
+    });
+    fireEvent.click(img, { clientX: 250, clientY: 250 });
+    expect(onPick).toHaveBeenCalledWith(250, 500, 'ext:55');
+    expect(onInput).not.toHaveBeenCalled();
   });
 });

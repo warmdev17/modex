@@ -300,6 +300,8 @@ internal data class ChatPaneEmptyAndActivityConfig(
     val onOpenAgentActivity: (() -> Unit)? = null,
     val liveWork: ChatEntry? = null,
     val liveWorkAction: String? = null,
+    val browserPreview: TurnBrowserPreviewState? = null,
+    val turnBrowserPreviews: Map<String, TurnBrowserPreviewState> = emptyMap(),
 )
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -815,6 +817,7 @@ internal fun ChatPane(
                         is TranscriptDisplayItem.TurnSummary -> {
                             TurnSummaryRow(
                                 summary = item,
+                                browserPreview = emptyAndActivity.turnBrowserPreviews[item.turnKey],
                                 onOpenTurnActivity = {
                                     emptyAndActivity.onOpenTurnActivity?.invoke(
                                         TurnActivityTarget(item.turnKey, item.focusStepKey, item.turnId),
@@ -830,28 +833,36 @@ internal fun ChatPane(
                                 turnId = item.turnId,
                             )
                             val canOpen = item.hasSteps && item.turnKey.isNotBlank() && emptyAndActivity.onOpenTurnActivity != null
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.Top,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Box(Modifier.weight(1f)) {
-                                    LiveTurnActivityRow(
-                                        action = emptyAndActivity.liveWorkAction.orEmpty(),
-                                        work = workEntry,
-                                        onOpenTurnActivity = if (canOpen) {
-                                            {
-                                                emptyAndActivity.onOpenTurnActivity?.invoke(
-                                                    TurnActivityTarget(item.turnKey, item.focusStepKey, item.turnId),
-                                                )
-                                            }
-                                        } else null,
-                                    )
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.Top,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Box(Modifier.weight(1f)) {
+                                        LiveTurnActivityRow(
+                                            action = emptyAndActivity.liveWorkAction.orEmpty(),
+                                            work = workEntry,
+                                            onOpenTurnActivity = if (canOpen) {
+                                                {
+                                                    emptyAndActivity.onOpenTurnActivity?.invoke(
+                                                        TurnActivityTarget(item.turnKey, item.focusStepKey, item.turnId),
+                                                    )
+                                                }
+                                            } else null,
+                                        )
+                                    }
+                                    if (emptyAndActivity.runningAgents > 0 && emptyAndActivity.onOpenAgentActivity != null) {
+                                        LiveTurnAgentActivityPill(
+                                            running = emptyAndActivity.runningAgents,
+                                            onClick = emptyAndActivity.onOpenAgentActivity,
+                                        )
+                                    }
                                 }
-                                if (emptyAndActivity.runningAgents > 0 && emptyAndActivity.onOpenAgentActivity != null) {
-                                    LiveTurnAgentActivityPill(
-                                        running = emptyAndActivity.runningAgents,
-                                        onClick = emptyAndActivity.onOpenAgentActivity,
+                                emptyAndActivity.browserPreview?.let { preview ->
+                                    ChatInlineBrowserPreviewCard(
+                                        preview = preview,
+                                        modifier = Modifier.padding(top = 6.dp),
                                     )
                                 }
                             }

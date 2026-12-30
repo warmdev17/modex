@@ -289,6 +289,95 @@ func MCPToolDefinitions() []mcpToolDef {
 				"additionalProperties": false,
 			},
 		},
+		{
+			Name:        "browser_network",
+			Description: "Read up to 50 recent sanitized network requests captured from a browser tab (method, URL with secret query params redacted, status, timing, error text; never headers or bodies).",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"tab_id":       map[string]any{"type": "string"},
+					"failed_only":  map[string]any{"type": "boolean", "default": false},
+					"url_contains": map[string]any{"type": "string"},
+					"limit":        map[string]any{"type": "integer", "minimum": 1, "maximum": 50, "default": 50},
+				},
+				"additionalProperties": false,
+			},
+		},
+		{
+			Name:        "browser_wait",
+			Description: "Wait for visible text, a CSS selector, a URL substring, and/or document readyState on a browser tab (default timeout 5000ms, max 15000ms).",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"tab_id":       map[string]any{"type": "string"},
+					"text":         map[string]any{"type": "string"},
+					"selector":     map[string]any{"type": "string"},
+					"url_contains": map[string]any{"type": "string"},
+					"ready_state":  map[string]any{"type": "string", "enum": []string{"interactive", "complete"}},
+					"timeout_ms":   map[string]any{"type": "integer", "minimum": 100, "maximum": 15000, "default": 5000},
+				},
+				"additionalProperties": false,
+			},
+		},
+		{
+			Name:        "browser_select",
+			Description: "Select one or more <option> entries on a native <select> element referenced by @eN from browser_observe.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"tab_id": map[string]any{"type": "string"},
+					"ref":    map[string]any{"type": "string"},
+					"values": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+					"labels": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+				},
+				"required":             []string{"ref"},
+				"additionalProperties": false,
+			},
+		},
+		{
+			Name:        "browser_fill_form",
+			Description: "Fill 1..20 form fields (text inputs, textareas, checkboxes/radios) in a single turn and optionally click submit_ref.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"tab_id": map[string]any{"type": "string"},
+					"fields": map[string]any{
+						"type":     "array",
+						"minItems": 1,
+						"maxItems": 20,
+						"items": map[string]any{
+							"type": "object",
+							"properties": map[string]any{
+								"ref":   map[string]any{"type": "string"},
+								"text":  map[string]any{"type": "string"},
+								"value": map[string]any{"type": "string"},
+								"clear": map[string]any{"type": "boolean"},
+								"check": map[string]any{"type": "boolean"},
+							},
+							"required":             []string{"ref"},
+							"additionalProperties": false,
+						},
+					},
+					"submit_ref": map[string]any{"type": "string"},
+				},
+				"required":             []string{"fields"},
+				"additionalProperties": false,
+			},
+		},
+		{
+			Name:        "browser_upload",
+			Description: "Attach 1..10 regular files strictly inside the active workspace root to an <input type=\"file\"> referenced by @eN.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"tab_id": map[string]any{"type": "string"},
+					"ref":    map[string]any{"type": "string"},
+					"files":  map[string]any{"type": "array", "minItems": 1, "maxItems": 10, "items": map[string]any{"type": "string"}},
+				},
+				"required":             []string{"ref", "files"},
+				"additionalProperties": false,
+			},
+		},
 	}
 }
 
@@ -584,6 +673,51 @@ func callMCPTool(ctx context.Context, client IPCClient, name string, rawArgs jso
 	case "browser_console":
 		var out map[string]any
 		if err := client.Call(ctx, "browser_console", args, &out); err != nil {
+			return errResult(err.Error())
+		}
+		return textResult(out)
+
+	case "browser_network":
+		var out map[string]any
+		if err := client.Call(ctx, "browser_network", args, &out); err != nil {
+			return errResult(err.Error())
+		}
+		return textResult(out)
+
+	case "browser_wait":
+		var out BrowserWaitResult
+		if err := client.Call(ctx, "browser_wait", args, &out); err != nil {
+			return errResult(err.Error())
+		}
+		return textResult(out)
+
+	case "browser_select":
+		var out BrowserSelectResult
+		if err := client.Call(ctx, "browser_select", args, &out); err != nil {
+			return errResult(err.Error())
+		}
+		return textResult(out)
+
+	case "browser_fill_form":
+		var out BrowserFillFormResult
+		if err := client.Call(ctx, "browser_fill_form", args, &out); err != nil {
+			return errResult(err.Error())
+		}
+		if out.OpenedTabID != "" {
+			return textResult(map[string]any{
+				"result":           out,
+				"opened_tab_id":    out.OpenedTabID,
+				"opened_tab_url":   out.OpenedTabURL,
+				"opened_tab_title": out.OpenedTabTitle,
+				"active_tab":       out.OpenedTabID,
+				"next_action":      fmt.Sprintf("Form submit opened a new tab (%s). Active tab switched to %s — call browser_observe with tab_id=%q next.", out.OpenedTabID, out.OpenedTabID, out.OpenedTabID),
+			})
+		}
+		return textResult(out)
+
+	case "browser_upload":
+		var out BrowserUploadResult
+		if err := client.Call(ctx, "browser_upload", args, &out); err != nil {
 			return errResult(err.Error())
 		}
 		return textResult(out)

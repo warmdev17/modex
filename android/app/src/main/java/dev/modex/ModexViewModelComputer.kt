@@ -201,6 +201,33 @@ internal class ComputerUseController(
         uiState = uiState.copy(frame = null)
     }
 
+    fun pickBrowserElement(nx: Int, ny: Int, tabId: String = "") {
+        if (!isConnected() || !isSupported()) return
+        val params = JSONObject()
+            .put("x", nx.coerceIn(0, 1000))
+            .put("y", ny.coerceIn(0, 1000))
+            .apply {
+                if (tabId.isNotBlank()) put("tab_id", tabId)
+            }
+        val id = onRequest("computer/browser/pick", params, "computer") ?: return
+        pending[id] = "computer/browser/pick"
+        uiState = uiState.copy(pickingElement = true, error = "")
+    }
+
+    fun removePickedElement(id: String) {
+        uiState = uiState.copy(pickedElements = uiState.pickedElements.filterNot { it.id == id })
+    }
+
+    fun clearPickedElements() {
+        if (uiState.pickedElements.isEmpty()) return
+        uiState = uiState.copy(pickedElements = emptyList())
+    }
+
+    private fun upsertPickedElement(el: PickedBrowserElement): List<PickedBrowserElement> {
+        val filtered = uiState.pickedElements.filterNot { it.id == el.id || (it.tabId == el.tabId && it.selector == el.selector) }
+        return (filtered + el).takeLast(4)
+    }
+
     fun dismissTakeoverAlert() {
         uiState = uiState.copy(takeoverAlert = null)
     }
@@ -209,7 +236,7 @@ internal class ComputerUseController(
         pending.remove(id)
         if (frame.has("error")) {
             val msg = frame.optJSONObject("error")?.optString("message").orEmpty().ifBlank { "Request failed" }
-            uiState = uiState.copy(loading = false, busy = false, error = msg)
+            uiState = uiState.copy(loading = false, busy = false, pickingElement = false, error = msg)
             return
         }
         val res = frame.optJSONObject("result")
@@ -229,6 +256,8 @@ internal class ComputerUseController(
                         lastClipboardText = uiState.lastClipboardText,
                         browserConnectNotice = uiState.browserConnectNotice,
                         mcpRegisterNotice = uiState.mcpRegisterNotice,
+                        pickedElements = uiState.pickedElements,
+                        pickingElement = uiState.pickingElement,
                     )
                 } else {
                     uiState = uiState.copy(loading = false, busy = false)
@@ -368,6 +397,14 @@ internal class ComputerUseController(
                     browser = if (brObj != null) parseBrowserStatus(brObj) else uiState.browser,
                 )
             }
+            "computer/browser/pick" -> {
+                val el = parsePickedBrowserElement(res?.optJSONObject("element"))
+                uiState = uiState.copy(
+                    pickingElement = false,
+                    error = "",
+                    pickedElements = if (el != null) upsertPickedElement(el) else uiState.pickedElements,
+                )
+            }
             "computer/mcp/register" -> {
                 val updatedAgents = parseComputerMcpAgents(res?.optJSONArray("agents"))
                 val target = res?.optString("agent").orEmpty().ifBlank { "all" }
@@ -427,6 +464,13 @@ internal class ComputerUseController(
             "computer/takeover_required" -> {
                 val alert = parseComputerTakeoverAlert(params) ?: return
                 uiState = uiState.copy(takeoverAlert = alert)
+            }
+            "computer/element_picked" -> {
+                val el = parsePickedBrowserElement(params) ?: return
+                uiState = uiState.copy(
+                    pickingElement = false,
+                    pickedElements = upsertPickedElement(el),
+                )
             }
             "computer/tabs/updated" -> {
                 val br = parseBrowserStatus(params)

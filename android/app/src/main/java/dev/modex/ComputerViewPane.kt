@@ -99,6 +99,7 @@ internal fun ComputerViewPane(
     var showLaunchSheet by rememberSaveable { mutableStateOf(false) }
     var showStopSheet by rememberSaveable { mutableStateOf(false) }
     var showControlsSheet by rememberSaveable { mutableStateOf(false) }
+    var pickMode by remember(isBrowserMode, activeTab?.id) { mutableStateOf(false) }
     var launchUrl by rememberSaveable { mutableStateOf("") }
     var browserUrl by rememberSaveable { mutableStateOf("") }
     var typeText by rememberSaveable { mutableStateOf("") }
@@ -594,6 +595,29 @@ internal fun ComputerViewPane(
                                 maxLines = 1,
                             )
                         }
+                        if (isBrowserMode) {
+                            FilledTonalButton(
+                                onClick = { pickMode = !pickMode },
+                                enabled = bindings.connected && !state.pickingElement && isLive,
+                                shape = CircleShape,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                                colors = if (pickMode) {
+                                    ButtonDefaults.filledTonalButtonColors(
+                                        containerColor = palette.accent,
+                                        contentColor = palette.onAccent,
+                                    )
+                                } else {
+                                    ButtonDefaults.filledTonalButtonColors()
+                                },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
+                                Text(
+                                    if (state.pickingElement) tr("Picking…", "Đang chọn…")
+                                    else tr("Pick", "Chọn"),
+                                    maxLines = 1,
+                                )
+                            }
+                        }
                         FilledTonalButton(
                             onClick = { showKeyboard = !showKeyboard },
                             shape = CircleShape,
@@ -742,10 +766,10 @@ internal fun ComputerViewPane(
                             )
                         }
                     }
-                    .pointerInput(isTakeover, session?.width, session?.height, viewSize, zoom, pan) {
+                    .pointerInput(isTakeover, pickMode, isBrowserMode, activeTab?.id, session?.width, session?.height, viewSize, zoom, pan) {
                         detectTapGestures(
                             onTap = { pos ->
-                                if (!isTakeover) return@detectTapGestures
+                                if (!isTakeover && !(pickMode && isBrowserMode)) return@detectTapGestures
                                 val centerX = viewSize.width * 0.5f
                                 val centerY = viewSize.height * 0.5f
                                 val localX = (pos.x - centerX - pan.x) / zoom + centerX
@@ -759,6 +783,11 @@ internal fun ComputerViewPane(
                                     frameHeight = state.frame?.height ?: session?.height ?: 720,
                                 ) ?: return@detectTapGestures
                                 tapMarker = pos
+                                if (pickMode && isBrowserMode) {
+                                    pickMode = false
+                                    bindings.onPickBrowserElement(norm.first, norm.second, activeTab?.id.orEmpty())
+                                    return@detectTapGestures
+                                }
                                 bindings.onSendInput(
                                     JSONObject()
                                         .put("kind", "click")
@@ -925,6 +954,47 @@ internal fun ComputerViewPane(
                                     center = marker,
                                     style = Stroke(width = 4f),
                                 )
+                            }
+                        }
+                        if (isBrowserMode && (pickMode || state.pickingElement || state.pickedElements.isNotEmpty())) {
+                            Row(
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .padding(top = 10.dp, start = 12.dp, end = 12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (pickMode || state.pickingElement) {
+                                    ModexGlassCard(shape = CircleShape, baseColor = palette.mantle) {
+                                        Text(
+                                            if (state.pickingElement) {
+                                                tr("Inspecting element…", "Đang soi phần tử…")
+                                            } else {
+                                                tr("Tap an element to attach", "Chạm vào phần tử để gắn vào prompt")
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = palette.accent,
+                                            maxLines = 1,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                        )
+                                    }
+                                } else {
+                                    FilledTonalButton(
+                                        onClick = onBack,
+                                        shape = CircleShape,
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                                        modifier = Modifier.heightIn(min = 38.dp),
+                                    ) {
+                                        Text(
+                                            tr(
+                                                "${state.pickedElements.size} picked · Use in Chat",
+                                                "${state.pickedElements.size} đã chọn · Dùng trong chat",
+                                            ),
+                                            maxLines = 1,
+                                            style = MaterialTheme.typography.labelSmall,
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

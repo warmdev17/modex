@@ -7,6 +7,8 @@ const DEBUGGER_PROTOCOL_VERSION = '1.3';
 const DEFAULT_SETTINGS = {
   allowTabListing: true,
   autoAttachOnTarget: true,
+  domainDenylist: [],
+  domainAllowlist: [],
 };
 
 let nativePort = null;
@@ -17,6 +19,88 @@ let reconnectDelayMs = 1000;
 let snapshotTimer = null;
 let settings = { ...DEFAULT_SETTINGS };
 let detectedBrand = 'chrome';
+let expectedExtensionVersion = '';
+let hostDenylist = [];
+let hostAllowlist = [];
+
+function normalizeDomainPatterns(list) {
+  if (!Array.isArray(list)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const raw of list) {
+    let s = String(raw || '').trim().toLowerCase();
+    if (!s || s === '*' || s === '*.') continue;
+    if (s.includes('://')) {
+      try {
+        s = new URL(s).hostname.toLowerCase();
+      } catch {
+        continue;
+      }
+    } else {
+      s = s.split(/[/?#]/)[0];
+      if (!s.includes(']')) s = s.split(':')[0];
+    }
+    s = s.replace(/^\.+|\.+$/g, '');
+    let wildcard = false;
+    if (s.startsWith('*.')) {
+      wildcard = true;
+      s = s.slice(2).replace(/^\.+|\.+$/g, '');
+    }
+    if (!s || !s.includes('.') || /[\s*@\\]/.test(s)) continue;
+    const pat = wildcard ? `*.${s}` : s;
+    if (!seen.has(pat)) {
+      seen.add(pat);
+      out.push(pat);
+      if (out.length >= 100) break;
+    }
+  }
+  return out;
+}
+
+function matchDomainPattern(host, pattern) {
+  const h = String(host || '').trim().toLowerCase().replace(/^\.+|\.+$/g, '');
+  const p = String(pattern || '').trim().toLowerCase().replace(/^\.+|\.+$/g, '');
+  if (!h || !p) return false;
+  if (p.startsWith('*.')) {
+    const base = p.slice(2);
+    return h === base || h.endsWith(`.${base}`);
+  }
+  return h === p;
+}
+
+function effectiveDenylist() {
+  return normalizeDomainPatterns([...hostDenylist, ...(settings.domainDenylist || [])]);
+}
+
+function effectiveAllowlist() {
+  const local = normalizeDomainPatterns(settings.domainAllowlist || []);
+  return local.length > 0 ? local : normalizeDomainPatterns(hostAllowlist);
+}
+
+function extractHost(rawUrl) {
+  try {
+    const u = new URL(String(rawUrl || ''));
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
+    return u.hostname.toLowerCase().replace(/^\.+|\.+$/g, '');
+  } catch {
+    return '';
+  }
+}
+
+function isDomainAllowed(rawUrl) {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed || trimmed.toLowerCase() === 'about:blank') return true;
+  const host = extractHost(trimmed);
+  if (!host) return true;
+  for (const pat of effectiveDenylist()) {
+    if (matchDomainPattern(host, pat)) return false;
+  }
+  const allow = effectiveAllowlist();
+  if (allow.length > 0) {
+    return allow.some((pat) => matchDomainPattern(host, pat));
+  }
+  return true;
+}
 
 async function detectBrowserBrand() {
   try {
@@ -54,9 +138,72 @@ const overlayTokens = new Map();
 const overlayScriptIds = new Map();
 const userStoppedUntil = new Map();
 const openerByTabId = new Map();
+const pendingNetwork = new Map();
+const MAX_PENDING_NETWORK = 200;
 const USER_STOP_COOLDOWN_MS = 15000;
 const OVERLAY_HEARTBEAT_MS = 4000;
 let overlayHeartbeatTimer = null;
+
+const SENSITIVE_QUERY_KEYS = new Set([
+  'token', 'access_token', 'id_token', 'refresh_token',
+  'api_key', 'apikey', 'key', 'secret',
+  'password', 'passwd', 'code', 'auth',
+  'sig', 'signature', 'session', 'jwt',
+]);
+
+function isSensitiveQueryKey(k) {
+  const low = String(k || '').trim().toLowerCase();
+  if (SENSITIVE_QUERY_KEYS.has(low)) return true;
+  return (
+    low.includes('token') ||
+    low.includes('secret') ||
+    low.includes('password') ||
+    low.includes('apikey') ||
+    low.includes('api_key')
+  );
+}
+
+function sanitizeNetworkUrl(raw) {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return '';
+  const low = trimmed.toLowerCase();
+  if (
+    low.startsWith('data:') ||
+    low.startsWith('blob:') ||
+    low.startsWith('chrome-extension:') ||
+    low.startsWith('about:')
+  ) {
+    return '';
+  }
+  try {
+    const u = new URL(trimmed);
+    u.username = '';
+    u.password = '';
+    let changed = false;
+    for (const key of Array.from(u.searchParams.keys())) {
+      if (isSensitiveQueryKey(key)) {
+        const count = u.searchParams.getAll(key).length;
+        u.searchParams.delete(key);
+        for (let i = 0; i < count; i++) u.searchParams.append(key, '[REDACTED]');
+        changed = true;
+      }
+    }
+    let out = u.toString();
+    if (changed) {
+      out = out.replace(/%5BREDACTED%5D/gi, '[REDACTED]');
+    }
+    return out.slice(0, 512);
+  } catch {
+    return trimmed.slice(0, 512);
+  }
+}
+
+function prunePendingNetworkForTab(tabId) {
+  const prefix = `${tabId}:`;
+  for (const key of Array.from(pendingNetwork.keys())) {
+    if (key.startsWith(prefix)) pendingNetwork.delete(key);
+  }
+}
 
 function formatTabError(err, tabId) {
   const msg = String(err && err.message ? err.message : err);
@@ -119,6 +266,11 @@ async function mountControlOverlay(tabId) {
   }
   try {
     await chrome.debugger.sendCommand({ tabId }, 'Runtime.addBinding', { name: '__modexCompanionStop' });
+  } catch {
+    // Best-effort (may already be registered).
+  }
+  try {
+    await chrome.debugger.sendCommand({ tabId }, 'Runtime.addBinding', { name: '__modexCompanionPick' });
   } catch {
     // Best-effort (may already be registered).
   }
@@ -222,6 +374,8 @@ async function loadSettings() {
     settings = {
       allowTabListing: stored.allowTabListing !== false,
       autoAttachOnTarget: stored.autoAttachOnTarget !== false,
+      domainDenylist: normalizeDomainPatterns(stored.domainDenylist),
+      domainAllowlist: normalizeDomainPatterns(stored.domainAllowlist),
     };
   } catch {
     settings = { ...DEFAULT_SETTINGS };
@@ -230,8 +384,25 @@ async function loadSettings() {
 }
 
 async function saveSettings(patch) {
-  settings = { ...settings, ...patch };
+  const next = { ...settings, ...patch };
+  if (patch && 'domainDenylist' in patch) {
+    next.domainDenylist = normalizeDomainPatterns(patch.domainDenylist);
+  }
+  if (patch && 'domainAllowlist' in patch) {
+    next.domainAllowlist = normalizeDomainPatterns(patch.domainAllowlist);
+  }
+  settings = next;
   await chrome.storage.local.set(settings);
+  for (const tabId of Array.from(attachedTabIds)) {
+    try {
+      const tab = await chrome.tabs.get(tabId);
+      if (!isDomainAllowed(tab.url || '')) {
+        await detachTab(tabId, 'domain_blocked');
+      }
+    } catch {
+      // Ignore closed tabs.
+    }
+  }
   scheduleTabsSnapshot();
 }
 
@@ -273,6 +444,7 @@ async function buildTabsList() {
     const isShared = sharedTabIds.has(tab.id);
     const isAttached = attachedTabIds.has(tab.id);
     const tabUrl = String(tab.url || tab.pendingUrl || '');
+    if (isControllableUrl(tabUrl) && !isDomainAllowed(tabUrl)) continue;
     if (!isShared && !isAttached) {
       if (!settings.allowTabListing) continue;
       if (!isControllableUrl(tabUrl)) continue;
@@ -308,6 +480,16 @@ function scheduleTabsSnapshot() {
 }
 
 async function ensureAttached(tabId, allowAutoAttach) {
+  let currentTab = null;
+  try {
+    currentTab = await chrome.tabs.get(tabId);
+  } catch (err) {
+    throw new Error(formatTabError(err, tabId));
+  }
+  if (isControllableUrl(currentTab.url || '') && !isDomainAllowed(currentTab.url || '')) {
+    await detachTab(tabId, 'domain_blocked');
+    throw new Error(`domain_blocked: ${extractHost(currentTab.url || '')} is blocked by Zero-Trust guard`);
+  }
   if (attachedTabIds.has(tabId)) return;
   if (!sharedTabIds.has(tabId)) {
     const stoppedUntil = userStoppedUntil.get(tabId) || 0;
@@ -317,13 +499,7 @@ async function ensureAttached(tabId, allowAutoAttach) {
     if (!allowAutoAttach || !settings.autoAttachOnTarget) {
       throw new Error('tab_not_shared: click the Modex extension icon to share this tab first');
     }
-    let tab;
-    try {
-      tab = await chrome.tabs.get(tabId);
-    } catch (err) {
-      throw new Error(formatTabError(err, tabId));
-    }
-    if (!isControllableUrl(tab.url || '')) {
+    if (!isControllableUrl(currentTab.url || '')) {
       throw new Error('restricted_url: only http and https tabs can be attached');
     }
     sharedTabIds.add(tabId);
@@ -334,10 +510,14 @@ async function ensureAttached(tabId, allowAutoAttach) {
     throw new Error(formatTabError(err, tabId));
   }
   attachedTabIds.add(tabId);
-  // Best-effort console/log domain enable so browser_console captures runtime errors immediately.
+  // Best-effort console/log/network domain enable so telemetry is available immediately.
   try {
     await chrome.debugger.sendCommand({ tabId }, 'Runtime.enable', {});
     await chrome.debugger.sendCommand({ tabId }, 'Log.enable', {});
+    await chrome.debugger.sendCommand({ tabId }, 'Network.enable', {
+      maxTotalBufferSize: 0,
+      maxResourceBufferSize: 0,
+    });
   } catch {
     // Some pages temporarily block domain enable until navigation completes.
   }
@@ -348,6 +528,7 @@ async function ensureAttached(tabId, allowAutoAttach) {
 
 async function detachTab(tabId, reason = '') {
   sharedTabIds.delete(tabId);
+  prunePendingNetworkForTab(tabId);
   if (!attachedTabIds.has(tabId)) {
     overlayTokens.delete(tabId);
     overlayScriptIds.delete(tabId);
@@ -380,6 +561,7 @@ async function detachAllTabs() {
   attachedTabIds.clear();
   overlayTokens.clear();
   overlayScriptIds.clear();
+  pendingNetwork.clear();
   syncOverlayHeartbeat();
   await Promise.all(
     ids.map(async (tabId) => {
@@ -448,6 +630,9 @@ async function handleHostRequest(msg) {
         if (url !== 'about:blank' && !isControllableUrl(url)) {
           throw new Error('invalid_url: only http and https URLs are allowed');
         }
+        if (url !== 'about:blank' && !isDomainAllowed(url)) {
+          throw new Error(`domain_blocked: ${extractHost(url)} is blocked by Zero-Trust guard`);
+        }
         const tab = await chrome.tabs.create({ url, active: params.active !== false });
         if (typeof tab.id === 'number') {
           sharedTabIds.add(tab.id);
@@ -477,6 +662,22 @@ async function handleHostRequest(msg) {
         await detachTab(tabId);
         await chrome.tabs.remove(tabId);
         replyOk({ closed: true });
+        return;
+      }
+      case 'set_takeover': {
+        const tabId = Number(params.tab_id);
+        const active = Boolean(params.active);
+        const reason = String(params.reason || '');
+        if (!Number.isInteger(tabId) || tabId <= 0) throw new Error('invalid tab_id');
+        if (attachedTabIds.has(tabId)) {
+          await chrome.debugger
+            .sendCommand({ tabId }, 'Runtime.evaluate', {
+              expression: buildOverlayTakeoverScript(active, reason),
+              silent: true,
+            })
+            .catch(() => {});
+        }
+        replyOk({ ok: true, active });
         return;
       }
       case 'cdp': {
@@ -556,7 +757,37 @@ function connectNativeHost() {
 
     port.onMessage.addListener((msg) => {
       if (!msg || typeof msg !== 'object') return;
-      if (msg.type === 'pong') return;
+      if (msg.type === 'pong') {
+        if (typeof msg.expected_extension_version === 'string') {
+          expectedExtensionVersion = msg.expected_extension_version.trim();
+        }
+        if (Array.isArray(msg.domain_denylist)) {
+          hostDenylist = normalizeDomainPatterns(msg.domain_denylist);
+        }
+        if (Array.isArray(msg.domain_allowlist)) {
+          hostAllowlist = normalizeDomainPatterns(msg.domain_allowlist);
+        }
+        scheduleTabsSnapshot();
+        return;
+      }
+      if (msg.type === 'policy_sync') {
+        if (Array.isArray(msg.domain_denylist)) {
+          hostDenylist = normalizeDomainPatterns(msg.domain_denylist);
+        }
+        if (Array.isArray(msg.domain_allowlist)) {
+          hostAllowlist = normalizeDomainPatterns(msg.domain_allowlist);
+        }
+        for (const tabId of Array.from(attachedTabIds)) {
+          chrome.tabs.get(tabId).then((tab) => {
+            if (!isDomainAllowed(tab.url || '')) {
+              return detachTab(tabId, 'domain_blocked');
+            }
+            return null;
+          }).catch(() => {});
+        }
+        scheduleTabsSnapshot();
+        return;
+      }
       if (typeof msg.id === 'number' && typeof msg.method === 'string') {
         handleHostRequest(msg);
       }
@@ -601,6 +832,33 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     }
     return;
   }
+  if (method === 'Runtime.bindingCalled' && params && params.name === '__modexCompanionPick') {
+    const expected = overlayTokens.get(tabId);
+    if (!expected) return;
+    let data = null;
+    try { data = JSON.parse(String(params.payload || '')); } catch { return; }
+    if (!data || typeof data !== 'object' || data.token !== expected) return;
+    chrome.tabs.get(tabId).then((tab) => {
+      if (isControllableUrl(tab.url || '') && !isDomainAllowed(tab.url || '')) return;
+      sendNative({
+        type: 'element_picked',
+        tab_id: tabId,
+        tag: String(data.tag || '').toLowerCase().slice(0, 32),
+        role: String(data.role || '').slice(0, 32),
+        name: String(data.name || '').slice(0, 120),
+        selector: String(data.selector || '').slice(0, 240),
+        text_excerpt: String(data.text_excerpt || '').slice(0, 160),
+        px: Number(data.px) || 0,
+        py: Number(data.py) || 0,
+        pw: Math.max(1, Number(data.pw) || 1),
+        ph: Math.max(1, Number(data.ph) || 1),
+        vw: Math.max(1, Number(data.vw) || 1280),
+        vh: Math.max(1, Number(data.vh) || 720),
+        timestamp_ms: Date.now(),
+      });
+    }).catch(() => {});
+    return;
+  }
   if (method === 'Runtime.consoleAPICalled') {
     const args = Array.isArray(params && params.args) ? params.args : [];
     const text = args
@@ -626,6 +884,90 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
       url: String(params.entry.url || ''),
       timestamp_ms: Date.now(),
     });
+  } else if (method === 'Network.requestWillBeSent' && params && params.requestId && params.request) {
+    const cleanUrl = sanitizeNetworkUrl(params.request.url);
+    if (!cleanUrl) return;
+    if (pendingNetwork.size >= MAX_PENDING_NETWORK) {
+      const oldest = pendingNetwork.keys().next().value;
+      if (oldest !== undefined) pendingNetwork.delete(oldest);
+    }
+    pendingNetwork.set(`${tabId}:${params.requestId}`, {
+      tabId,
+      requestId: String(params.requestId),
+      httpMethod: String(params.request.method || 'GET').toUpperCase(),
+      url: cleanUrl,
+      resourceType: String(params.type || ''),
+      startMs: Date.now(),
+      status: 0,
+      statusText: '',
+      mimeType: '',
+    });
+  } else if (method === 'Network.responseReceived' && params && params.requestId && params.response) {
+    const key = `${tabId}:${params.requestId}`;
+    const pend = pendingNetwork.get(key);
+    const cleanUrl = (pend && pend.url) || sanitizeNetworkUrl(params.response.url);
+    if (!cleanUrl) return;
+    const status = Number(params.response.status) || 0;
+    const statusText = String(params.response.statusText || '').slice(0, 64);
+    const mimeType = String(params.response.mimeType || '').slice(0, 96);
+    const resourceType = String((pend && pend.resourceType) || params.type || '');
+    const httpMethod = String((pend && pend.httpMethod) || '');
+    if (pend) {
+      pend.status = status;
+      pend.statusText = statusText;
+      pend.mimeType = mimeType;
+      pend.resourceType = resourceType;
+    }
+    sendNative({
+      type: 'network_event',
+      tab_id: tabId,
+      request_id: String(params.requestId),
+      http_method: httpMethod,
+      url: cleanUrl,
+      resource_type: resourceType,
+      status,
+      status_text: statusText,
+      mime_type: mimeType,
+      timestamp_ms: Date.now(),
+    });
+  } else if (method === 'Network.loadingFinished' && params && params.requestId) {
+    const key = `${tabId}:${params.requestId}`;
+    const pend = pendingNetwork.get(key);
+    pendingNetwork.delete(key);
+    if (!pend || !pend.url) return;
+    sendNative({
+      type: 'network_event',
+      tab_id: tabId,
+      request_id: pend.requestId,
+      http_method: pend.httpMethod,
+      url: pend.url,
+      resource_type: pend.resourceType,
+      status: pend.status,
+      status_text: pend.statusText,
+      mime_type: pend.mimeType,
+      duration_ms: Math.max(0, Date.now() - pend.startMs),
+      timestamp_ms: Date.now(),
+    });
+  } else if (method === 'Network.loadingFailed' && params && params.requestId) {
+    const key = `${tabId}:${params.requestId}`;
+    const pend = pendingNetwork.get(key);
+    pendingNetwork.delete(key);
+    if (!pend || !pend.url) return;
+    sendNative({
+      type: 'network_event',
+      tab_id: tabId,
+      request_id: pend.requestId,
+      http_method: pend.httpMethod,
+      url: pend.url,
+      resource_type: String(pend.resourceType || params.type || ''),
+      status: pend.status,
+      status_text: pend.statusText,
+      mime_type: pend.mimeType,
+      duration_ms: Math.max(0, Date.now() - pend.startMs),
+      failed: true,
+      error_text: String(params.errorText || '').slice(0, 160),
+      timestamp_ms: Date.now(),
+    });
   }
 });
 
@@ -636,6 +978,7 @@ chrome.debugger.onDetach.addListener((source, reason) => {
   sharedTabIds.delete(tabId);
   overlayTokens.delete(tabId);
   overlayScriptIds.delete(tabId);
+  prunePendingNetworkForTab(tabId);
   syncOverlayHeartbeat();
   updateBadge();
   sendNative({ type: 'detached', tab_id: tabId, reason: String(reason || '') });
@@ -652,6 +995,9 @@ chrome.tabs.onCreated.addListener((tab) => {
     openerByTabId.set(tab.id, tab.openerTabId);
     sharedTabIds.add(tab.id);
     const tabUrl = String(tab.pendingUrl || tab.url || '');
+    if (isControllableUrl(tabUrl) && !isDomainAllowed(tabUrl)) {
+      return;
+    }
     sendNative({
       type: 'tab_opened',
       tab_id: tab.id,
@@ -678,6 +1024,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   overlayScriptIds.delete(tabId);
   userStoppedUntil.delete(tabId);
   openerByTabId.delete(tabId);
+  prunePendingNetworkForTab(tabId);
   syncOverlayHeartbeat();
   updateBadge();
   sendNative({
@@ -690,12 +1037,16 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   pushTabsSnapshot().catch(() => {});
 });
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+  const curUrl = String(changeInfo.url || (tab && (tab.url || tab.pendingUrl)) || '');
+  if (curUrl && isControllableUrl(curUrl) && !isDomainAllowed(curUrl) && (attachedTabIds.has(tabId) || sharedTabIds.has(tabId))) {
+    detachTab(tabId, 'domain_blocked').catch(() => {});
+    return;
+  }
   if (changeInfo.status === 'complete' && attachedTabIds.has(tabId)) {
     mountControlOverlay(tabId).catch(() => {});
   }
   if (openerByTabId.has(tabId)) {
-    const curUrl = String(changeInfo.url || (tab && (tab.url || tab.pendingUrl)) || '');
-    if (changeInfo.url && isControllableUrl(curUrl)) {
+    if (changeInfo.url && isControllableUrl(curUrl) && isDomainAllowed(curUrl)) {
       sendNative({
         type: 'tab_opened',
         tab_id: tabId,
@@ -746,23 +1097,59 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
             attachedTabIds.delete(tabId);
           }
         }
+        const curVersion = chrome.runtime.getManifest().version;
+        const activeUrl = activeTab ? String(activeTab.url || '') : '';
+        const activeHost = extractHost(activeUrl);
         sendResponse({
           ok: true,
           connected,
           lastError,
+          version: curVersion,
+          expectedExtensionVersion,
+          versionMismatch: Boolean(expectedExtensionVersion && curVersion !== expectedExtensionVersion),
+          domainDenylist: effectiveDenylist(),
+          domainAllowlist: settings.domainAllowlist || [],
           settings,
           activeTab: activeTab
             ? {
                 tab_id: activeTab.id,
                 title: String(activeTab.title || '').slice(0, 80),
-                url: String(activeTab.url || ''),
-                controllable: isControllableUrl(activeTab.url || ''),
+                url: activeUrl,
+                host: activeHost,
+                blocked: Boolean(activeHost && !isDomainAllowed(activeUrl)),
+                controllable: isControllableUrl(activeUrl),
                 shared: sharedTabIds.has(activeTab.id),
                 attached: attachedTabIds.has(activeTab.id),
               }
             : null,
           sharedTabs,
         });
+        return;
+      }
+      case 'toggle_block_host': {
+        const host = String(msg.host || '').trim().toLowerCase();
+        const block = Boolean(msg.block);
+        if (!host) {
+          sendResponse({ ok: false, error: 'invalid host' });
+          return;
+        }
+        let nextLocal = [...(settings.domainDenylist || [])];
+        if (block) {
+          if (!nextLocal.includes(host)) nextLocal.push(host);
+        } else {
+          nextLocal = nextLocal.filter((p) => !matchDomainPattern(host, p));
+          hostDenylist = hostDenylist.filter((p) => !matchDomainPattern(host, p));
+        }
+        await saveSettings({ domainDenylist: nextLocal });
+        sendResponse({ ok: true, domainDenylist: effectiveDenylist() });
+        return;
+      }
+      case 'update_domain_lists': {
+        const patch = {};
+        if (Array.isArray(msg.domainDenylist)) patch.domainDenylist = msg.domainDenylist;
+        if (Array.isArray(msg.domainAllowlist)) patch.domainAllowlist = msg.domainAllowlist;
+        await saveSettings(patch);
+        sendResponse({ ok: true, domainDenylist: effectiveDenylist(), domainAllowlist: settings.domainAllowlist || [] });
         return;
       }
       case 'toggle_share_active': {
@@ -778,6 +1165,33 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
           sharedTabIds.add(tabId);
           await ensureAttached(tabId, true);
         }
+        sendResponse({ ok: true });
+        return;
+      }
+      case 'start_element_picker': {
+        const tabId = Number(msg.tab_id);
+        if (!Number.isInteger(tabId) || tabId <= 0) {
+          sendResponse({ ok: false, error: 'invalid tab_id' });
+          return;
+        }
+        const tab = await chrome.tabs.get(tabId);
+        const tabUrl = String(tab.url || '');
+        if (!isControllableUrl(tabUrl)) {
+          sendResponse({ ok: false, error: 'restricted_url: only http and https tabs support element picking' });
+          return;
+        }
+        if (!isDomainAllowed(tabUrl)) {
+          sendResponse({ ok: false, error: `domain_blocked: ${extractHost(tabUrl)} is blocked by Zero-Trust guard` });
+          return;
+        }
+        userStoppedUntil.delete(tabId);
+        sharedTabIds.add(tabId);
+        await ensureAttached(tabId, true);
+        await mountControlOverlay(tabId);
+        await chrome.debugger.sendCommand({ tabId }, 'Runtime.evaluate', {
+          expression: buildOverlayStartPickerScript(overlayTokens.get(tabId)),
+          silent: true,
+        });
         sendResponse({ ok: true });
         return;
       }

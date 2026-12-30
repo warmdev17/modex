@@ -81,7 +81,7 @@ func injectBrowserTabReferences(mgr *computeruse.Manager, raw json.RawMessage) j
 			b.WriteString("\n\n")
 		}
 		b.WriteString("[Modex Browser Target]\n")
-		b.WriteString("The user tagged these live browser tab(s). Use Modex browser MCP tools (browser_observe, browser_click, browser_type, browser_key, browser_scroll, browser_navigate, browser_console) targeting the exact tab_id below:\n")
+		b.WriteString("The user tagged these live browser tab(s). Use Modex browser MCP tools (browser_observe, browser_click, browser_type, browser_key, browser_scroll, browser_navigate, browser_wait, browser_select, browser_fill_form, browser_upload, browser_console, browser_network) targeting the exact tab_id below:\n")
 		b.WriteString("If a click opens a new tab, follow the returned opened_tab_id (or call browser_tabs).\n")
 		for _, t := range tabs {
 			brand := computeruse.NormalizeBrowserBrand(t.Brand)
@@ -446,6 +446,24 @@ func handleComputerCommand(ctx context.Context, mgr *computeruse.Manager, cmd br
 			return nil, err
 		}
 		return mgr.ConnectBrowser(ctx, p.BrowserID)
+
+	case "computer/browser/pick":
+		var p struct {
+			TabID string `json:"tab_id,omitempty"`
+			X     *int   `json:"x"`
+			Y     *int   `json:"y"`
+		}
+		if err := decodeStrictJSONObject(cmd.Params, &p, "computer/browser/pick"); err != nil {
+			return nil, err
+		}
+		if p.X == nil || p.Y == nil {
+			return nil, errors.New("x and y are required")
+		}
+		el, err := mgr.PickBrowserElement(ctx, p.TabID, *p.X, *p.Y)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"element": el}, nil
 
 	case "computer/mcp/register":
 		var p struct {

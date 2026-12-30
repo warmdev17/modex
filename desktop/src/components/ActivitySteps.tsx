@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Loader2 } from 'lucide-react';
+import { BrowserBrandIcon } from './icons/BrandIcons';
 import { ChatGlyph } from './icons/ChatGlyph';
 import type { Dict } from '../i18n/strings';
+import type { TurnBrowserPreviewState } from '../lib/computerUse';
 import { renderHighlightedText } from '../lib/highlightMatches';
 import { DEFAULT_VISIBLE_FINISHED_SUBAGENTS, formatWorkDuration } from '../lib/parsers';
 import { findNormalizedMatchRanges } from '../lib/searchNormalize';
@@ -16,6 +18,33 @@ interface ActivityStepsProps {
   streaming?: boolean;
   searchQuery?: string;
   searchActive?: boolean;
+  browserPreview?: TurnBrowserPreviewState | null;
+  onOpenComputerView?: () => void;
+}
+
+function compactBrowserStepLabel(kind: string): string {
+  switch (kind.toLowerCase()) {
+    case 'observe':
+      return 'Observe';
+    case 'click':
+      return 'Click';
+    case 'type':
+      return 'Type';
+    case 'key':
+      return 'Key';
+    case 'scroll':
+      return 'Scroll';
+    case 'navigate':
+      return 'Navigate';
+    case 'select':
+      return 'Select';
+    case 'fill_form':
+      return 'Form';
+    case 'upload':
+      return 'Upload';
+    default:
+      return kind ? kind[0].toUpperCase() + kind.slice(1) : 'Step';
+  }
 }
 
 interface TurnActivityTimelineProps {
@@ -378,6 +407,8 @@ export function ActivitySteps({
   streaming,
   searchQuery = '',
   searchActive = false,
+  browserPreview = null,
+  onOpenComputerView,
 }: ActivityStepsProps) {
   const [expanded, setExpanded] = useState(false);
   const trimmedSearchQuery = searchQuery.trim();
@@ -464,6 +495,17 @@ export function ActivitySteps({
         <span className="tabular" style={{ fontSize: 11, color: 'var(--mx-subtext)', opacity: 0.72, flexShrink: 0 }}>
           {tools.length}
         </span>
+        {browserPreview && (browserPreview.steps[browserPreview.steps.length - 1]?.thumbnail_base64 || browserPreview.latestAction.thumbnail_base64) && (
+          <span className="mx-browser-summary-thumb" aria-hidden="true">
+            <img
+              src={`data:image/jpeg;base64,${browserPreview.steps[browserPreview.steps.length - 1]?.thumbnail_base64 || browserPreview.latestAction.thumbnail_base64}`}
+              alt=""
+            />
+            <span className="mx-browser-summary-brand">
+              <BrowserBrandIcon brand={browserPreview.brand} size={11} />
+            </span>
+          </span>
+        )}
         {expanded ? (
           <ChatGlyph name="chevronDown" size={13} style={{ flexShrink: 0, color: 'var(--mx-subtext)' }} />
         ) : (
@@ -473,6 +515,46 @@ export function ActivitySteps({
 
       <div className={`mx-steps-collapse ${expanded ? 'open' : ''}`} aria-hidden={!expanded}>
         <div className="mx-steps-collapse-inner">
+          {expanded && browserPreview && browserPreview.steps.length > 0 && (
+            <div className="mx-browser-filmstrip-wrap">
+              <div className="mx-browser-filmstrip-head">
+                <BrowserBrandIcon brand={browserPreview.brand} size={13} />
+                <span>{t.computerPreviewSnapshots}</span>
+                {onOpenComputerView && (
+                  <button
+                    type="button"
+                    className="mx-browser-filmstrip-open"
+                    onClick={onOpenComputerView}
+                  >
+                    {t.computerPreviewOpen}
+                  </button>
+                )}
+              </div>
+              <div className="mx-browser-filmstrip" role="list" aria-label={t.computerPreviewSnapshots}>
+                {browserPreview.steps.map((step, idx) => (
+                  <button
+                    key={step.seq}
+                    type="button"
+                    className="mx-browser-filmstrip-item"
+                    onClick={onOpenComputerView}
+                    aria-label={`${idx + 1}. ${compactBrowserStepLabel(step.kind)}: ${step.summary}`}
+                  >
+                    <div className="mx-browser-filmstrip-img">
+                      {step.thumbnail_base64 && (
+                        <img
+                          src={`data:image/jpeg;base64,${step.thumbnail_base64}`}
+                          alt={step.summary}
+                        />
+                      )}
+                      <span className="mx-browser-filmstrip-badge">{idx + 1}</span>
+                    </div>
+                    <span className="mx-browser-filmstrip-kind">{compactBrowserStepLabel(step.kind)}</span>
+                    <span className="mx-browser-filmstrip-summary">{step.summary || browserPreview.host}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
           {expanded && (
             <TurnActivityTimeline
               t={t}
@@ -494,6 +576,10 @@ interface LiveTurnActivityProps {
   turnStartedAt?: number;
   stoppingTurn?: boolean;
   turnKey?: string;
+  browserPreview?: TurnBrowserPreviewState | null;
+  onOpenComputerView?: () => void;
+  onTakeOverComputer?: () => void;
+  onPanicStopComputer?: () => void;
 }
 
 export function LiveTurnActivity({
@@ -503,6 +589,10 @@ export function LiveTurnActivity({
   turnStartedAt = 0,
   stoppingTurn = false,
   turnKey = '',
+  browserPreview = null,
+  onOpenComputerView,
+  onTakeOverComputer,
+  onPanicStopComputer,
 }: LiveTurnActivityProps) {
   const [expanded, setExpanded] = useState(false);
   const [elapsedMs, setElapsedMs] = useState(0);
@@ -587,6 +677,79 @@ export function LiveTurnActivity({
               </div>
             )}
           </div>
+        </div>
+      )}
+
+      {browserPreview && (
+        <div className="mx-browser-inline-card" role="region" aria-label={browserPreview.title}>
+          <button
+            type="button"
+            className="mx-browser-inline-head"
+            onClick={onOpenComputerView}
+            disabled={!onOpenComputerView}
+          >
+            <BrowserBrandIcon brand={browserPreview.brand} size={15} />
+            <span className="mx-browser-inline-meta">
+              <span className="mx-browser-inline-title">{browserPreview.title}</span>
+              {browserPreview.host && <span className="mx-browser-inline-host">{browserPreview.host}</span>}
+            </span>
+            <span
+              className={`mx-browser-live-pill${browserPreview.isFrozen ? ' frozen' : browserPreview.isTakeover ? ' takeover' : ''}`}
+            >
+              <span className="mx-browser-live-dot" aria-hidden="true" />
+              <span>
+                {browserPreview.isFrozen
+                  ? t.computerStateFrozen
+                  : browserPreview.isTakeover
+                    ? t.computerStateTakeover
+                    : t.computerPreviewLive}
+              </span>
+            </span>
+          </button>
+
+          <button
+            type="button"
+            className="mx-browser-inline-viewport"
+            onClick={onOpenComputerView}
+            disabled={!onOpenComputerView}
+            aria-label={t.computerViewTitle}
+          >
+            {browserPreview.liveFrame?.data_base64 || browserPreview.latestAction.thumbnail_base64 ? (
+              <img
+                src={`data:image/jpeg;base64,${browserPreview.liveFrame?.data_base64 || browserPreview.latestAction.thumbnail_base64}`}
+                alt={browserPreview.summary || browserPreview.title}
+              />
+            ) : (
+              <span style={{ fontSize: 12 }}>{t.computerPreviewWaiting}</span>
+            )}
+            {browserPreview.summary && (
+              <span className="mx-browser-inline-caption">{browserPreview.summary}</span>
+            )}
+          </button>
+
+          {(onTakeOverComputer || onPanicStopComputer) && (
+            <div className="mx-browser-inline-actions">
+              {onTakeOverComputer && (
+                <button
+                  type="button"
+                  className="mx-btn mx-btn-sm mx-btn-primary"
+                  style={{ flex: 1 }}
+                  onClick={onTakeOverComputer}
+                >
+                  <span>{t.computerTakeOver}</span>
+                </button>
+              )}
+              {onPanicStopComputer && (
+                <button
+                  type="button"
+                  className="mx-btn mx-btn-sm mx-btn-danger"
+                  onClick={onPanicStopComputer}
+                >
+                  <span>{t.computerPanicStop}</span>
+                </button>
+              )}
+            </div>
+          )}
         </div>
       )}
     </div>

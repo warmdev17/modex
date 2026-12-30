@@ -46,6 +46,89 @@ export interface TaggedBrowserTab {
   marker: string;
 }
 
+export interface PickedBrowserElement {
+  id: string;
+  tab_id: string;
+  tab_title?: string;
+  tab_url?: string;
+  brand?: string;
+  tag: string;
+  role?: string;
+  name?: string;
+  selector: string;
+  text_excerpt?: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  thumbnail_base64?: string;
+  timestamp_ms?: number;
+}
+
+export function pickedElementDisplayLabel(el: PickedBrowserElement): string {
+  const cleanName = (el.name || '').trim();
+  if (cleanName) return `<${el.tag}> ${cleanName}`;
+  const cleanSel = (el.selector || '').trim();
+  return cleanSel ? `<${el.tag}> ${cleanSel}` : `<${el.tag}>`;
+}
+
+export function parsePickedBrowserElement(raw: unknown): PickedBrowserElement | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const o = raw as Record<string, unknown>;
+  const selector = typeof o.selector === 'string' ? o.selector.trim() : '';
+  const tag = typeof o.tag === 'string' ? o.tag.trim().toLowerCase() : '';
+  if (!selector && !tag) return null;
+  const tabId = typeof o.tab_id === 'string' ? o.tab_id.trim() : '';
+  const id = typeof o.id === 'string' && o.id.trim() ? o.id.trim() : `pick-${tabId}-${selector}`;
+  return {
+    id,
+    tab_id: tabId,
+    tab_title: typeof o.tab_title === 'string' ? o.tab_title.trim() : undefined,
+    tab_url: typeof o.tab_url === 'string' ? o.tab_url.trim() : undefined,
+    brand: typeof o.brand === 'string' ? o.brand.trim() : undefined,
+    tag: tag || 'el',
+    role: typeof o.role === 'string' ? o.role.trim() : undefined,
+    name: typeof o.name === 'string' ? o.name.trim() : undefined,
+    selector: selector || tag || 'el',
+    text_excerpt: typeof o.text_excerpt === 'string' ? o.text_excerpt.trim() : undefined,
+    x: typeof o.x === 'number' ? Math.round(o.x) : 0,
+    y: typeof o.y === 'number' ? Math.round(o.y) : 0,
+    width: typeof o.width === 'number' ? Math.round(o.width) : 0,
+    height: typeof o.height === 'number' ? Math.round(o.height) : 0,
+    thumbnail_base64: typeof o.thumbnail_base64 === 'string' ? o.thumbnail_base64.trim() : undefined,
+    timestamp_ms: typeof o.timestamp_ms === 'number' ? o.timestamp_ms : undefined,
+  };
+}
+
+export function formatPickedElementsBlock(elements: PickedBrowserElement[]): string {
+  if (!elements.length) return '';
+  const lines = [
+    '[Modex Picked Element]',
+    'The user picked these DOM element(s) from the live browser tab(s). Target the exact selector(s) below:',
+  ];
+  for (const el of elements) {
+    const parts = [
+      `- tab_id=${el.tab_id || 'unknown'}`,
+      `tag=${el.tag || 'el'}`,
+    ];
+    if (el.role) parts.push(`role=${el.role}`);
+    parts.push(`selector=${JSON.stringify(el.selector || '')}`);
+    parts.push(`name=${JSON.stringify(el.name || '')}`);
+    parts.push(`coords=${el.x},${el.y}`);
+    parts.push(`size=${el.width}x${el.height}`);
+    if (el.text_excerpt) parts.push(`text=${JSON.stringify(el.text_excerpt.slice(0, 120))}`);
+    lines.push(parts.join(' '));
+  }
+  return lines.join('\n');
+}
+
+export function appendPickedElementsBlock(text: string, elements: PickedBrowserElement[]): string {
+  if (!elements.length) return text;
+  const block = formatPickedElementsBlock(elements);
+  const trimmed = text.trimEnd();
+  return trimmed ? `${trimmed}\n\n${block}` : block;
+}
+
 export function compactBrowserHost(url?: string): string {
   const raw = (url || '').trim();
   if (!raw) return '';
@@ -75,40 +158,102 @@ function unquoteTargetTitle(rawQuoted: string): string {
   }
 }
 
-const BROWSER_TARGET_BLOCK_RE = /\r?\n*\[Modex Browser Target\]\r?\n([\s\S]*)$/;
+const BROWSER_TARGET_BLOCK_RE = /\r?\n*\[Modex Browser Target\]\r?\n([\s\S]*?)(?=\r?\n*\[Modex Picked Element\]\r?\n|$)/g;
+const PICKED_ELEMENT_BLOCK_RE = /\r?\n*\[Modex Picked Element\]\r?\n([\s\S]*?)(?=\r?\n*\[Modex Browser Target\]\r?\n|$)/g;
 const BROWSER_TARGET_LINE_RE =
   /^- (@tab:[^\s]+)\s*->\s*tab_id=([^\s]+)\s+source=([^\s]+)(?:\s+brand=([^\s]+))?\s+title=("(?:\\.|[^"\\])*")\s+url=(\S*)/gm;
+const PICKED_ELEMENT_LINE_RE =
+  /^- tab_id=([^\s]+)\s+tag=([^\s]+)(?:\s+role=([^\s]+))?\s+selector=("(?:\\.|[^"\\])*")\s+name=("(?:\\.|[^"\\])*")\s+coords=(-?\d+),(-?\d+)\s+size=(\d+)x(\d+)(?:\s+text=("(?:\\.|[^"\\])*"))?/gm;
 
 function escapeRegexLiteral(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-export function parseBrowserTargetBlock(rawText: string): { cleanText: string; tabs: TaggedBrowserTab[] } {
-  if (!rawText || !rawText.includes('[Modex Browser Target]')) {
-    return { cleanText: rawText, tabs: [] };
+export function parseBrowserTargetBlock(rawText: string): {
+  cleanText: string;
+  tabs: TaggedBrowserTab[];
+  pickedElements: PickedBrowserElement[];
+} {
+  const hasTarget = rawText.includes('[Modex Browser Target]');
+  const hasPicked = rawText.includes('[Modex Picked Element]');
+  if (!rawText || (!hasTarget && !hasPicked)) {
+    return { cleanText: rawText, tabs: [], pickedElements: [] };
   }
-  const match = BROWSER_TARGET_BLOCK_RE.exec(rawText);
-  if (!match) {
-    return { cleanText: rawText, tabs: [] };
-  }
-  const blockBody = match[1] || '';
+  let working = rawText;
   const tabs: TaggedBrowserTab[] = [];
-  BROWSER_TARGET_LINE_RE.lastIndex = 0;
-  let lineMatch: RegExpExecArray | null;
-  while ((lineMatch = BROWSER_TARGET_LINE_RE.exec(blockBody)) !== null) {
-    const marker = lineMatch[1];
-    const tabId = lineMatch[2];
-    const source = lineMatch[3];
-    const explicitBrand = (lineMatch[4] || '').trim().toLowerCase();
-    const brand = explicitBrand || (source === 'extension' ? 'chrome' : 'internal');
-    const title = unquoteTargetTitle(lineMatch[5]);
-    const url = lineMatch[6];
-    tabs.push({ tabId, source, brand, title, url, marker });
+  const pickedElements: PickedBrowserElement[] = [];
+
+  if (hasTarget) {
+    BROWSER_TARGET_BLOCK_RE.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = BROWSER_TARGET_BLOCK_RE.exec(working)) !== null) {
+      const blockBody = match[1] || '';
+      BROWSER_TARGET_LINE_RE.lastIndex = 0;
+      let lineMatch: RegExpExecArray | null;
+      while ((lineMatch = BROWSER_TARGET_LINE_RE.exec(blockBody)) !== null) {
+        const marker = lineMatch[1];
+        const tabId = lineMatch[2];
+        const source = lineMatch[3];
+        const explicitBrand = (lineMatch[4] || '').trim().toLowerCase();
+        const brand = explicitBrand || (source === 'extension' ? 'chrome' : 'internal');
+        const title = unquoteTargetTitle(lineMatch[5]);
+        const url = lineMatch[6];
+        tabs.push({ tabId, source, brand, title, url, marker });
+      }
+    }
+    if (tabs.length > 0) {
+      BROWSER_TARGET_BLOCK_RE.lastIndex = 0;
+      working = working.replace(BROWSER_TARGET_BLOCK_RE, '');
+    }
   }
-  if (tabs.length === 0) {
-    return { cleanText: rawText, tabs: [] };
+
+  if (hasPicked) {
+    PICKED_ELEMENT_BLOCK_RE.lastIndex = 0;
+    let bIdx = 0;
+    let match: RegExpExecArray | null;
+    while ((match = PICKED_ELEMENT_BLOCK_RE.exec(working)) !== null) {
+      const blockBody = match[1] || '';
+      PICKED_ELEMENT_LINE_RE.lastIndex = 0;
+      let lIdx = 0;
+      let lineMatch: RegExpExecArray | null;
+      while ((lineMatch = PICKED_ELEMENT_LINE_RE.exec(blockBody)) !== null) {
+        const tabId = lineMatch[1];
+        const tag = lineMatch[2];
+        const role = lineMatch[3] || undefined;
+        const selector = unquoteTargetTitle(lineMatch[4]);
+        const name = unquoteTargetTitle(lineMatch[5]);
+        const x = Number.parseInt(lineMatch[6], 10) || 0;
+        const y = Number.parseInt(lineMatch[7], 10) || 0;
+        const width = Number.parseInt(lineMatch[8], 10) || 0;
+        const height = Number.parseInt(lineMatch[9], 10) || 0;
+        const text_excerpt = lineMatch[10] ? unquoteTargetTitle(lineMatch[10]) : undefined;
+        pickedElements.push({
+          id: `parsed-${bIdx}-${lIdx}-${selector}`,
+          tab_id: tabId,
+          tag,
+          role,
+          name,
+          selector,
+          text_excerpt,
+          x,
+          y,
+          width,
+          height,
+        });
+        lIdx += 1;
+      }
+      bIdx += 1;
+    }
+    if (pickedElements.length > 0) {
+      PICKED_ELEMENT_BLOCK_RE.lastIndex = 0;
+      working = working.replace(PICKED_ELEMENT_BLOCK_RE, '');
+    }
   }
-  let cleanText = rawText.slice(0, match.index);
+
+  if (tabs.length === 0 && pickedElements.length === 0) {
+    return { cleanText: rawText, tabs: [], pickedElements: [] };
+  }
+  let cleanText = working;
   for (const tab of tabs) {
     if (!tab.marker) continue;
     const markerRe = new RegExp(`(^|\\s)${escapeRegexLiteral(tab.marker)}(?=\\s|$)`, 'g');
@@ -119,7 +264,7 @@ export function parseBrowserTargetBlock(rawText: string): { cleanText: string; t
     return offset === 0 || str[offset - 1] === '\n' ? '' : ws;
   });
   cleanText = cleanText.replace(/ {2,}/g, ' ').trim();
-  return { cleanText, tabs };
+  return { cleanText, tabs, pickedElements };
 }
 
 export interface BrowserStatus {
@@ -135,6 +280,9 @@ export interface BrowserStatus {
   extension_install_cmd?: string;
   installed_browsers?: InstalledBrowser[];
   chrome_web_store_url?: string;
+  extension_version?: string;
+  expected_extension_version?: string;
+  extension_version_mismatch?: boolean;
 }
 
 export function browserBrandLabel(brand?: string, source?: BrowserSource): string {
@@ -175,6 +323,9 @@ export interface ComputerUseConfig {
   max_frame_bytes: number;
   persistent_browser_profile?: boolean;
   browser_extension_enabled?: boolean;
+  domain_denylist?: string[];
+  domain_allowlist?: string[];
+  auto_takeover_sensitive?: boolean;
 }
 
 export interface ComputerUseConfigPatch {
@@ -191,6 +342,9 @@ export interface ComputerUseConfigPatch {
   max_frame_bytes?: number;
   persistent_browser_profile?: boolean;
   browser_extension_enabled?: boolean;
+  domain_denylist?: string[];
+  domain_allowlist?: string[];
+  auto_takeover_sensitive?: boolean;
 }
 
 export interface ComputerUseToolCheck {
@@ -258,6 +412,169 @@ export interface ComputerUseAction {
   summary: string;
   thumbnail_base64?: string;
   timestamp_ms: number;
+  opened_tab_id?: string;
+  tab_url?: string;
+  tab_title?: string;
+  brand?: string;
+}
+
+export interface TurnBrowserPreviewState {
+  latestAction: ComputerUseAction;
+  steps: ComputerUseAction[];
+  liveFrame?: ComputerUseFrame | null;
+  isLive?: boolean;
+  isTakeover?: boolean;
+  isFrozen?: boolean;
+  title: string;
+  host: string;
+  brand: string;
+  summary: string;
+}
+
+export function isBrowserPreviewAction(act: ComputerUseAction): boolean {
+  return (
+    act.session_id.startsWith('ext:') ||
+    act.session_id.startsWith('int:') ||
+    Boolean(act.tab_url) ||
+    Boolean(act.tab_title) ||
+    Boolean(act.brand)
+  );
+}
+
+export function selectBrowserPreviewFilmstrip(
+  actions: readonly ComputerUseAction[],
+  maxSteps = 4,
+): ComputerUseAction[] {
+  if (maxSteps <= 0) return [];
+  const withThumbs = actions
+    .filter((a) => isBrowserPreviewAction(a) && Boolean(a.thumbnail_base64?.trim()))
+    .sort((a, b) => a.timestamp_ms - b.timestamp_ms);
+  if (withThumbs.length === 0) return [];
+  const deduped: ComputerUseAction[] = [];
+  for (const act of withThumbs) {
+    const prev = deduped[deduped.length - 1];
+    if (
+      prev &&
+      prev.session_id === act.session_id &&
+      prev.kind === act.kind &&
+      (prev.tab_url ?? '') === (act.tab_url ?? '') &&
+      prev.summary === act.summary &&
+      (prev.thumbnail_base64 ?? '') === (act.thumbnail_base64 ?? '')
+    ) {
+      continue;
+    }
+    deduped.push(act);
+  }
+  if (deduped.length <= maxSteps) return deduped;
+  if (maxSteps === 1) return [deduped[deduped.length - 1]];
+  const lastIdx = deduped.length - 1;
+  const picked: ComputerUseAction[] = [];
+  const seenSeq = new Set<number>();
+  for (let i = 0; i < maxSteps; i++) {
+    const idx = Math.max(0, Math.min(lastIdx, Math.round((i * lastIdx) / (maxSteps - 1))));
+    const item = deduped[idx];
+    if (!seenSeq.has(item.seq)) {
+      seenSeq.add(item.seq);
+      picked.push(item);
+    }
+  }
+  return picked;
+}
+
+function buildBrowserPreviewState(
+  matched: readonly ComputerUseAction[],
+  browser?: BrowserStatus | null,
+  liveFrame?: ComputerUseFrame | null,
+  isLive = false,
+  isTakeover = false,
+  isFrozen = false,
+): TurnBrowserPreviewState | null {
+  const filmstrip = selectBrowserPreviewFilmstrip(matched, 4);
+  const latest = matched[matched.length - 1];
+  if (!latest) return null;
+  const tab = browser?.tabs?.find((t) => t.id === latest.session_id);
+  const rawUrl = (latest.tab_url || tab?.url || '').trim();
+  const title = browserTabDisplayName(latest.tab_title || tab?.title || '', rawUrl, latest.session_id);
+  const brand =
+    (latest.brand || '').trim() ||
+    (tab?.brand || '').trim() ||
+    (latest.session_id.startsWith('ext:') ? 'chrome' : 'internal');
+  return {
+    latestAction: latest,
+    steps: filmstrip,
+    liveFrame: liveFrame ?? null,
+    isLive,
+    isTakeover,
+    isFrozen,
+    title,
+    host: compactBrowserHost(rawUrl),
+    brand,
+    summary: latest.summary,
+  };
+}
+
+export function resolveTurnBrowserPreviews(
+  messages: ReadonlyArray<{ id: string; role: string; createdAt: number; durationMs?: number; streaming?: boolean }>,
+  actions: readonly ComputerUseAction[],
+  browser?: BrowserStatus | null,
+): Map<string, TurnBrowserPreviewState> {
+  const out = new Map<string, TurnBrowserPreviewState>();
+  if (messages.length === 0 || actions.length === 0) return out;
+  const browserActions = actions
+    .filter((a) => isBrowserPreviewAction(a) && Boolean(a.thumbnail_base64?.trim()))
+    .sort((a, b) => a.timestamp_ms - b.timestamp_ms);
+  if (browserActions.length === 0) return out;
+
+  for (let i = 0; i < messages.length; i++) {
+    const msg = messages[i];
+    if (msg.role !== 'assistant') continue;
+    let prevUserAt: number | null = null;
+    for (let j = i - 1; j >= 0; j--) {
+      if (messages[j].role === 'user') {
+        prevUserAt = messages[j].createdAt;
+        break;
+      }
+    }
+    let nextUserAt: number | null = null;
+    for (let j = i + 1; j < messages.length; j++) {
+      if (messages[j].role === 'user') {
+        nextUserAt = messages[j].createdAt;
+        break;
+      }
+    }
+    const startMs = prevUserAt ?? (msg.createdAt - (msg.durationMs ?? 0));
+    if (!Number.isFinite(startMs) || startMs <= 0) continue;
+    const upperMs =
+      nextUserAt !== null
+        ? nextUserAt - 1
+        : msg.streaming
+          ? Number.MAX_SAFE_INTEGER
+          : Math.max(msg.createdAt, startMs + (msg.durationMs ?? 0)) + 5000;
+    const matched = browserActions.filter((a) => a.timestamp_ms >= startMs && a.timestamp_ms <= upperMs);
+    const preview = buildBrowserPreviewState(matched, browser);
+    if (preview) out.set(msg.id, preview);
+  }
+  return out;
+}
+
+export function resolveLiveBrowserPreview(
+  status: ComputerUseStatus | null,
+  frame: ComputerUseFrame | null,
+  recentActions: readonly ComputerUseAction[],
+  turnStartedAt: number,
+): TurnBrowserPreviewState | null {
+  if (!turnStartedAt || turnStartedAt <= 0) return null;
+  const matched = recentActions
+    .filter((a) => isBrowserPreviewAction(a) && a.timestamp_ms >= turnStartedAt)
+    .sort((a, b) => a.timestamp_ms - b.timestamp_ms);
+  if (matched.length === 0) return null;
+  const activeFrame =
+    frame && (frame.session_id.startsWith('ext:') || frame.session_id.startsWith('int:')) ? frame : null;
+  const latest = matched[matched.length - 1];
+  const chosenFrame = activeFrame && activeFrame.session_id === latest.session_id ? activeFrame : activeFrame;
+  const isTakeover = status?.session?.state === 'takeover';
+  const isFrozen = status?.session?.state === 'frozen';
+  return buildBrowserPreviewState(matched, status?.browser, chosenFrame, true, isTakeover, isFrozen);
 }
 
 export interface ComputerUseMCPCommand {
@@ -397,6 +714,15 @@ export function parseBrowserStatus(raw: unknown): BrowserStatus | undefined {
       typeof obj.chrome_web_store_url === 'string' && obj.chrome_web_store_url.trim()
         ? obj.chrome_web_store_url.trim()
         : undefined,
+    extension_version:
+      typeof obj.extension_version === 'string' && obj.extension_version.trim()
+        ? obj.extension_version.trim()
+        : undefined,
+    expected_extension_version:
+      typeof obj.expected_extension_version === 'string' && obj.expected_extension_version.trim()
+        ? obj.expected_extension_version.trim()
+        : undefined,
+    extension_version_mismatch: Boolean(obj.extension_version_mismatch),
   };
 }
 

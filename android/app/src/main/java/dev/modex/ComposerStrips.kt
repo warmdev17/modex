@@ -2,6 +2,7 @@ package dev.modex
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -44,6 +45,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -98,6 +100,78 @@ internal fun ComposerReferenceChipsStrip(
                 trailingIcon = { ChatGlyph(ChatIcon.Close) },
                 modifier = Modifier.heightIn(min = 40.dp).widthIn(max = 260.dp).semantics { contentDescription = removeRefDesc },
             )
+        }
+    }
+}
+
+@Composable
+internal fun ComposerPickedElementsStrip(
+    pickedElements: List<PickedBrowserElement>,
+    scrollState: ScrollState,
+    onRemove: (String) -> Unit,
+) {
+    val palette = LocalModexPalette.current
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 6.dp)
+            .yieldSidebarSwipe(scrollState)
+            .horizontalScroll(scrollState),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        pickedElements.forEach { el ->
+            val thumb = rememberDecodedBase64Bitmap(el.id, el.thumbnailBase64)
+            val removeDesc = tr("Remove element ${el.displayLabel}", "Gỡ phần tử ${el.displayLabel}")
+            val interaction = remember { MutableInteractionSource() }
+            val pressed by interaction.collectModexPressedAsState()
+            val baseBg = modexGlassInnerControlColor(palette.surface, palette)
+            val bg = if (pressed) pressedContainerColor(baseBg, palette) else baseBg
+            Row(
+                modifier = Modifier
+                    .heightIn(min = 44.dp)
+                    .widthIn(max = 260.dp)
+                    .clip(CircleShape)
+                    .background(bg, CircleShape)
+                    .clickable(
+                        interactionSource = interaction,
+                        indication = null,
+                        role = Role.Button,
+                        onClick = { onRemove(el.id) },
+                    )
+                    .padding(start = 6.dp, end = 10.dp, top = 6.dp, bottom = 6.dp)
+                    .semantics { contentDescription = removeDesc },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(width = 36.dp, height = 24.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(palette.base.copy(alpha = 0.72f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (thumb != null) {
+                        Image(
+                            bitmap = thumb,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.size(width = 36.dp, height = 24.dp),
+                        )
+                    } else {
+                        ChatGlyph(ChatIcon.Inspect, color = palette.accent, glyphSize = 13.dp)
+                    }
+                }
+                Text(
+                    el.displayLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = palette.text,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                ChatGlyph(ChatIcon.Close, color = palette.subtext, glyphSize = 14.dp)
+            }
         }
     }
 }

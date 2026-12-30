@@ -249,6 +249,8 @@ internal fun PromptComposer(
     onRefreshReferences: () -> Unit,
     onRemoveReference: ((PromptReference) -> Unit)? = null,
     onClearBrowserTabs: (() -> Unit)? = null,
+    pickedElements: List<PickedBrowserElement> = emptyList(),
+    onRemovePickedElement: (String) -> Unit = {},
     workspaceFilesAvailable: Boolean, workspaceFiles: List<WorkspaceFile>, workspaceFilesLoading: Boolean,
     workspaceFilesStatus: String, onQueryWorkspaceFiles: (String) -> Unit, onAttachWorkspaceFile: (WorkspaceFile) -> Unit,
     suggestionsEnabled: Boolean, mode: String, modeChanging: Boolean, modeUncertain: Boolean, showMode: Boolean, modeEnabled: Boolean,
@@ -492,8 +494,9 @@ internal fun PromptComposer(
     val haptic = LocalHapticFeedback.current
     val textToolbar = LocalTextToolbar.current
     val hasBrowserTabRef = chosenReferences.any { it.kind == "browser_tab" }
-    val hasContent = currentText.isNotBlank() || prompt.isNotBlank() || attachments.isNotEmpty() || hasBrowserTabRef
-    val hasQueueableContent = currentText.trim().isNotEmpty() || attachments.isNotEmpty() || hasBrowserTabRef
+    val hasPickedElements = pickedElements.isNotEmpty()
+    val hasContent = currentText.isNotBlank() || prompt.isNotBlank() || attachments.isNotEmpty() || hasBrowserTabRef || hasPickedElements
+    val hasQueueableContent = currentText.trim().isNotEmpty() || attachments.isNotEmpty() || hasBrowserTabRef || hasPickedElements
     val queueMode = busy && !enabled && canQueueFollowUp && onEnqueueFollowUp != null && hasQueueableContent
     callbacks.queueMode = queueMode
     val sendEnabled = if (queueMode) queueEnabled else (enabled && hasContent)
@@ -603,7 +606,7 @@ internal fun PromptComposer(
         imeTargetVisible = imeTargetVisible,
         sawImeTarget = sawImeTarget,
         keepExpandedForPicker = keepExpandedForPicker,
-        hasExtraPanels = attachments.isNotEmpty() || chosenReferences.isNotEmpty() ||
+        hasExtraPanels = attachments.isNotEmpty() || chosenReferences.isNotEmpty() || pickedElements.isNotEmpty() ||
             showCommandsPicker || showWorkspacePicker || showReferencesPicker ||
             attachmentWorking || attachmentError.isNotEmpty(),
     )
@@ -963,6 +966,7 @@ internal fun PromptComposer(
                 verticalArrangement = Arrangement.spacedBy(if (expanded) 6.dp else 0.dp),
             ) {
                 val refScroll = rememberScrollState()
+                val pickScroll = rememberScrollState()
                 val attachScroll = rememberScrollState()
                 var prevAttachCount by remember(draftKey) { mutableIntStateOf(attachments.size) }
                 var prevAttachmentWorking by remember(draftKey) { mutableStateOf(attachmentWorking) }
@@ -990,6 +994,13 @@ internal fun PromptComposer(
                                 updateEditor(next, TextRange(next.length))
                             }
                         },
+                    )
+                }
+                if (expanded && pickedElements.isNotEmpty()) {
+                    ComposerPickedElementsStrip(
+                        pickedElements = pickedElements,
+                        scrollState = pickScroll,
+                        onRemove = onRemovePickedElement,
                     )
                 }
                 if (expanded && (attachments.isNotEmpty() || attachmentWorking) && !showReferencesPicker && !showWorkspacePicker) {

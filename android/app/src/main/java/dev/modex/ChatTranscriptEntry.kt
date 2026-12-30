@@ -88,7 +88,7 @@ internal fun ChatTranscriptEntry(
                                     it.tabId.ifBlank { it.marker.ifBlank { it.title } }
                                 }
                             }
-                            if (mergedBrowserTabs.isNotEmpty()) {
+                            if (mergedBrowserTabs.isNotEmpty() || parsedUserBrowser.pickedElements.isNotEmpty()) {
                                 val tabScroll = rememberScrollState()
                                 Row(
                                     Modifier.fillMaxWidth().yieldSidebarSwipe(tabScroll).horizontalScroll(tabScroll),
@@ -109,6 +109,26 @@ internal fun ChatTranscriptEntry(
                                             BrowserBrandLogo(tab.brand.ifBlank { "chrome" }, size = 14.dp)
                                             Text(
                                                 tabLabel,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = palette.text,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                    parsedUserBrowser.pickedElements.forEach { el ->
+                                        Row(
+                                            modifier = Modifier
+                                                .widthIn(max = 240.dp)
+                                                .clip(androidx.compose.foundation.shape.CircleShape)
+                                                .background(palette.accent.copy(alpha = if (palette.isDark) 0.16f else 0.12f))
+                                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            ChatGlyph(ChatIcon.Inspect, color = palette.accent, glyphSize = 13.dp)
+                                            Text(
+                                                el.displayLabel,
                                                 style = MaterialTheme.typography.labelMedium,
                                                 color = palette.text,
                                                 maxLines = 1,

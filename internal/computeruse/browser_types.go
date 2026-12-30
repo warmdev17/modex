@@ -15,8 +15,11 @@ const (
 	ViewSourceSandbox        = "sandbox"
 	ViewSourceBrowser        = "browser"
 	DefaultExtensionID       = "hcigamnkpkhfdhjkeneogiapeobdceip"
+	ExpectedExtensionVersion = "0.2.0"
 	BrowserBridgeSocketName  = "browser-bridge.sock"
 	MaxBrowserConsoleEntries = 100
+	MaxBrowserNetworkEntries = 50
+	MaxTotalNetworkEntries   = 200
 	MaxTabSlugLen            = 48
 )
 
@@ -68,6 +71,7 @@ type BrowserElementRef struct {
 	Name    string `json:"name"`
 	Value   string `json:"value,omitempty"`
 	NewTab  bool   `json:"new_tab,omitempty"`
+	Context string `json:"context,omitempty"`
 	X       int    `json:"x"`        // pixel left
 	Y       int    `json:"y"`        // pixel top
 	Width   int    `json:"width"`    // pixel width
@@ -85,6 +89,134 @@ type BrowserConsoleEntry struct {
 	TimestampMs int64  `json:"timestamp_ms"`
 }
 
+// BrowserNetworkEntry stores sanitized request/response metadata for a tab.
+// Headers and bodies are intentionally never captured (Zero-Trust).
+type BrowserNetworkEntry struct {
+	TabID        string `json:"tab_id"`
+	RequestID    string `json:"request_id"`
+	Method       string `json:"method"`
+	URL          string `json:"url"`
+	ResourceType string `json:"resource_type,omitempty"`
+	Status       int    `json:"status,omitempty"`
+	StatusText   string `json:"status_text,omitempty"`
+	MimeType     string `json:"mime_type,omitempty"`
+	DurationMs   int64  `json:"duration_ms,omitempty"`
+	Failed       bool   `json:"failed,omitempty"`
+	ErrorText    string `json:"error_text,omitempty"`
+	TimestampMs  int64  `json:"timestamp_ms"`
+}
+
+var sensitiveQueryKeys = map[string]bool{
+	"token": true, "access_token": true, "id_token": true, "refresh_token": true,
+	"api_key": true, "apikey": true, "key": true, "secret": true,
+	"password": true, "passwd": true, "code": true, "auth": true,
+	"sig": true, "signature": true, "session": true, "jwt": true,
+}
+
+func isSensitiveQueryKey(k string) bool {
+	low := strings.ToLower(strings.TrimSpace(k))
+	if sensitiveQueryKeys[low] {
+		return true
+	}
+	for _, sub := range []string{"token", "secret", "password", "apikey", "api_key"} {
+		if strings.Contains(low, sub) {
+			return true
+		}
+	}
+	return false
+}
+
+// SanitizeNetworkURL strips userinfo credentials, redacts sensitive query param values,
+// and bounds URL length for Zero-Trust telemetry storage.
+func SanitizeNetworkURL(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return truncateUTF8(trimmed, 512)
+	}
+	u.User = nil
+	if u.RawQuery != "" {
+		q := u.Query()
+		changed := false
+		for k, vals := range q {
+			if isSensitiveQueryKey(k) {
+				redacted := make([]string, len(vals))
+				for i := range redacted {
+					redacted[i] = "[REDACTED]"
+				}
+				q[k] = redacted
+				changed = true
+			}
+		}
+		if changed {
+			u.RawQuery = q.Encode()
+		}
+	}
+	// Restore unescaped brackets only for readability of [REDACTED] if encoded.
+	out := strings.ReplaceAll(u.String(), "%5BREDACTED%5D", "[REDACTED]")
+	return truncateUTF8(out, 512)
+}
+
+func upsertBrowserNetworkEntry(buf []BrowserNetworkEntry, entry BrowserNetworkEntry) []BrowserNetworkEntry {
+	for i := len(buf) - 1; i >= 0; i-- {
+		if buf[i].TabID == entry.TabID && buf[i].RequestID == entry.RequestID && entry.RequestID != "" {
+			if entry.Method == "" {
+				entry.Method = buf[i].Method
+			}
+			if entry.URL == "" {
+				entry.URL = buf[i].URL
+			}
+			if entry.ResourceType == "" {
+				entry.ResourceType = buf[i].ResourceType
+			}
+			if entry.Status == 0 {
+				entry.Status = buf[i].Status
+			}
+			if entry.StatusText == "" {
+				entry.StatusText = buf[i].StatusText
+			}
+			if entry.MimeType == "" {
+				entry.MimeType = buf[i].MimeType
+			}
+			if entry.DurationMs == 0 {
+				entry.DurationMs = buf[i].DurationMs
+			}
+			if !entry.Failed && buf[i].Failed {
+				entry.Failed = true
+			}
+			if entry.ErrorText == "" {
+				entry.ErrorText = buf[i].ErrorText
+			}
+			buf[i] = entry
+			return buf
+		}
+	}
+	buf = append(buf, entry)
+	// Enforce MaxBrowserNetworkEntries per tab.
+	if entry.TabID != "" {
+		tabCount := 0
+		oldestIdx := -1
+		for i := range buf {
+			if buf[i].TabID == entry.TabID {
+				if oldestIdx < 0 {
+					oldestIdx = i
+				}
+				tabCount++
+			}
+		}
+		if tabCount > MaxBrowserNetworkEntries && oldestIdx >= 0 {
+			buf = append(buf[:oldestIdx], buf[oldestIdx+1:]...)
+		}
+	}
+	if len(buf) > MaxTotalNetworkEntries {
+		buf = append([]BrowserNetworkEntry(nil), buf[len(buf)-MaxTotalNetworkEntries:]...)
+	}
+	return buf
+}
+
 // BrowserObservation combines tab metadata, compact @eN interactive snapshot, page text excerpt,
 // and an optional JPEG screenshot.
 type BrowserObservation struct {
@@ -99,6 +231,74 @@ type BrowserObservation struct {
 	Frame     *Frame              `json:"frame,omitempty"`
 }
 
+// BrowserWaitResult reports the outcome of waiting for a DOM/URL/load condition on a tab.
+type BrowserWaitResult struct {
+	Matched   bool   `json:"matched"`
+	Condition string `json:"condition"`
+	ElapsedMs int64  `json:"elapsed_ms"`
+	URL       string `json:"url"`
+	Title     string `json:"title"`
+	TimedOut  bool   `json:"timed_out,omitempty"`
+}
+
+// BrowserSelectResult reports the selected <option> values after browser_select.
+type BrowserSelectResult struct {
+	TabID    string      `json:"tab_id"`
+	Ref      string      `json:"ref"`
+	Selected []string    `json:"selected"`
+	Event    ActionEvent `json:"event"`
+}
+
+// PickedElement represents a DOM element selected from a live browser tab via
+// Point-to-Prompt (Computer View tap/click or Chrome Companion popup picker).
+type PickedElement struct {
+	ID              string `json:"id"`
+	TabID           string `json:"tab_id"`
+	TabTitle        string `json:"tab_title,omitempty"`
+	TabURL          string `json:"tab_url,omitempty"`
+	Brand           string `json:"brand,omitempty"`
+	Tag             string `json:"tag"`
+	Role            string `json:"role,omitempty"`
+	Name            string `json:"name,omitempty"`
+	Selector        string `json:"selector"`
+	TextExcerpt     string `json:"text_excerpt,omitempty"`
+	X               int    `json:"x"`      // normalized 0..1000
+	Y               int    `json:"y"`      // normalized 0..1000
+	Width           int    `json:"width"`  // element pixel width
+	Height          int    `json:"height"` // element pixel height
+	ThumbnailBase64 string `json:"thumbnail_base64,omitempty"`
+	TimestampMs     int64  `json:"timestamp_ms"`
+}
+
+// BrowserFormField describes one field update in a batched browser_fill_form call.
+type BrowserFormField struct {
+	Ref   string `json:"ref"`
+	Text  string `json:"text,omitempty"`
+	Value string `json:"value,omitempty"`
+	Clear bool   `json:"clear,omitempty"`
+	Check *bool  `json:"check,omitempty"`
+}
+
+// BrowserFillFormResult summarizes a batched browser_fill_form execution.
+type BrowserFillFormResult struct {
+	TabID          string      `json:"tab_id"`
+	FilledCount    int         `json:"filled_count"`
+	Submitted      bool        `json:"submitted,omitempty"`
+	OpenedTabID    string      `json:"opened_tab_id,omitempty"`
+	OpenedTabURL   string      `json:"opened_tab_url,omitempty"`
+	OpenedTabTitle string      `json:"opened_tab_title,omitempty"`
+	Event          ActionEvent `json:"event"`
+}
+
+// BrowserUploadResult summarizes a workspace-confined browser_upload execution.
+type BrowserUploadResult struct {
+	TabID     string      `json:"tab_id"`
+	Ref       string      `json:"ref"`
+	FileCount int         `json:"file_count"`
+	Files     []string    `json:"files"`
+	Event     ActionEvent `json:"event"`
+}
+
 // BrowserStatus summarizes both unified browser sources for clients and MCP tools.
 type BrowserStatus struct {
 	InternalRunning     bool               `json:"internal_running"`
@@ -111,8 +311,11 @@ type BrowserStatus struct {
 	ProfileExists       bool               `json:"profile_exists"`
 	ExtensionPath       string             `json:"extension_path,omitempty"`
 	ExtensionInstallCmd string             `json:"extension_install_cmd,omitempty"`
-	InstalledBrowsers   []InstalledBrowser `json:"installed_browsers,omitempty"`
-	ChromeWebStoreURL   string             `json:"chrome_web_store_url,omitempty"`
+	InstalledBrowsers        []InstalledBrowser `json:"installed_browsers,omitempty"`
+	ChromeWebStoreURL        string             `json:"chrome_web_store_url,omitempty"`
+	ExtensionVersion         string             `json:"extension_version,omitempty"`
+	ExpectedExtensionVersion string             `json:"expected_extension_version,omitempty"`
+	ExtensionVersionMismatch bool               `json:"extension_version_mismatch,omitempty"`
 }
 
 // NormalizeBrowserBrand maps browser identifiers/brands to canonical lowercase keys.

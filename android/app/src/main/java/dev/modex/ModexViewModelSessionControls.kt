@@ -248,16 +248,29 @@ internal fun ModexViewModel.sendImpl(
     val agent = sessionAgent
     val capabilities = sessionCapabilities
     val usesSessionOptions = capabilities.sessionOptions
-    val selectedReferences = if (capabilities.references) {
+    val picked = computerState.uiState.pickedElements
+    val baseSelectedReferences = if (capabilities.references) {
         referencesInText(text, references)
     } else {
         references.filter { it.kind == "browser_tab" }
     }
+    val selectedReferences = if (picked.isEmpty()) {
+        baseSelectedReferences
+    } else {
+        val existingTabIds = baseSelectedReferences.filter { it.kind == "browser_tab" }.map { it.path.removePrefix("tab://") }.toSet()
+        val liveTabRefs = browserTabsToPromptReferences(computerState.uiState.browser.tabs)
+        val extra = picked.mapNotNull { el ->
+            if (el.tabId.isBlank() || el.tabId in existingTabIds) null
+            else liveTabRefs.firstOrNull { it.path.removePrefix("tab://") == el.tabId }
+        }.distinctBy { it.path }
+        (baseSelectedReferences + extra).take(8)
+    }
     if (selectedReferences.size > 8) return false
+    val outgoingText = appendPickedElementsBlock(text, picked)
     val files = explicitAttachments ?: attachments.drafts[selected].orEmpty()
     val choice = resolveModelChoice(ModelChoice(model.ifBlank { sessionModel }, effort.ifBlank { if (model.isBlank() || model == sessionModel) sessionEffort else "" }), null, runtimeDefaultModelImpl(agent), models)
     val target = activeTurnId
-    if (!connected || steerSending || (busy && (activeTurnId.isBlank() || stopping || !capabilities.steer)) || modeChanging || permissionsWorking || planResponding || attachments.working || historyLoading || switching() || selected.isEmpty() || ownedThread != selected || (text.isBlank() && files.isEmpty() && selectedReferences.none { it.kind == "browser_tab" }) || !validModelId(model) || !validEffort(effort)) return false
+    if (!connected || steerSending || (busy && (activeTurnId.isBlank() || stopping || !capabilities.steer)) || modeChanging || permissionsWorking || planResponding || attachments.working || historyLoading || switching() || selected.isEmpty() || ownedThread != selected || (text.isBlank() && files.isEmpty() && selectedReferences.none { it.kind == "browser_tab" } && picked.isEmpty()) || !validModelId(model) || !validEffort(effort)) return false
     if (files.isNotEmpty() && !capabilities.attachments) return false
     if (busy && files.isNotEmpty() && !capabilities.steerAttachments) return false
     if (usesSessionOptions &&
@@ -268,11 +281,14 @@ internal fun ModexViewModel.sendImpl(
         return false
     }
     val params = if (!capabilities.turnModelOverride && busy) {
-        turnSteerParams(selected, target, text, selectedWorkspace, if (capabilities.steerAttachments) files else emptyList(), selectedReferences)
-    } else withWorkspace(capabilities.supportedTurnStartParams(selected, text, choice.model, choice.effort, files, selectedReferences), selectedWorkspace)
+        turnSteerParams(selected, target, outgoingText, selectedWorkspace, if (capabilities.steerAttachments) files else emptyList(), selectedReferences)
+    } else withWorkspace(capabilities.supportedTurnStartParams(selected, outgoingText, choice.model, choice.effort, files, selectedReferences), selectedWorkspace)
     if (target.isNotEmpty()) {
         val steerParams = if (!capabilities.turnModelOverride) params else params.put("turn_id", target)
         val id = request("turn/steer", steerParams, selected) ?: return false
+        if (picked.isNotEmpty()) {
+            computerState.clearPickedElements()
+        }
         attachments.clearError()
         promptDrafts.clearError()
         if (jumpedHistory != null) returnToLatestHistoryImpl()
@@ -302,7 +318,10 @@ internal fun ModexViewModel.sendImpl(
             marker = it.marker,
         )
     }
-    sessions.sent(ChatEntry(role = "You", text = text, attachments = files, browserTabs = optimisticTabs))
+    sessions.sent(ChatEntry(role = "You", text = outgoingText, attachments = files, browserTabs = optimisticTabs))
+    if (picked.isNotEmpty()) {
+        computerState.clearPickedElements()
+    }
     if (explicitAttachments == null) {
         sentAttachmentPaths[id] = selected to files.map { it.path }.toSet()
     }

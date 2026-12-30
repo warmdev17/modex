@@ -83,7 +83,21 @@ type internalBrowser struct {
 	sessions    map[string]string // rawTargetID -> cdp sessionID
 	sessToTab   map[string]string // cdp sessionID -> rawTargetID
 	console     []BrowserConsoleEntry
+	network     []BrowserNetworkEntry
+	pendingNet  map[string]internalPendingNet
 	refreshOnce sync.Once
+}
+
+type internalPendingNet struct {
+	tabID        string
+	requestID    string
+	method       string
+	url          string
+	resourceType string
+	startMs      int64
+	status       int
+	statusText   string
+	mimeType     string
 }
 
 func startInternalBrowser(ctx context.Context, stateDir string, persistent bool, width, height int, initialURL string, onChange func(), onTabOpened func(childID, openerID, title, url string), onTabClosed func(tabID string)) (*internalBrowser, error) {
@@ -189,6 +203,7 @@ func startInternalBrowser(ctx context.Context, stateDir string, persistent bool,
 		tabs:          make(map[string]BrowserTab),
 		sessions:      make(map[string]string),
 		sessToTab:     make(map[string]string),
+		pendingNet:    make(map[string]internalPendingNet),
 	}
 	go func() {
 		_ = cmd.Wait()
@@ -339,6 +354,7 @@ func (b *internalBrowser) handleCDPEvent(sessionID, method string, params json.R
 			}
 			delete(b.sessions, p.TargetID)
 			delete(b.tabs, p.TargetID)
+			b.pruneNetworkTabLocked("int:" + p.TargetID)
 			b.mu.Unlock()
 			if b.onTabClosed != nil {
 				go b.onTabClosed("int:" + p.TargetID)
@@ -392,6 +408,177 @@ func (b *internalBrowser) handleCDPEvent(sessionID, method string, params json.R
 			return
 		}
 		b.recordConsole(sessionID, p.Entry.Level, truncateUTF8(p.Entry.Text, 512), p.Entry.URL)
+	case "Network.requestWillBeSent":
+		var p struct {
+			RequestID string `json:"requestId"`
+			Type      string `json:"type"`
+			Request   struct {
+				Method string `json:"method"`
+				URL    string `json:"url"`
+			} `json:"request"`
+		}
+		if json.Unmarshal(params, &p) != nil || p.RequestID == "" {
+			return
+		}
+		lowURL := strings.ToLower(strings.TrimSpace(p.Request.URL))
+		if strings.HasPrefix(lowURL, "data:") || strings.HasPrefix(lowURL, "blob:") || strings.HasPrefix(lowURL, "chrome-extension:") || strings.HasPrefix(lowURL, "about:") {
+			return
+		}
+		cleanURL := SanitizeNetworkURL(p.Request.URL)
+		if cleanURL == "" {
+			return
+		}
+		b.mu.Lock()
+		rawID := b.sessToTab[sessionID]
+		tabID := ""
+		if rawID != "" {
+			tabID = "int:" + rawID
+		}
+		if len(b.pendingNet) >= MaxTotalNetworkEntries {
+			for k := range b.pendingNet {
+				delete(b.pendingNet, k)
+				break
+			}
+		}
+		b.pendingNet[sessionID+":"+p.RequestID] = internalPendingNet{
+			tabID:        tabID,
+			requestID:    p.RequestID,
+			method:       strings.ToUpper(strings.TrimSpace(p.Request.Method)),
+			url:          cleanURL,
+			resourceType: p.Type,
+			startMs:      time.Now().UnixMilli(),
+		}
+		b.mu.Unlock()
+	case "Network.responseReceived":
+		var p struct {
+			RequestID string `json:"requestId"`
+			Type      string `json:"type"`
+			Response  struct {
+				URL        string `json:"url"`
+				Status     int    `json:"status"`
+				StatusText string `json:"statusText"`
+				MimeType   string `json:"mimeType"`
+			} `json:"response"`
+		}
+		if json.Unmarshal(params, &p) != nil || p.RequestID == "" {
+			return
+		}
+		b.mu.Lock()
+		key := sessionID + ":" + p.RequestID
+		pend, ok := b.pendingNet[key]
+		rawID := b.sessToTab[sessionID]
+		tabID := pend.tabID
+		if tabID == "" && rawID != "" {
+			tabID = "int:" + rawID
+		}
+		cleanURL := pend.url
+		if cleanURL == "" {
+			cleanURL = SanitizeNetworkURL(p.Response.URL)
+		}
+		if cleanURL == "" {
+			b.mu.Unlock()
+			return
+		}
+		if ok {
+			pend.status = p.Response.Status
+			pend.statusText = truncateUTF8(p.Response.StatusText, 64)
+			pend.mimeType = truncateUTF8(p.Response.MimeType, 96)
+			if p.Type != "" {
+				pend.resourceType = p.Type
+			}
+			b.pendingNet[key] = pend
+		}
+		b.network = upsertBrowserNetworkEntry(b.network, BrowserNetworkEntry{
+			TabID:        tabID,
+			RequestID:    p.RequestID,
+			Method:       pend.method,
+			URL:          cleanURL,
+			ResourceType: defaultStr(pend.resourceType, p.Type),
+			Status:       p.Response.Status,
+			StatusText:   truncateUTF8(p.Response.StatusText, 64),
+			MimeType:     truncateUTF8(p.Response.MimeType, 96),
+			TimestampMs:  time.Now().UnixMilli(),
+		})
+		b.mu.Unlock()
+	case "Network.loadingFinished":
+		var p struct {
+			RequestID string `json:"requestId"`
+		}
+		if json.Unmarshal(params, &p) != nil || p.RequestID == "" {
+			return
+		}
+		key := sessionID + ":" + p.RequestID
+		b.mu.Lock()
+		pend, ok := b.pendingNet[key]
+		delete(b.pendingNet, key)
+		if ok && pend.url != "" {
+			dur := time.Now().UnixMilli() - pend.startMs
+			if dur < 0 {
+				dur = 0
+			}
+			b.network = upsertBrowserNetworkEntry(b.network, BrowserNetworkEntry{
+				TabID:        pend.tabID,
+				RequestID:    p.RequestID,
+				Method:       pend.method,
+				URL:          pend.url,
+				ResourceType: pend.resourceType,
+				Status:       pend.status,
+				StatusText:   pend.statusText,
+				MimeType:     pend.mimeType,
+				DurationMs:   dur,
+				TimestampMs:  time.Now().UnixMilli(),
+			})
+		}
+		b.mu.Unlock()
+	case "Network.loadingFailed":
+		var p struct {
+			RequestID string `json:"requestId"`
+			Type      string `json:"type"`
+			ErrorText string `json:"errorText"`
+		}
+		if json.Unmarshal(params, &p) != nil || p.RequestID == "" {
+			return
+		}
+		key := sessionID + ":" + p.RequestID
+		b.mu.Lock()
+		pend, ok := b.pendingNet[key]
+		delete(b.pendingNet, key)
+		if ok && pend.url != "" {
+			dur := time.Now().UnixMilli() - pend.startMs
+			if dur < 0 {
+				dur = 0
+			}
+			b.network = upsertBrowserNetworkEntry(b.network, BrowserNetworkEntry{
+				TabID:        pend.tabID,
+				RequestID:    p.RequestID,
+				Method:       pend.method,
+				URL:          pend.url,
+				ResourceType: defaultStr(pend.resourceType, p.Type),
+				Status:       pend.status,
+				StatusText:   pend.statusText,
+				MimeType:     pend.mimeType,
+				DurationMs:   dur,
+				Failed:       true,
+				ErrorText:    truncateUTF8(p.ErrorText, 160),
+				TimestampMs:  time.Now().UnixMilli(),
+			})
+		}
+		b.mu.Unlock()
+	}
+}
+
+func (b *internalBrowser) pruneNetworkTabLocked(tabID string) {
+	kept := b.network[:0]
+	for _, e := range b.network {
+		if e.TabID != tabID {
+			kept = append(kept, e)
+		}
+	}
+	b.network = kept
+	for k, p := range b.pendingNet {
+		if p.tabID == tabID {
+			delete(b.pendingNet, k)
+		}
 	}
 }
 
@@ -515,6 +702,7 @@ func (b *internalBrowser) ensureAttached(ctx context.Context, rawTargetID string
 	_, _ = b.cdp.Call(ctx, res.SessionID, "Page.enable", map[string]any{})
 	_, _ = b.cdp.Call(ctx, res.SessionID, "Runtime.enable", map[string]any{})
 	_, _ = b.cdp.Call(ctx, res.SessionID, "Log.enable", map[string]any{})
+	_, _ = b.cdp.Call(ctx, res.SessionID, "Network.enable", map[string]any{"maxTotalBufferSize": 0, "maxResourceBufferSize": 0})
 	return res.SessionID, nil
 }
 
@@ -597,6 +785,18 @@ func (b *internalBrowser) Console(tabID string) []BrowserConsoleEntry {
 	return out
 }
 
+func (b *internalBrowser) Network(tabID string) []BrowserNetworkEntry {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var out []BrowserNetworkEntry
+	for _, entry := range b.network {
+		if tabID == "" || entry.TabID == tabID {
+			out = append(out, entry)
+		}
+	}
+	return out
+}
+
 func (b *internalBrowser) Close() error {
 	b.mu.Lock()
 	if b.closed {
@@ -607,6 +807,8 @@ func (b *internalBrowser) Close() error {
 	b.alive = false
 	cdp := b.cdp
 	b.cdp = nil
+	b.network = nil
+	b.pendingNet = nil
 	pgid := b.pgid
 	cmd := b.cmd
 	tmpDir := b.runtimeTmpDir

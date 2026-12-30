@@ -3,6 +3,7 @@ package computeruse
 import (
 	"bytes"
 	"encoding/base64"
+	"errors"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -188,5 +189,82 @@ func TestRenderThumbnailWithDotAndBoundedJPEG(t *testing.T) {
 	r, g, b, _ := decoded.At(ThumbnailWidth/2, ThumbnailHeight/2).RGBA()
 	if r <= g || r <= b {
 		t.Fatalf("expected red target dot at center, got RGBA=(%d,%d,%d)", r, g, b)
+	}
+
+	// Overview thumbnail without dot preserves aspect ratio and stays within budget.
+	ovB64, err := RenderOverviewThumbnailFromJPEG(data, OverviewThumbnailWidth, -1, -1)
+	if err != nil {
+		t.Fatalf("RenderOverviewThumbnailFromJPEG: %v", err)
+	}
+	ovRaw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(ovB64))
+	if err != nil {
+		t.Fatalf("overview base64 decode: %v", err)
+	}
+	if len(ovRaw) == 0 || len(ovRaw) > MaxOverviewThumbnailBytes {
+		t.Fatalf("unexpected overview JPEG size: %d bytes (max %d)", len(ovRaw), MaxOverviewThumbnailBytes)
+	}
+	ovImg, err := jpeg.Decode(bytes.NewReader(ovRaw))
+	if err != nil {
+		t.Fatalf("overview jpeg decode: %v", err)
+	}
+	if ovImg.Bounds().Dx() != OverviewThumbnailWidth || ovImg.Bounds().Dy() != 202 {
+		t.Fatalf("unexpected overview dimensions: %v", ovImg.Bounds())
+	}
+
+	// Overview thumbnail with normalized dot overlays red dot at center.
+	ovDotB64, err := RenderOverviewThumbnail(img, OverviewThumbnailWidth, 500, 500)
+	if err != nil {
+		t.Fatalf("RenderOverviewThumbnail dot: %v", err)
+	}
+	ovDotRaw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(ovDotB64))
+	if err != nil {
+		t.Fatalf("overview dot base64 decode: %v", err)
+	}
+	ovDotImg, err := jpeg.Decode(bytes.NewReader(ovDotRaw))
+	if err != nil {
+		t.Fatalf("overview dot jpeg decode: %v", err)
+	}
+	dr, dg, db, _ := ovDotImg.At(ovDotImg.Bounds().Dx()/2, ovDotImg.Bounds().Dy()/2).RGBA()
+	if dr <= dg || dr <= db {
+		t.Fatalf("expected red target dot at overview center, got RGBA=(%d,%d,%d)", dr, dg, db)
+	}
+}
+
+func TestDomainGuardAndSensitiveActionPhrases(t *testing.T) {
+	norm := NormalizeDomainPatterns([]string{"https://MyBank.COM/login", "  *.Chase.com ", "*", "bad host", "mybank.com"})
+	if len(norm) != 2 || norm[0] != "mybank.com" || norm[1] != "*.chase.com" {
+		t.Fatalf("unexpected normalized patterns: %v", norm)
+	}
+	if !MatchDomainPattern("secure.chase.com", "*.chase.com") || !MatchDomainPattern("chase.com", "*.chase.com") {
+		t.Fatal("expected wildcard match for chase.com and subdomain")
+	}
+	if MatchDomainPattern("notchase.com", "*.chase.com") {
+		t.Fatal("must not match suffix without dot boundary")
+	}
+	// Denylist overrides allowlist.
+	if err := CheckDomainAllowed("https://secure.chase.com/home", []string{"*.chase.com"}, []string{"*.chase.com"}); !errors.Is(err, ErrDomainBlocked) {
+		t.Fatalf("expected ErrDomainBlocked (denylist wins), got %v", err)
+	}
+	// Allowlist blocks non-matching hosts.
+	if err := CheckDomainAllowed("https://example.com/", nil, []string{"github.com"}); !errors.Is(err, ErrDomainBlocked) {
+		t.Fatalf("expected ErrDomainBlocked outside allowlist, got %v", err)
+	}
+	if err := CheckDomainAllowed("https://github.com/warmdev17/modex", DefaultDomainDenylist(), nil); err != nil {
+		t.Fatalf("expected github.com allowed by default denylist, got %v", err)
+	}
+	if err := CheckDomainAllowed("http://localhost:3000/app", DefaultDomainDenylist(), nil); err != nil {
+		t.Fatalf("expected localhost allowed by default denylist, got %v", err)
+	}
+	if err := CheckDomainAllowed("https://vault.bitwarden.com/", DefaultDomainDenylist(), nil); !errors.Is(err, ErrDomainBlocked) {
+		t.Fatalf("expected bitwarden blocked by default denylist, got %v", err)
+	}
+	if _, ok := DetectSensitiveActionPhrase("Confirm Payment ($49)"); !ok {
+		t.Fatal("expected sensitive phrase detection for Confirm Payment")
+	}
+	if _, ok := DetectSensitiveActionPhrase("Delete Repository"); !ok {
+		t.Fatal("expected sensitive phrase detection for Delete Repository")
+	}
+	if _, ok := DetectSensitiveActionPhrase("Search docs"); ok {
+		t.Fatal("unexpected sensitive phrase hit for Search docs")
 	}
 }

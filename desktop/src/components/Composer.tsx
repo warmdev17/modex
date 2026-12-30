@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ListPlus, Loader2, Pin, Shield, ShieldAlert } from 'lucide-react';
+import { Crosshair, ListPlus, Loader2, Pin, Shield, ShieldAlert } from 'lucide-react';
 import {
   ComposerAttachmentsBar,
   ComposerUploadProgressRow,
@@ -19,7 +19,9 @@ import {
   browserBrandLabel,
   browserTabDisplayName,
   compactBrowserHost,
+  pickedElementDisplayLabel,
   type BrowserTab,
+  type PickedBrowserElement,
 } from '../lib/computerUse';
 import type { QueuedFollowUp } from '../lib/followUpQueue';
 import {
@@ -87,6 +89,8 @@ interface ComposerProps {
   attachments: AttachmentItem[];
   slashCommands: SlashCommand[];
   browserTabs?: BrowserTab[];
+  pickedElements?: PickedBrowserElement[];
+  onRemovePickedElement?: (id: string) => void;
   snippets?: PromptSnippet[];
   activeBranch?: string;
   pinnedSnippetNames?: ReadonlySet<string> | string[];
@@ -169,6 +173,8 @@ export function Composer({
   attachments,
   slashCommands,
   browserTabs = [],
+  pickedElements = [],
+  onRemovePickedElement,
   snippets = [],
   activeBranch = '',
   pinnedSnippetNames,
@@ -1048,6 +1054,51 @@ export function Composer({
           onRemove={onRemoveQueuedFollowUp}
         />
         <div className={`mx-composer-card ${isPlan ? 'plan-mode' : ''} ${transparentComposer ? 'transparent' : ''}`}>
+          {pickedElements.length > 0 && (
+            <div className="mx-att-row" style={{ padding: '6px 10px 0', gap: 6 }}>
+              {pickedElements.map((el) => {
+                const label = pickedElementDisplayLabel(el);
+                return (
+                  <span
+                    key={el.id}
+                    className="mx-att-chip"
+                    title={`${el.selector}${el.width > 0 ? ` · ${el.width}×${el.height}` : ''}`}
+                    style={{ maxWidth: 260, display: 'inline-flex', alignItems: 'center', gap: 6, padding: '3px 6px 3px 4px' }}
+                  >
+                    {el.thumbnail_base64 ? (
+                      <img
+                        src={`data:image/jpeg;base64,${el.thumbnail_base64}`}
+                        alt=""
+                        width={36}
+                        height={24}
+                        style={{ width: 36, height: 24, borderRadius: 5, objectFit: 'cover', flexShrink: 0 }}
+                      />
+                    ) : (
+                      <Crosshair size={13} style={{ color: 'var(--mx-accent)', flexShrink: 0 }} />
+                    )}
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{label}</span>
+                    {onRemovePickedElement && (
+                      <button
+                        type="button"
+                        aria-label={`${t.computerPickedElementRemove}: ${label}`}
+                        onClick={() => onRemovePickedElement(el.id)}
+                        style={{
+                          border: 0,
+                          background: 'transparent',
+                          color: 'var(--mx-subtext)',
+                          cursor: 'pointer',
+                          padding: '0 2px',
+                          lineHeight: 1,
+                        }}
+                      >
+                        ×
+                      </button>
+                    )}
+                  </span>
+                );
+              })}
+            </div>
+          )}
           {selectedTabs.length > 0 && (
             <div className="mx-att-row" style={{ padding: '6px 10px 0', gap: 6 }}>
               {selectedTabs.map((tab) => {
@@ -1402,7 +1453,7 @@ export function Composer({
                 <ChatGlyph name="mic" size={16} />
               </button>
 
-              {isBusy && canSteer && activeThreadId && onEnqueueFollowUp && (localDraft.trim().length > 0 || attachments.length > 0 || selectedTabs.length > 0) && (
+              {isBusy && canSteer && activeThreadId && onEnqueueFollowUp && (localDraft.trim().length > 0 || attachments.length > 0 || selectedTabs.length > 0 || pickedElements.length > 0) && (
                 <button
                   type="button"
                   className="mx-composer-circle-btn"
@@ -1432,7 +1483,7 @@ export function Composer({
                 <button
                   type="button"
                   className={`mx-send-icon-btn ${isPlan ? 'send-plan' : 'send-default'}`}
-                  disabled={(!localDraft.trim() && attachments.length === 0 && selectedTabs.length === 0) || stoppingTurn || pendingTurn}
+                  disabled={(!localDraft.trim() && attachments.length === 0 && selectedTabs.length === 0 && pickedElements.length === 0) || stoppingTurn || pendingTurn}
                   onClick={enqueueCurrentDraft}
                   title={t.followUpQueueAction}
                   aria-label={t.followUpQueueAction}
@@ -1443,7 +1494,7 @@ export function Composer({
                 <button
                   type="button"
                   className={`mx-send-icon-btn ${isPlan ? 'send-plan' : 'send-default'}`}
-                  disabled={(!localDraft.trim() && attachments.length === 0 && selectedTabs.length === 0) || stoppingTurn || (isBusy && !canSteer)}
+                  disabled={(!localDraft.trim() && attachments.length === 0 && selectedTabs.length === 0 && pickedElements.length === 0) || stoppingTurn || (isBusy && !canSteer)}
                   onClick={submitOrLocal}
                   title={t.send}
                   aria-label={t.send}

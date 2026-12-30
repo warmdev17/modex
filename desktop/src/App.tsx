@@ -16,7 +16,12 @@ import type { SettingsTab } from './components/SettingsModal';
 import { useDesktopShortcuts } from './hooks/useDesktopShortcuts';
 import { usePreviewAutoSuggest } from './hooks/usePreviewAutoSuggest';
 import { useComputerUse } from './hooks/useComputerUse';
-import type { BrowserTab } from './lib/computerUse';
+import {
+  appendPickedElementsBlock,
+  resolveLiveBrowserPreview,
+  resolveTurnBrowserPreviews,
+  type BrowserTab,
+} from './lib/computerUse';
 import { resolveWorkspaceForFileLink, type ParsedFileLink } from './lib/fileLinks';
 import { matchesKeySpec } from './lib/keybindings';
 import { ANTIGRAVITY_START_MODES, isOrchestratorRunTerminal } from './lib/parsers';
@@ -244,6 +249,33 @@ export function App() {
     computerUse.recentActions.length > 0
       ? computerUse.recentActions[computerUse.recentActions.length - 1]
       : null;
+  const turnBrowserPreviews = useMemo(
+    () =>
+      resolveTurnBrowserPreviews(
+        store.messages,
+        computerUse.recentActions,
+        computerUse.status?.browser,
+      ),
+    [store.messages, computerUse.recentActions, computerUse.status?.browser],
+  );
+  const liveBrowserPreview = useMemo(
+    () =>
+      resolveLiveBrowserPreview(
+        computerUse.status,
+        computerUse.frame,
+        computerUse.recentActions,
+        store.turnStartedAt,
+      ),
+    [computerUse.status, computerUse.frame, computerUse.recentActions, store.turnStartedAt],
+  );
+  const handleOpenComputerView = useCallback(() => setComputerOpen(true), []);
+  const handleTakeOverComputer = useCallback(() => {
+    void computerUse.setTakeover(true);
+    setComputerOpen(true);
+  }, [computerUse.setTakeover]);
+  const handlePanicStopComputer = useCallback(() => {
+    void computerUse.panicStop(computerUse.status?.session?.state === 'frozen');
+  }, [computerUse.panicStop, computerUse.status?.session?.state]);
   const bodyWrapRef = useRef<HTMLDivElement | null>(null);
   const splitStageRef = useRef<HTMLDivElement | null>(null);
   const splitterDragCleanupRef = useRef<(() => void) | null>(null);
@@ -468,8 +500,30 @@ export function App() {
       });
   }, [store.client, store.pushToast, effectiveWorkspace, isLocalHost]);
 
+  const pickedElementsRef = useRef(computerUse.pickedElements);
+  pickedElementsRef.current = computerUse.pickedElements;
+  const browserTabsRef = useRef(computerUse.status?.browser?.tabs ?? EMPTY_BROWSER_TABS);
+  browserTabsRef.current = computerUse.status?.browser?.tabs ?? EMPTY_BROWSER_TABS;
+  const clearPickedElementsRef = useRef(computerUse.clearPickedElements);
+  clearPickedElementsRef.current = computerUse.clearPickedElements;
+
   const handleSendPrompt = useCallback((text?: string, taggedTabs?: import('./lib/computerUse').BrowserTab[]) => {
-    void storeRef.current.sendPrompt(text, undefined, taggedTabs);
+    const picked = pickedElementsRef.current;
+    if (picked.length === 0) {
+      void storeRef.current.sendPrompt(text, undefined, taggedTabs);
+      return;
+    }
+    const baseText = text ?? '';
+    const outgoing = appendPickedElementsBlock(baseText, picked);
+    const mergedTabs = [...(taggedTabs ?? [])];
+    const liveTabs = browserTabsRef.current;
+    for (const el of picked) {
+      if (!el.tab_id || mergedTabs.some((tb) => tb.id === el.tab_id)) continue;
+      const found = liveTabs.find((tb) => tb.id === el.tab_id);
+      if (found) mergedTabs.push(found);
+    }
+    void storeRef.current.sendPrompt(outgoing, undefined, mergedTabs.length > 0 ? mergedTabs : undefined);
+    clearPickedElementsRef.current();
   }, []);
 
   useEffect(() => {
@@ -1275,6 +1329,7 @@ export function App() {
             )}
 
             {!computerOpen &&
+              !liveBrowserPreview &&
               computerUse.status?.session &&
               computerUse.status.session.state !== 'stopped' &&
               latestComputerAction && (
@@ -1431,6 +1486,11 @@ export function App() {
                     stoppingTurn={store.stoppingTurn}
                     activeTurnTools={activeTurnState.activeTools}
                     activeTurnLiveTitle={activeTurnState.liveTitle}
+                    browserPreview={liveBrowserPreview}
+                    turnBrowserPreviews={turnBrowserPreviews}
+                    onOpenComputerView={handleOpenComputerView}
+                    onTakeOverComputer={handleTakeOverComputer}
+                    onPanicStopComputer={handlePanicStopComputer}
                     matchingMessageIds={matchingMessageIds}
                     activeSearchMessageId={activeSearchMessageId}
                     searchQuery={transcriptSearchOpen ? transcriptSearchQuery : ''}
@@ -1576,6 +1636,8 @@ export function App() {
                 attachments={store.attachments}
                 slashCommands={store.slashCommands}
                 browserTabs={computerUse.status?.browser?.tabs ?? EMPTY_BROWSER_TABS}
+                pickedElements={computerUse.pickedElements}
+                onRemovePickedElement={computerUse.removePickedElement}
                 snippets={store.snippets}
                 pinnedSnippetNames={store.pinnedSnippetNames}
                 transparentComposer={store.prefs.transparentComposer}
@@ -1834,6 +1896,7 @@ export function App() {
               busy={computerUse.busy}
               error={computerUse.error}
               browserTakeover={computerUse.browserTakeover}
+              pickingElement={computerUse.pickingElement}
               onStartSandbox={computerUse.startSandbox}
               onStopSandbox={computerUse.stopSandbox}
               onLaunchApp={computerUse.launchApp}
@@ -1849,6 +1912,7 @@ export function App() {
               onNavigateBrowserTab={computerUse.navigateBrowserTab}
               onCloseBrowserTab={computerUse.closeBrowserTab}
               onSetViewSource={computerUse.setViewSource}
+              onPickElement={computerUse.pickBrowserElement}
               onOpenSettings={() => openSettingsModal('computer')}
               onToggleMaximize={() => setComputerMaximized((v) => !v)}
               onClosePane={() => {

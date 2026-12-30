@@ -17,8 +17,10 @@ const (
 	MaxActionLogEntries      = 100
 	MaxTypeTextBytes         = 16 * 1024
 	NormCoordMax             = 1000
-	ThumbnailWidth           = 240
-	ThumbnailHeight          = 160
+	ThumbnailWidth            = 240
+	ThumbnailHeight           = 160
+	OverviewThumbnailWidth    = 360
+	MaxOverviewThumbnailBytes = 16384
 )
 
 type SessionState string
@@ -51,42 +53,49 @@ var (
 	ErrInvalidCoords  = errors.New("invalid_coordinates: normalized coordinates must be within 0..1000")
 	ErrInvalidKey     = errors.New("invalid_key_combo: key combination is not allowed")
 	ErrInvalidURL     = errors.New("invalid_url: only http and https URLs are allowed")
+	ErrDomainBlocked  = errors.New("domain_blocked: domain is blocked by Zero-Trust browser policy")
 	ErrUnsupportedOS  = errors.New("unsupported_os: Linux Xvfb virtual sandbox is not available on this OS")
 )
 
 // Config stores persistent host settings for Modex Computer Use.
 // Enabled is intentionally false by default (Zero-Trust opt-in).
 type Config struct {
-	Enabled                  bool `json:"enabled"`
-	Width                    int  `json:"width"`
-	Height                   int  `json:"height"`
-	IdleTimeoutSec           int  `json:"idle_timeout_sec"`
-	MaxStepsPerTurn          int  `json:"max_steps_per_turn"`
-	RateLimitPerSec          int  `json:"rate_limit_per_sec"`
-	UseWindowManager         bool `json:"use_window_manager"`
-	StreamMaxFPS             int  `json:"stream_max_fps"`
-	StreamIdleFPS            int  `json:"stream_idle_fps"`
-	StreamJPEGQuality        int  `json:"stream_jpeg_quality"`
-	MaxFrameBytes            int  `json:"max_frame_bytes"`
-	PersistentBrowserProfile bool `json:"persistent_browser_profile"`
-	BrowserExtensionEnabled  bool `json:"browser_extension_enabled"`
+	Enabled                  bool     `json:"enabled"`
+	Width                    int      `json:"width"`
+	Height                   int      `json:"height"`
+	IdleTimeoutSec           int      `json:"idle_timeout_sec"`
+	MaxStepsPerTurn          int      `json:"max_steps_per_turn"`
+	RateLimitPerSec          int      `json:"rate_limit_per_sec"`
+	UseWindowManager         bool     `json:"use_window_manager"`
+	StreamMaxFPS             int      `json:"stream_max_fps"`
+	StreamIdleFPS            int      `json:"stream_idle_fps"`
+	StreamJPEGQuality        int      `json:"stream_jpeg_quality"`
+	MaxFrameBytes            int      `json:"max_frame_bytes"`
+	PersistentBrowserProfile bool     `json:"persistent_browser_profile"`
+	BrowserExtensionEnabled  bool     `json:"browser_extension_enabled"`
+	DomainDenylist           []string `json:"domain_denylist,omitempty"`
+	DomainAllowlist          []string `json:"domain_allowlist,omitempty"`
+	AutoTakeoverSensitive    bool     `json:"auto_takeover_sensitive"`
 }
 
 // ConfigPatch represents a partial update applied via computer/config/set.
 type ConfigPatch struct {
-	Enabled                  *bool `json:"enabled,omitempty"`
-	Width                    *int  `json:"width,omitempty"`
-	Height                   *int  `json:"height,omitempty"`
-	IdleTimeoutSec           *int  `json:"idle_timeout_sec,omitempty"`
-	MaxStepsPerTurn          *int  `json:"max_steps_per_turn,omitempty"`
-	RateLimitPerSec          *int  `json:"rate_limit_per_sec,omitempty"`
-	UseWindowManager         *bool `json:"use_window_manager,omitempty"`
-	StreamMaxFPS             *int  `json:"stream_max_fps,omitempty"`
-	StreamIdleFPS            *int  `json:"stream_idle_fps,omitempty"`
-	StreamJPEGQuality        *int  `json:"stream_jpeg_quality,omitempty"`
-	MaxFrameBytes            *int  `json:"max_frame_bytes,omitempty"`
-	PersistentBrowserProfile *bool `json:"persistent_browser_profile,omitempty"`
-	BrowserExtensionEnabled  *bool `json:"browser_extension_enabled,omitempty"`
+	Enabled                  *bool     `json:"enabled,omitempty"`
+	Width                    *int      `json:"width,omitempty"`
+	Height                   *int      `json:"height,omitempty"`
+	IdleTimeoutSec           *int      `json:"idle_timeout_sec,omitempty"`
+	MaxStepsPerTurn          *int      `json:"max_steps_per_turn,omitempty"`
+	RateLimitPerSec          *int      `json:"rate_limit_per_sec,omitempty"`
+	UseWindowManager         *bool     `json:"use_window_manager,omitempty"`
+	StreamMaxFPS             *int      `json:"stream_max_fps,omitempty"`
+	StreamIdleFPS            *int      `json:"stream_idle_fps,omitempty"`
+	StreamJPEGQuality        *int      `json:"stream_jpeg_quality,omitempty"`
+	MaxFrameBytes            *int      `json:"max_frame_bytes,omitempty"`
+	PersistentBrowserProfile *bool     `json:"persistent_browser_profile,omitempty"`
+	BrowserExtensionEnabled  *bool     `json:"browser_extension_enabled,omitempty"`
+	DomainDenylist           *[]string `json:"domain_denylist,omitempty"`
+	DomainAllowlist          *[]string `json:"domain_allowlist,omitempty"`
+	AutoTakeoverSensitive    *bool     `json:"auto_takeover_sensitive,omitempty"`
 }
 
 // DefaultConfig returns safe fail-closed defaults.
@@ -105,6 +114,8 @@ func DefaultConfig() Config {
 		MaxFrameBytes:            DefaultMaxFrameBytes,
 		PersistentBrowserProfile: true,
 		BrowserExtensionEnabled:  true,
+		DomainDenylist:           DefaultDomainDenylist(),
+		AutoTakeoverSensitive:    true,
 	}
 }
 
@@ -122,6 +133,8 @@ func (c Config) Normalize() Config {
 	}
 	c.StreamJPEGQuality = clampOrDefault(c.StreamJPEGQuality, DefaultStreamJPEGQuality, 35, 85)
 	c.MaxFrameBytes = clampOrDefault(c.MaxFrameBytes, DefaultMaxFrameBytes, 32768, 524288)
+	c.DomainDenylist = NormalizeDomainPatterns(c.DomainDenylist)
+	c.DomainAllowlist = NormalizeDomainPatterns(c.DomainAllowlist)
 	return c
 }
 
@@ -165,6 +178,15 @@ func (c Config) Apply(p ConfigPatch) Config {
 	}
 	if p.BrowserExtensionEnabled != nil {
 		c.BrowserExtensionEnabled = *p.BrowserExtensionEnabled
+	}
+	if p.DomainDenylist != nil {
+		c.DomainDenylist = append([]string(nil), (*p.DomainDenylist)...)
+	}
+	if p.DomainAllowlist != nil {
+		c.DomainAllowlist = append([]string(nil), (*p.DomainAllowlist)...)
+	}
+	if p.AutoTakeoverSensitive != nil {
+		c.AutoTakeoverSensitive = *p.AutoTakeoverSensitive
 	}
 	return c.Normalize()
 }
@@ -266,6 +288,9 @@ type ActionEvent struct {
 	OpenedTabID     string `json:"opened_tab_id,omitempty"`
 	OpenedTabURL    string `json:"opened_tab_url,omitempty"`
 	OpenedTabTitle  string `json:"opened_tab_title,omitempty"`
+	TabURL          string `json:"tab_url,omitempty"`
+	TabTitle        string `json:"tab_title,omitempty"`
+	Brand           string `json:"brand,omitempty"`
 }
 
 // Observation combines window metadata, optional AT-SPI summary, and optional JPEG frame.

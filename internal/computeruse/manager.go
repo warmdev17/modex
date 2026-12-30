@@ -61,6 +61,7 @@ type Manager struct {
 	hasLastHash   bool
 	frameSeq      uint64
 	actionSeq     uint64
+	pickSeq       uint64
 	actionLog     []ActionEvent
 	viewerCount   int
 	streamPaused  bool
@@ -129,6 +130,12 @@ func NewManager(opts ManagerOptions) *Manager {
 	})
 	m.bridge.onTabOpened = m.handleBrowserTabOpened
 	m.bridge.onTabClosed = m.handleBrowserTabClosed
+	m.bridge.onElementPicked = m.handleExtensionElementPicked
+	m.bridge.policyFn = func() ([]string, []string) {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		return append([]string(nil), m.cfg.DomainDenylist...), append([]string(nil), m.cfg.DomainAllowlist...)
+	}
 	m.wg.Add(3)
 	go m.frameLoop()
 	go m.frameEmitLoop()
@@ -260,6 +267,9 @@ func (m *Manager) UpdateConfig(ctx context.Context, patch ConfigPatch) (Config, 
 	}
 	if shouldStopBrowser {
 		_ = m.StopInternalBrowser(ctx, "disabled")
+	}
+	if m.bridge != nil {
+		m.bridge.PushPolicy(next.DomainDenylist, next.DomainAllowlist)
 	}
 	m.emitTabsUpdated()
 	m.signalWake()
@@ -517,7 +527,8 @@ func (m *Manager) SetTakeover(active bool, reason string) (SessionInfo, error) {
 	m.mu.Lock()
 	viewSrc := m.viewSource
 	hasSandbox := m.handle != nil && m.session != nil && m.handle.Alive()
-	if !hasSandbox && viewSrc != ViewSourceBrowser {
+	hasBrowser := viewSrc == ViewSourceBrowser || (m.browser != nil && m.browser.Alive()) || (m.cfg.BrowserExtensionEnabled && m.bridge != nil && m.bridge.ClientCount() > 0)
+	if !hasSandbox && !hasBrowser {
 		m.mu.Unlock()
 		return SessionInfo{}, ErrNoSession
 	}
@@ -544,7 +555,15 @@ func (m *Manager) SetTakeover(active bool, reason string) (SessionInfo, error) {
 			TakeoverReason: sanitizeActionText(reason, 200),
 			LastActivityAt: m.nowFn().Unix(),
 		}
+		activeTab := m.activeTabID
 		m.mu.Unlock()
+		if m.bridge != nil {
+			if src, rawID, ok := ParseBrowserTabID(activeTab); ok && src == BrowserSourceExtension {
+				tctx, tcancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+				_ = m.bridge.SetTabTakeover(tctx, rawID, active, cp.TakeoverReason)
+				tcancel()
+			}
+		}
 		m.emitTabsUpdated()
 		m.bumpBurst()
 		return cp, nil
@@ -587,13 +606,43 @@ func (m *Manager) RequestTakeover(reason string) (SessionInfo, error) {
 		m.mu.Unlock()
 		return SessionInfo{}, ErrDisabled
 	}
-	if m.handle == nil || m.session == nil || !m.handle.Alive() {
-		m.mu.Unlock()
-		return SessionInfo{}, ErrNoSession
-	}
 	cleanReason := sanitizeActionText(reason, 240)
 	if cleanReason == "" {
 		cleanReason = "Human assistance requested"
+	}
+	if m.handle == nil || m.session == nil || !m.handle.Alive() {
+		if m.viewSource == ViewSourceBrowser || (m.browser != nil && m.browser.Alive()) || (m.cfg.BrowserExtensionEnabled && m.bridge != nil && m.bridge.ClientCount() > 0) {
+			tabID := m.activeTabID
+			m.browserLease = LeaseUser
+			cp := SessionInfo{
+				ID:             defaultStr(tabID, "browser"),
+				Mode:           ViewSourceBrowser,
+				State:          StateTakeover,
+				LeaseOwner:     LeaseUser,
+				TakeoverReason: cleanReason,
+				LastActivityAt: m.nowFn().Unix(),
+			}
+			m.mu.Unlock()
+			if m.bridge != nil {
+				if src, rawID, ok := ParseBrowserTabID(tabID); ok && src == BrowserSourceExtension {
+					tctx, tcancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+					_ = m.bridge.SetTabTakeover(tctx, rawID, true, cleanReason)
+					tcancel()
+				}
+			}
+			m.recordBrowserAction(cp.ID, "agent", "takeover", -1, -1, "takeover requested: "+cleanReason, "")
+			m.emit("computer/takeover_required", map[string]any{
+				"session_id":   cp.ID,
+				"reason":       cleanReason,
+				"timestamp_ms": m.nowFn().UnixMilli(),
+			})
+			m.emitTabsUpdated()
+			m.bumpBurst()
+			m.notifyChange()
+			return cp, nil
+		}
+		m.mu.Unlock()
+		return SessionInfo{}, ErrNoSession
 	}
 	m.session.State = StateTakeover
 	m.session.LeaseOwner = LeaseUser

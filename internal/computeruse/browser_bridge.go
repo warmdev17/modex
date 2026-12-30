@@ -22,6 +22,7 @@ const (
 type extBridgeEnvelope struct {
 	ID          int64           `json:"id,omitempty"`
 	Type        string          `json:"type,omitempty"`
+	Version     string          `json:"version,omitempty"`
 	Brand       string          `json:"brand,omitempty"`
 	Method      string          `json:"method,omitempty"`
 	Params      json.RawMessage `json:"params,omitempty"`
@@ -34,9 +35,29 @@ type extBridgeEnvelope struct {
 	Level       string          `json:"level,omitempty"`
 	Text        string          `json:"text,omitempty"`
 	URL         string          `json:"url,omitempty"`
-	WasShared   bool            `json:"was_shared,omitempty"`
-	WasAttached bool            `json:"was_attached,omitempty"`
-	TimestampMs int64           `json:"timestamp_ms,omitempty"`
+	WasShared    bool            `json:"was_shared,omitempty"`
+	WasAttached  bool            `json:"was_attached,omitempty"`
+	RequestID    string          `json:"request_id,omitempty"`
+	HTTPMethod   string          `json:"http_method,omitempty"`
+	ResourceType string          `json:"resource_type,omitempty"`
+	Status       int             `json:"status,omitempty"`
+	StatusText   string          `json:"status_text,omitempty"`
+	MimeType     string          `json:"mime_type,omitempty"`
+	DurationMs   int64           `json:"duration_ms,omitempty"`
+	Failed       bool            `json:"failed,omitempty"`
+	ErrorText    string          `json:"error_text,omitempty"`
+	TimestampMs  int64           `json:"timestamp_ms,omitempty"`
+	Tag          string          `json:"tag,omitempty"`
+	Role         string          `json:"role,omitempty"`
+	Name         string          `json:"name,omitempty"`
+	Selector     string          `json:"selector,omitempty"`
+	TextExcerpt  string          `json:"text_excerpt,omitempty"`
+	PX           int             `json:"px,omitempty"`
+	PY           int             `json:"py,omitempty"`
+	PW           int             `json:"pw,omitempty"`
+	PH           int             `json:"ph,omitempty"`
+	VW           int             `json:"vw,omitempty"`
+	VH           int             `json:"vh,omitempty"`
 }
 
 type extTabPayload struct {
@@ -62,6 +83,7 @@ type bridgeClient struct {
 	writeMu sync.Mutex
 	mu      sync.Mutex
 	pending map[int64]chan bridgeReply
+	version string
 	brand   string
 	tabs    []BrowserTab
 	closed  bool
@@ -91,9 +113,11 @@ func (c *bridgeClient) failPending(err error) {
 }
 
 type browserBridge struct {
-	onChange    func()
-	onTabOpened func(childID, openerID, title, url string)
-	onTabClosed func(tabID string)
+	onChange        func()
+	onTabOpened     func(childID, openerID, title, url string)
+	onTabClosed     func(tabID string)
+	onElementPicked func(tabID string, info cdpPickedElementInfo)
+	policyFn        func() ([]string, []string)
 
 	nextClientID atomic.Int64
 	nextReqID    atomic.Int64
@@ -101,6 +125,7 @@ type browserBridge struct {
 	mu      sync.Mutex
 	clients map[int64]*bridgeClient
 	console []BrowserConsoleEntry
+	network []BrowserNetworkEntry
 	closeFn func() error
 }
 
@@ -133,6 +158,49 @@ func (bb *browserBridge) ClientBrands() map[string]int {
 	return out
 }
 
+func (bb *browserBridge) ExtensionVersion() string {
+	cl := bb.activeClient()
+	if cl == nil {
+		return ""
+	}
+	cl.mu.Lock()
+	defer cl.mu.Unlock()
+	return cl.version
+}
+
+func (bb *browserBridge) PushPolicy(denylist, allowlist []string) {
+	bb.mu.Lock()
+	clients := make([]*bridgeClient, 0, len(bb.clients))
+	for _, cl := range bb.clients {
+		clients = append(clients, cl)
+	}
+	bb.mu.Unlock()
+	for _, cl := range clients {
+		_ = cl.sendJSON(map[string]any{
+			"type":             "policy_sync",
+			"domain_denylist":  denylist,
+			"domain_allowlist": allowlist,
+		})
+	}
+}
+
+func (bb *browserBridge) SetTabTakeover(ctx context.Context, rawTabID string, active bool, reason string) error {
+	numID, err := strconv.Atoi(rawTabID)
+	if err != nil || numID <= 0 {
+		return nil
+	}
+	cl := bb.clientForTab(rawTabID)
+	if cl == nil {
+		return nil
+	}
+	_, err = bb.callClient(ctx, cl, "set_takeover", map[string]any{
+		"tab_id": numID,
+		"active": active,
+		"reason": reason,
+	})
+	return err
+}
+
 func (bb *browserBridge) Tabs() []BrowserTab {
 	bb.mu.Lock()
 	defer bb.mu.Unlock()
@@ -150,6 +218,18 @@ func (bb *browserBridge) Console(tabID string) []BrowserConsoleEntry {
 	defer bb.mu.Unlock()
 	var out []BrowserConsoleEntry
 	for _, entry := range bb.console {
+		if tabID == "" || entry.TabID == tabID {
+			out = append(out, entry)
+		}
+	}
+	return out
+}
+
+func (bb *browserBridge) Network(tabID string) []BrowserNetworkEntry {
+	bb.mu.Lock()
+	defer bb.mu.Unlock()
+	var out []BrowserNetworkEntry
+	for _, entry := range bb.network {
 		if tabID == "" || entry.TabID == tabID {
 			out = append(out, entry)
 		}
@@ -393,8 +473,18 @@ func (bb *browserBridge) serveStream(r io.Reader, w io.Writer, closeFn func() er
 			}
 			cl.mu.Lock()
 			cl.brand = brand
+			cl.version = strings.TrimSpace(env.Version)
 			cl.mu.Unlock()
-			_ = cl.sendJSON(map[string]any{"type": "pong"})
+			var deny, allow []string
+			if bb.policyFn != nil {
+				deny, allow = bb.policyFn()
+			}
+			_ = cl.sendJSON(map[string]any{
+				"type":                       "pong",
+				"expected_extension_version": ExpectedExtensionVersion,
+				"domain_denylist":            deny,
+				"domain_allowlist":           allow,
+			})
 			if bb.onChange != nil {
 				bb.onChange()
 			}
@@ -482,6 +572,36 @@ func (bb *browserBridge) serveStream(r io.Reader, w io.Writer, closeFn func() er
 					bb.onChange()
 				}
 			}
+		case "network_event":
+			if env.URL != "" {
+				cleanURL := SanitizeNetworkURL(env.URL)
+				if cleanURL != "" {
+					ts := env.TimestampMs
+					if ts <= 0 {
+						ts = time.Now().UnixMilli()
+					}
+					tabID := ""
+					if env.TabID > 0 {
+						tabID = "ext:" + strconv.Itoa(env.TabID)
+					}
+					bb.mu.Lock()
+					bb.network = upsertBrowserNetworkEntry(bb.network, BrowserNetworkEntry{
+						TabID:        tabID,
+						RequestID:    env.RequestID,
+						Method:       strings.ToUpper(strings.TrimSpace(env.HTTPMethod)),
+						URL:          cleanURL,
+						ResourceType: truncateUTF8(env.ResourceType, 32),
+						Status:       env.Status,
+						StatusText:   truncateUTF8(env.StatusText, 64),
+						MimeType:     truncateUTF8(env.MimeType, 96),
+						DurationMs:   env.DurationMs,
+						Failed:       env.Failed,
+						ErrorText:    truncateUTF8(env.ErrorText, 160),
+						TimestampMs:  ts,
+					})
+					bb.mu.Unlock()
+				}
+			}
 		case "tab_closed":
 			if env.TabID > 0 {
 				closedID := "ext:" + strconv.Itoa(env.TabID)
@@ -494,11 +614,38 @@ func (bb *browserBridge) serveStream(r io.Reader, w io.Writer, closeFn func() er
 				}
 				cl.tabs = kept
 				cl.mu.Unlock()
+				bb.mu.Lock()
+				keptNet := bb.network[:0]
+				for _, ne := range bb.network {
+					if ne.TabID != closedID {
+						keptNet = append(keptNet, ne)
+					}
+				}
+				bb.network = keptNet
+				bb.mu.Unlock()
 				if bb.onTabClosed != nil {
 					bb.onTabClosed(closedID)
 				} else if bb.onChange != nil {
 					bb.onChange()
 				}
+			}
+		case "element_picked":
+			if env.TabID > 0 && bb.onElementPicked != nil {
+				tabID := "ext:" + strconv.Itoa(env.TabID)
+				info := cdpPickedElementInfo{
+					Tag:         truncateUTF8(strings.ToLower(strings.TrimSpace(env.Tag)), 32),
+					Role:        truncateUTF8(strings.TrimSpace(env.Role), 32),
+					Name:        truncateUTF8(strings.TrimSpace(env.Name), 120),
+					Selector:    truncateUTF8(strings.TrimSpace(env.Selector), 240),
+					TextExcerpt: truncateUTF8(strings.TrimSpace(env.TextExcerpt), 160),
+					PX:          env.PX,
+					PY:          env.PY,
+					PW:          env.PW,
+					PH:          env.PH,
+					VW:          env.VW,
+					VH:          env.VH,
+				}
+				go bb.onElementPicked(tabID, info)
 			}
 		case "detached":
 			if bb.onChange != nil {

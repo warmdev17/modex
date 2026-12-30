@@ -527,4 +527,145 @@ class HostComputerTest {
         assertFalse(ctrl.uiState.browserTakeover)
         assertTrue(sent.isEmpty())
     }
+
+    @Test
+    fun actionEventParsesMetadataFilmstripAndTurnPreviews() {
+        val evt = parseComputerActionEvent(
+            JSONObject()
+                .put("seq", 10L)
+                .put("session_id", "ext:42")
+                .put("actor", "agent")
+                .put("kind", "click")
+                .put("summary", "click @e1")
+                .put("thumbnail_base64", "AQID")
+                .put("timestamp_ms", 1_000L)
+                .put("opened_tab_id", "ext:99")
+                .put("tab_url", "https://example.test/page")
+                .put("tab_title", "Example Page")
+                .put("brand", "brave"),
+        )
+        assertNotNull(evt)
+        assertEquals("ext:99", evt!!.openedTabId)
+        assertEquals("https://example.test/page", evt.tabUrl)
+        assertEquals("Example Page", evt.tabTitle)
+        assertEquals("brave", evt.brand)
+
+        // Filmstrip deduplicates consecutive identical snapshots and samples max 4 chronologically.
+        val dup = evt.copy(seq = 11L, timestampMs = 1_100L)
+        val many = listOf(
+            evt,
+            dup,
+            evt.copy(seq = 12L, kind = "navigate", summary = "nav 2", thumbnailBase64 = "B", timestampMs = 1_500L),
+            evt.copy(seq = 13L, kind = "type", summary = "type 3", thumbnailBase64 = "C", timestampMs = 2_000L),
+            evt.copy(seq = 14L, kind = "select", summary = "sel 4", thumbnailBase64 = "D", timestampMs = 2_500L),
+            evt.copy(seq = 15L, kind = "fill_form", summary = "form 5", thumbnailBase64 = "E", timestampMs = 3_000L),
+            evt.copy(seq = 16L, kind = "observe", summary = "obs 6", thumbnailBase64 = "F", timestampMs = 3_500L),
+        )
+        val strip = selectBrowserPreviewFilmstrip(many, maxSteps = 4)
+        assertEquals(4, strip.size)
+        assertEquals(10L, strip.first().seq)
+        assertEquals(16L, strip.last().seq)
+        assertTrue(strip.zipWithNext().all { (a, b) -> a.timestampMs < b.timestampMs })
+
+        // Turn preview resolution partitions browser actions strictly by turn windows.
+        val t1Prompt = ChatEntry(id = "p1", role = "You", status = "completed", startedAtMs = 1_000L, durationMs = 2_000L)
+        val t2Prompt = ChatEntry(id = "p2", role = "You", status = "completed", startedAtMs = 10_000L, durationMs = 3_000L)
+        val b1 = TurnActivityBundle("t1", t1Prompt, emptyList(), 0, 0, 0, 0, running = false, hasError = false)
+        val b2 = TurnActivityBundle("t2", t2Prompt, emptyList(), 0, 0, 0, 0, running = false, hasError = false)
+        val a1 = evt.copy(seq = 1L, timestampMs = 1_500L, thumbnailBase64 = "T1")
+        val a2 = evt.copy(seq = 2L, timestampMs = 11_000L, thumbnailBase64 = "T2", tabTitle = "Turn 2 Tab")
+        val previews = resolveTurnBrowserPreviews(listOf(b1, b2), listOf(a1, a2), BrowserStatus())
+        assertEquals(2, previews.size)
+        assertEquals(1L, previews["t1"]?.latestAction?.seq)
+        assertEquals(2L, previews["t2"]?.latestAction?.seq)
+        assertEquals("Turn 2 Tab", previews["t2"]?.title)
+        assertEquals("example.test", previews["t2"]?.host)
+    }
+
+    @Test
+    fun parsesDomainGuardAutoTakeoverAndVersionMismatch() {
+        val status = parseComputerStatus(
+            JSONObject()
+                .put(
+                    "config",
+                    JSONObject()
+                        .put("enabled", true)
+                        .put("auto_takeover_sensitive", false)
+                        .put("domain_denylist", JSONArray().put("*.chase.com").put("vault.bitwarden.com"))
+                        .put("domain_allowlist", JSONArray().put("github.com")),
+                )
+                .put("diagnostics", JSONObject().put("os", "linux").put("ready", true))
+                .put(
+                    "browser",
+                    JSONObject()
+                        .put("extension_connected", true)
+                        .put("extension_version", "0.1.0")
+                        .put("expected_extension_version", "0.2.0")
+                        .put("extension_version_mismatch", true),
+                ),
+        )
+        assertNotNull(status)
+        assertFalse(status!!.config.autoTakeoverSensitive)
+        assertEquals(listOf("*.chase.com", "vault.bitwarden.com"), status.config.domainDenylist)
+        assertEquals(listOf("github.com"), status.config.domainAllowlist)
+        assertEquals("0.1.0", status.browser.extensionVersion)
+        assertEquals("0.2.0", status.browser.expectedExtensionVersion)
+        assertTrue(status.browser.extensionVersionMismatch)
+    }
+
+    @Test
+    fun parsesAndFormatsPickedElementsAlongsideBrowserTarget() {
+        val el = parsePickedBrowserElement(
+            JSONObject()
+                .put("id", "pick-7")
+                .put("tab_id", "ext:55")
+                .put("tag", "button")
+                .put("role", "button")
+                .put("name", "Deploy now")
+                .put("selector", "#deploy-btn")
+                .put("text_excerpt", "Deploy now")
+                .put("x", 240)
+                .put("y", 180)
+                .put("width", 120)
+                .put("height", 44)
+                .put("thumbnail_base64", "AQID"),
+        )
+        assertNotNull(el)
+        assertEquals("<button> Deploy now", el!!.displayLabel)
+
+        val combined = appendPickedElementsBlock(
+            "Make this green @tab:ext-55-app",
+            listOf(el),
+        ) + "\n\n[Modex Browser Target]\n- @tab:ext-55-app -> tab_id=ext:55 source=extension brand=chrome title=\"App\" url=https://app.test"
+        val parsed = parseBrowserTargetBlock(combined)
+        assertEquals("Make this green", parsed.cleanText)
+        assertEquals(1, parsed.tabs.size)
+        assertEquals(1, parsed.pickedElements.size)
+        assertEquals("#deploy-btn", parsed.pickedElements[0].selector)
+        assertEquals("button", parsed.pickedElements[0].tag)
+
+        val onlyPicked = parseBrowserTargetBlock(appendPickedElementsBlock("Fix spacing", listOf(el)))
+        assertEquals("Fix spacing", onlyPicked.cleanText)
+        assertTrue(onlyPicked.tabs.isEmpty())
+        assertEquals(1, onlyPicked.pickedElements.size)
+
+        val sent = mutableListOf<Pair<String, JSONObject>>()
+        val ctrl = ComputerUseController(
+            isConnected = { true },
+            isSupported = { true },
+            onRequest = { m, p, _ -> sent.add(m to p); sent.size.toLong() },
+        )
+        ctrl.pickBrowserElement(250, 300, "ext:55")
+        assertTrue(ctrl.uiState.pickingElement)
+        assertEquals("computer/browser/pick", sent.single().first)
+        ctrl.applyResponse(
+            1L,
+            "computer/browser/pick",
+            JSONObject().put("result", JSONObject().put("element", JSONObject().put("id", "pick-7").put("tab_id", "ext:55").put("tag", "button").put("selector", "#deploy-btn"))),
+        )
+        assertFalse(ctrl.uiState.pickingElement)
+        assertEquals(1, ctrl.uiState.pickedElements.size)
+        ctrl.removePickedElement("pick-7")
+        assertTrue(ctrl.uiState.pickedElements.isEmpty())
+    }
 }

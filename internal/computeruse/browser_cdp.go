@@ -234,93 +234,254 @@ func cdpCaptureTabJPEGWithOptions(ctx context.Context, caller CDPCaller, tabID s
 	return data, w, h, nil
 }
 
+const deepElementFromPointJS = `const deepElementFromPoint = (startX, startY) => {
+  let doc = document;
+  let x = startX;
+  let y = startY;
+  let offsetX = 0;
+  let offsetY = 0;
+  let hit = null;
+  for (let depth = 0; depth < 8; depth++) {
+    let cur = null;
+    try { cur = doc.elementFromPoint(x, y); } catch { break; }
+    if (!cur) break;
+    hit = cur;
+    if (cur.shadowRoot && typeof cur.shadowRoot.elementFromPoint === 'function') {
+      try {
+        const inner = cur.shadowRoot.elementFromPoint(x, y);
+        if (inner && inner !== cur) {
+          doc = cur.shadowRoot;
+          continue;
+        }
+      } catch {}
+    }
+    if (cur.tagName === 'IFRAME') {
+      try {
+        const fdoc = cur.contentDocument;
+        const fwin = cur.contentWindow;
+        if (fdoc && fwin) {
+          const fr = cur.getBoundingClientRect();
+          const view = doc.defaultView || (doc.ownerDocument && doc.ownerDocument.defaultView) || window;
+          const st = view.getComputedStyle(cur);
+          const dx = (parseFloat(st.borderLeftWidth) || 0) + (parseFloat(st.paddingLeft) || 0);
+          const dy = (parseFloat(st.borderTopWidth) || 0) + (parseFloat(st.paddingTop) || 0);
+          offsetX += fr.left + dx;
+          offsetY += fr.top + dy;
+          x = x - fr.left - dx;
+          y = y - fr.top - dy;
+          doc = fdoc;
+          continue;
+        }
+      } catch {}
+    }
+    break;
+  }
+  return { hit, doc, offsetX, offsetY };
+};`
+
 const browserSnapshotJS = `(() => {
   const vw = Math.max(1, window.innerWidth || document.documentElement.clientWidth || 1280);
   const vh = Math.max(1, window.innerHeight || document.documentElement.clientHeight || 720);
-  const isVisibleRect = (el) => {
-    if (!el || el.closest('[aria-hidden="true"]')) return null;
-    const style = window.getComputedStyle(el);
-    if (!style || style.display === 'none' || style.visibility === 'hidden' || parseFloat(style.opacity || '1') === 0) return null;
-    const r = el.getBoundingClientRect();
-    if (r.width < 2 || r.height < 2) return null;
-    if (r.bottom < 0 || r.right < 0 || r.top > vh || r.left > vw) return null;
-    return { r, style };
+  const maxVisited = 2500;
+  const maxShadowDepth = 6;
+  const maxFrameDepth = 3;
+  const editableSelector = 'input,textarea,select,[role="textbox"],[role="searchbox"],[role="combobox"],[contenteditable="true"],[contenteditable="plaintext-only"]';
+  const interactiveSelector = 'a[href],button,input,textarea,select,[role="button"],[role="link"],[role="textbox"],[role="searchbox"],[role="tab"],[role="checkbox"],[role="radio"],[role="combobox"],[role="menuitem"],[contenteditable="true"],[contenteditable="plaintext-only"]';
+  const isDialogNode = (el) => {
+    if (!el || el.nodeType !== 1) return false;
+    const role = el.getAttribute('role');
+    if (role === 'dialog' || el.getAttribute('aria-modal') === 'true') return true;
+    return el.tagName === 'DIALOG' && el.hasAttribute('open');
   };
-  const effectiveZ = (el) => {
+  const isAriaHidden = (el) => {
+    let cur = el;
+    while (cur) {
+      if (cur.nodeType === 1 && cur.getAttribute && cur.getAttribute('aria-hidden') === 'true') return true;
+      cur = cur.parentNode || cur.host || null;
+    }
+    return false;
+  };
+  const isInComposed = (target, node) => {
+    let cur = node;
+    while (cur) {
+      if (cur === target) return true;
+      cur = cur.parentNode || cur.host || null;
+    }
+    return false;
+  };
+  const effectiveZ = (el, win) => {
     let cur = el;
     let maxZ = 0;
-    while (cur && cur.nodeType === 1) {
-      const st = window.getComputedStyle(cur);
-      const z = parseInt(st.zIndex, 10);
-      if (Number.isFinite(z) && z > maxZ) maxZ = z;
-      cur = cur.parentElement;
+    while (cur) {
+      if (cur.nodeType === 1) {
+        try {
+          const st = win.getComputedStyle(cur);
+          const z = parseInt(st.zIndex, 10);
+          if (Number.isFinite(z) && z > maxZ) maxZ = z;
+        } catch {}
+      }
+      cur = cur.parentNode || cur.host || null;
     }
     return maxZ;
   };
-  const dialogNodes = Array.from(document.querySelectorAll('[role="dialog"],[aria-modal="true"],dialog[open]'));
+  let visited = 0;
+  let order = 0;
+  const rawCandidates = [];
+  const dialogCandidates = [];
+  const extraTextParts = [];
+  const seen = new Set();
+
+  const walkElement = (el, win, offX, offY, frameDepth, shadowDepth, ctxLabel) => {
+    if (!el || el.nodeType !== 1 || visited >= maxVisited) return;
+    if (el.id === '__modex_overlay_host__') return;
+    visited++;
+    let st = null;
+    try { st = win.getComputedStyle(el); } catch {}
+    if (st && st.display === 'none') return;
+
+    const r = el.getBoundingClientRect();
+    const visibleSelf = !st || (st.visibility !== 'hidden' && parseFloat(st.opacity || '1') !== 0);
+    const gx = r.left + offX;
+    const gy = r.top + offY;
+    const inViewport = r.width >= 2 && r.height >= 2 && (gx + r.width) >= 0 && (gy + r.height) >= 0 && gy <= vh && gx <= vw;
+
+    if (visibleSelf && inViewport && !isAriaHidden(el)) {
+      if (isDialogNode(el) && r.width >= 120 && r.height >= 80) {
+        dialogCandidates.push({ el, z: effectiveZ(el, win), order: order++ });
+      }
+      let matchesInteractive = false;
+      try { matchesInteractive = el.matches(interactiveSelector); } catch {}
+      if (matchesInteractive) {
+        const role = (el.getAttribute('role') || el.tagName.toLowerCase()).slice(0, 24);
+        const aria = el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('title') || '';
+        const txt = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+        const name = (aria || txt || el.getAttribute('name') || '').slice(0, 80);
+        const rx = Math.round(gx);
+        const ry = Math.round(gy);
+        const rw = Math.round(r.width);
+        const rh = Math.round(r.height);
+        const dedupKey = rx + ':' + ry + ':' + rw + ':' + rh + ':' + name.toLowerCase();
+        if (!seen.has(dedupKey)) {
+          seen.add(dedupKey);
+          let isEditable = false;
+          try { isEditable = el.matches(editableSelector) || Boolean(el.isContentEditable); } catch {}
+          const isPassword = el.tagName === 'INPUT' && el.type === 'password';
+          const val = isPassword ? '' : (typeof el.value === 'string' ? el.value.slice(0, 60) : '');
+          let newTab = false;
+          try {
+            const targetAttr = el.getAttribute('target') || '';
+            newTab = Boolean(targetAttr.toLowerCase() === '_blank' || (el.closest && el.closest('a[target="_blank"]')));
+          } catch {}
+          rawCandidates.push({
+            el,
+            isEditable,
+            order: order++,
+            role,
+            name,
+            value: val,
+            new_tab: newTab,
+            context: ctxLabel || '',
+            x: rx,
+            y: ry,
+            width: rw,
+            height: rh,
+            center_x: Math.max(0, Math.min(1000, Math.round(((gx + r.width / 2) / vw) * 1000))),
+            center_y: Math.max(0, Math.min(1000, Math.round(((gy + r.height / 2) / vh) * 1000))),
+          });
+        }
+      }
+    }
+
+    if (el.shadowRoot && shadowDepth < maxShadowDepth) {
+      const sLabel = ctxLabel || 'shadow';
+      if (extraTextParts.length < 6) {
+        try {
+          const stxt = (el.shadowRoot.textContent || '').replace(/\s+/g, ' ').trim();
+          if (stxt) extraTextParts.push(stxt.slice(0, 220));
+        } catch {}
+      }
+      const sChildren = el.shadowRoot.children;
+      for (let i = 0; i < sChildren.length && visited < maxVisited; i++) {
+        walkElement(sChildren[i], win, offX, offY, frameDepth, shadowDepth + 1, sLabel);
+      }
+    }
+
+    if (el.tagName === 'IFRAME' && frameDepth < maxFrameDepth && visibleSelf && inViewport) {
+      try {
+        const fdoc = el.contentDocument;
+        const fwin = el.contentWindow;
+        if (fdoc && fdoc.documentElement && fwin) {
+          const dx = st ? ((parseFloat(st.borderLeftWidth) || 0) + (parseFloat(st.paddingLeft) || 0)) : 0;
+          const dy = st ? ((parseFloat(st.borderTopWidth) || 0) + (parseFloat(st.paddingTop) || 0)) : 0;
+          const rawTitle = (el.getAttribute('title') || el.getAttribute('name') || '').replace(/\s+/g, ' ').trim().slice(0, 24);
+          const fLabel = rawTitle ? ('iframe:' + rawTitle) : 'iframe';
+          if (extraTextParts.length < 6 && fdoc.body) {
+            const ftxt = (fdoc.body.innerText || fdoc.body.textContent || '').replace(/\s+/g, ' ').trim();
+            if (ftxt) extraTextParts.push(ftxt.slice(0, 260));
+          }
+          walkElement(fdoc.documentElement, fwin, gx + dx, gy + dy, frameDepth + 1, shadowDepth, fLabel);
+        }
+      } catch {}
+    }
+
+    const children = el.children;
+    for (let i = 0; i < children.length && visited < maxVisited; i++) {
+      walkElement(children[i], win, offX, offY, frameDepth, shadowDepth, ctxLabel);
+    }
+  };
+
+  if (document.documentElement) {
+    walkElement(document.documentElement, window, 0, 0, 0, 0, '');
+  }
+
   let activeModal = null;
   let bestZ = -1;
   let bestOrder = -1;
-  dialogNodes.forEach((d, idx) => {
-    const info = isVisibleRect(d);
-    if (!info || info.r.width < 120 || info.r.height < 80) return;
-    const z = effectiveZ(d);
-    if (z > bestZ || (z === bestZ && idx > bestOrder)) {
-      bestZ = z;
-      bestOrder = idx;
-      activeModal = d;
+  for (const d of dialogCandidates) {
+    if (d.z > bestZ || (d.z === bestZ && d.order > bestOrder)) {
+      bestZ = d.z;
+      bestOrder = d.order;
+      activeModal = d.el;
     }
-  });
-  const editableSelector = 'input,textarea,select,[role="textbox"],[role="searchbox"],[role="combobox"],[contenteditable="true"],[contenteditable="plaintext-only"]';
-  const selector = 'a[href],button,input,textarea,select,[role="button"],[role="link"],[role="textbox"],[role="searchbox"],[role="tab"],[role="checkbox"],[role="radio"],[role="combobox"],[role="menuitem"],[contenteditable="true"],[contenteditable="plaintext-only"]';
-  const nodes = Array.from(document.querySelectorAll(selector));
-  const candidates = [];
-  const seen = new Set();
-  for (let i = 0; i < nodes.length; i++) {
-    const el = nodes[i];
-    const info = isVisibleRect(el);
-    if (!info) continue;
-    const r = info.r;
-    const role = (el.getAttribute('role') || el.tagName.toLowerCase()).slice(0, 24);
-    const aria = el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('title') || '';
-    const txt = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
-    const name = (aria || txt || el.getAttribute('name') || '').slice(0, 80);
-    const rx = Math.round(r.left);
-    const ry = Math.round(r.top);
-    const rw = Math.round(r.width);
-    const rh = Math.round(r.height);
-    const dedupKey = rx + ':' + ry + ':' + rw + ':' + rh + ':' + name.toLowerCase();
-    if (seen.has(dedupKey)) continue;
-    seen.add(dedupKey);
-    const inModal = Boolean(activeModal && activeModal.contains(el));
-    const isEditable = el.matches(editableSelector) || el.isContentEditable;
-    const tier = inModal ? (isEditable ? 0 : 1) : (isEditable ? 2 : 3);
-    const isPassword = el.tagName === 'INPUT' && el.type === 'password';
-    const val = isPassword ? '' : (typeof el.value === 'string' ? el.value.slice(0, 60) : '');
-    const targetAttr = (el.getAttribute && el.getAttribute('target')) || '';
-    const newTab = Boolean(targetAttr.toLowerCase() === '_blank' || (el.closest && el.closest('a[target="_blank"]')));
-    candidates.push({
-      tier,
-      order: i,
-      role,
-      name,
-      value: val,
-      new_tab: newTab,
-      x: rx,
-      y: ry,
-      width: rw,
-      height: rh,
-      center_x: Math.max(0, Math.min(1000, Math.round(((r.left + r.width / 2) / vw) * 1000))),
-      center_y: Math.max(0, Math.min(1000, Math.round(((r.top + r.height / 2) / vh) * 1000))),
-    });
   }
-  candidates.sort((a, b) => (a.tier - b.tier) || (a.order - b.order));
-  const elements = candidates.slice(0, 100).map((c, idx) => ({
+
+  const ranked = rawCandidates.map((c) => {
+    const inModal = Boolean(activeModal && isInComposed(activeModal, c.el));
+    const tier = inModal ? (c.isEditable ? 0 : 1) : (c.isEditable ? 2 : 3);
+    return { ...c, tier };
+  });
+  ranked.sort((a, b) => (a.tier - b.tier) || (a.order - b.order));
+
+  // Repetitive-feed dedup: keep modal/editable controls untouched; cap identical tier-3 (role, name) at 3.
+  const kept = [];
+  const repCounts = new Map();
+  const collapsed = new Map();
+  for (const c of ranked) {
+    if (c.tier === 3 && c.name) {
+      const key = c.role + '|' + c.name.trim().toLowerCase();
+      const count = repCounts.get(key) || 0;
+      repCounts.set(key, count + 1);
+      if (count >= 3) {
+        const entry = collapsed.get(key) || { role: c.role, name: c.name.trim(), count: 0 };
+        entry.count++;
+        collapsed.set(key, entry);
+        continue;
+      }
+    }
+    kept.push(c);
+  }
+  const collapsedNotes = Array.from(collapsed.values())
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 6)
+    .map((e) => '(+' + e.count + ' more [' + e.role + '] "' + e.name.slice(0, 40) + '")');
+
+  const elements = kept.slice(0, 100).map((c, idx) => ({
     ref: '@e' + (idx + 1),
     role: c.role,
     name: c.name,
     value: c.value,
     new_tab: Boolean(c.new_tab),
+    context: c.context || '',
     x: c.x,
     y: c.y,
     width: c.width,
@@ -337,6 +498,10 @@ const browserSnapshotJS = `(() => {
     bodyText = remain > 40 ? (head + '\n' + pageText.slice(0, Math.min(300, remain))).slice(0, 1400) : head.slice(0, 1400);
   } else {
     bodyText = pageText.slice(0, 1400);
+    if (bodyText.length < 600 && extraTextParts.length > 0) {
+      const merged = (bodyText ? bodyText + ' ' : '') + extraTextParts.join(' ');
+      bodyText = merged.slice(0, 1400);
+    }
   }
   return {
     title: String(document.title || '').slice(0, 160),
@@ -344,6 +509,7 @@ const browserSnapshotJS = `(() => {
     width: Math.round(vw),
     height: Math.round(vh),
     text: bodyText,
+    collapsed_notes: collapsedNotes,
     elements,
   };
 })()`
@@ -364,8 +530,9 @@ func cdpSnapshotTab(ctx context.Context, caller CDPCaller, tabID string) (Browse
 				URL      string              `json:"url"`
 				Width    int                 `json:"width"`
 				Height   int                 `json:"height"`
-				Text     string              `json:"text"`
-				Elements []BrowserElementRef `json:"elements"`
+				Text           string              `json:"text"`
+				CollapsedNotes []string            `json:"collapsed_notes"`
+				Elements       []BrowserElementRef `json:"elements"`
 			} `json:"value"`
 		} `json:"result"`
 	}
@@ -391,11 +558,17 @@ func cdpSnapshotTab(ctx context.Context, caller CDPCaller, tabID string) (Browse
 				line += fmt.Sprintf(" value=%q", el.Value)
 			}
 			extra := ""
+			if el.Context != "" {
+				extra += fmt.Sprintf(" [%s]", el.Context)
+			}
 			if el.NewTab {
-				extra = " [opens new tab]"
+				extra += " [opens new tab]"
 			}
 			fmt.Fprintf(&b, "%s (%d,%d)%s\n", line, el.CenterX, el.CenterY, extra)
 		}
+	}
+	if len(v.CollapsedNotes) > 0 {
+		fmt.Fprintf(&b, "Collapsed repetitive controls: %s\n", strings.Join(v.CollapsedNotes, ", "))
 	}
 	if v.Text != "" {
 		b.WriteString("\nVisible text excerpt:\n")
@@ -506,7 +679,9 @@ func browserScrollFallbackJS(px, py, dx, dy int) string {
     const sx = dx !== 0 && (ox === 'auto' || ox === 'scroll' || ox === 'overlay') && el.scrollWidth > el.clientWidth + 1;
     return sy || sx;
   };
-  let cur = document.elementFromPoint(x, y);
+  %s
+  const deep = deepElementFromPoint(x, y);
+  let cur = deep.hit;
   let moved = false;
   while (cur && cur.nodeType === 1) {
     if (canScroll(cur)) {
@@ -518,7 +693,7 @@ func browserScrollFallbackJS(px, py, dx, dy int) string {
         break;
       }
     }
-    cur = cur.parentElement;
+    cur = cur.parentElement || (cur.parentNode && cur.parentNode.host) || null;
   }
   if (!moved) {
     const se = document.scrollingElement || document.documentElement;
@@ -531,7 +706,7 @@ func browserScrollFallbackJS(px, py, dx, dy int) string {
     }
   }
   return true;
-})()`, px, py, dx, dy)
+})()`, px, py, dx, dy, deepElementFromPointJS)
 }
 
 func cdpJSScroll(ctx context.Context, caller CDPCaller, tabID string, px, py, dx, dy int) error {
@@ -683,4 +858,552 @@ func mapX11KeyToCDP(k string) (key, code string, vk int, text string) {
 		}
 		return k, k, 0, ""
 	}
+}
+
+func cdpReadPageState(ctx context.Context, caller CDPCaller, tabID string) (state, url, title string, ok bool) {
+	raw, err := caller.CallCDP(ctx, tabID, "Runtime.evaluate", map[string]any{
+		"expression":    `({state: String(document.readyState || ''), url: String(location.href || ''), title: String(document.title || '').slice(0, 160)})`,
+		"returnByValue": true,
+		"awaitPromise":  false,
+	})
+	if err != nil {
+		return "", "", "", false
+	}
+	var env struct {
+		Result struct {
+			Value struct {
+				State string `json:"state"`
+				URL   string `json:"url"`
+				Title string `json:"title"`
+			} `json:"value"`
+		} `json:"result"`
+	}
+	if json.Unmarshal(raw, &env) != nil || env.Result.Value.State == "" {
+		return "", "", "", false
+	}
+	return env.Result.Value.State, env.Result.Value.URL, env.Result.Value.Title, true
+}
+
+func cdpSettleAfterAction(ctx context.Context, caller CDPCaller, tabID, prevURL string, maxWait time.Duration, waitURLChange bool) {
+	if maxWait <= 0 {
+		return
+	}
+	deadline := time.Now().Add(maxWait)
+	for {
+		checkCtx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+		state, curURL, _, ok := cdpReadPageState(checkCtx, caller, tabID)
+		cancel()
+		if !ok {
+			// Fake/unresponsive caller or tab without readyState: avoid blocking unnecessarily.
+			return
+		}
+		if state == "complete" && (!waitURLChange || prevURL == "" || curURL != prevURL) {
+			return
+		}
+		if time.Now().After(deadline) {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(80 * time.Millisecond):
+		}
+	}
+}
+
+func cdpWaitForCondition(ctx context.Context, caller CDPCaller, tabID, text, selector, urlContains, readyState string, timeoutMs int) (BrowserWaitResult, error) {
+	text = strings.TrimSpace(text)
+	selector = strings.TrimSpace(selector)
+	urlContains = strings.TrimSpace(urlContains)
+	readyState = strings.ToLower(strings.TrimSpace(readyState))
+	if text == "" && selector == "" && urlContains == "" && readyState == "" {
+		readyState = "complete"
+	}
+	if timeoutMs <= 0 {
+		timeoutMs = 5000
+	}
+	if timeoutMs < 100 {
+		timeoutMs = 100
+	}
+	if timeoutMs > 15000 {
+		timeoutMs = 15000
+	}
+
+	var parts []string
+	if text != "" {
+		parts = append(parts, "text="+truncateUTF8(text, 48))
+	}
+	if selector != "" {
+		parts = append(parts, "selector="+truncateUTF8(selector, 48))
+	}
+	if urlContains != "" {
+		parts = append(parts, "url="+truncateUTF8(urlContains, 48))
+	}
+	if readyState != "" {
+		parts = append(parts, "ready="+readyState)
+	}
+	condDesc := strings.Join(parts, " && ")
+
+	textJSON, _ := json.Marshal(strings.ToLower(text))
+	selJSON, _ := json.Marshal(selector)
+	urlJSON, _ := json.Marshal(strings.ToLower(urlContains))
+	rsJSON, _ := json.Marshal(readyState)
+
+	expr := fmt.Sprintf(`(() => {
+  const wantText = %s;
+  const wantSel = %s;
+  const wantURL = %s;
+  const wantRS = %s;
+  const rs = String(document.readyState || '').toLowerCase();
+  const curURL = String(location.href || '');
+  const curTitle = String(document.title || '').slice(0, 160);
+  let matched = true;
+  if (matched && wantRS) {
+    if (wantRS === 'interactive') matched = (rs === 'interactive' || rs === 'complete');
+    else matched = (rs === wantRS);
+  }
+  if (matched && wantURL) {
+    matched = curURL.toLowerCase().includes(wantURL);
+  }
+  if (matched && wantText) {
+    const body = (document.body && document.body.innerText) ? document.body.innerText.toLowerCase() : '';
+    matched = body.includes(wantText);
+  }
+  if (matched && wantSel) {
+    try { matched = Boolean(document.querySelector(wantSel)); } catch (e) { return { matched: false, error: 'invalid_selector: ' + String(e && e.message || e), url: curURL, title: curTitle }; }
+  }
+  return { matched, url: curURL, title: curTitle };
+})()`, string(textJSON), string(selJSON), string(urlJSON), string(rsJSON))
+
+	start := time.Now()
+	deadline := start.Add(time.Duration(timeoutMs) * time.Millisecond)
+	var lastURL, lastTitle string
+	for {
+		raw, err := caller.CallCDP(ctx, tabID, "Runtime.evaluate", map[string]any{
+			"expression":    expr,
+			"returnByValue": true,
+			"awaitPromise":  false,
+		})
+		if err != nil {
+			return BrowserWaitResult{}, err
+		}
+		var env struct {
+			Result struct {
+				Value struct {
+					Matched bool   `json:"matched"`
+					Error   string `json:"error"`
+					URL     string `json:"url"`
+					Title   string `json:"title"`
+				} `json:"value"`
+			} `json:"result"`
+		}
+		if err := json.Unmarshal(raw, &env); err != nil {
+			return BrowserWaitResult{}, fmt.Errorf("decode wait result: %w", err)
+		}
+		if env.Result.Value.Error != "" {
+			return BrowserWaitResult{}, errors.New(env.Result.Value.Error)
+		}
+		lastURL = env.Result.Value.URL
+		lastTitle = env.Result.Value.Title
+		if env.Result.Value.Matched {
+			return BrowserWaitResult{
+				Matched:   true,
+				Condition: condDesc,
+				ElapsedMs: time.Since(start).Milliseconds(),
+				URL:       lastURL,
+				Title:     lastTitle,
+			}, nil
+		}
+		if time.Now().After(deadline) {
+			return BrowserWaitResult{
+				Matched:   false,
+				Condition: condDesc,
+				ElapsedMs: time.Since(start).Milliseconds(),
+				URL:       lastURL,
+				Title:     lastTitle,
+				TimedOut:  true,
+			}, nil
+		}
+		select {
+		case <-ctx.Done():
+			return BrowserWaitResult{}, ctx.Err()
+		case <-time.After(150 * time.Millisecond):
+		}
+	}
+}
+
+func cdpSelectOption(ctx context.Context, caller CDPCaller, tabID string, px, py int, values, labels []string) ([]string, error) {
+	if values == nil {
+		values = []string{}
+	}
+	if labels == nil {
+		labels = []string{}
+	}
+	valsJSON, _ := json.Marshal(values)
+	lblsJSON, _ := json.Marshal(labels)
+	expr := fmt.Sprintf(`(() => {
+  const vw = Math.max(1, window.innerWidth || document.documentElement.clientWidth || 1280);
+  const vh = Math.max(1, window.innerHeight || document.documentElement.clientHeight || 720);
+  const x = Math.max(0, Math.min(vw - 1, %d));
+  const y = Math.max(0, Math.min(vh - 1, %d));
+  %s
+  const hit = deepElementFromPoint(x, y).hit;
+  const sel = hit && hit.closest ? hit.closest('select') : null;
+  if (!sel || sel.tagName !== 'SELECT') {
+    return { error: 'element is not a <select> dropdown' };
+  }
+  const wantValues = %s;
+  const wantLabels = %s;
+  const opts = Array.from(sel.options || []);
+  const norm = (s) => String(s || '').trim();
+  const matchOpt = (opt) => {
+    const ov = norm(opt.value);
+    const ol = norm(opt.textContent || opt.label || '');
+    for (const w of wantValues) { if (ov === norm(w)) return true; }
+    for (const w of wantLabels) { if (ol === norm(w)) return true; }
+    const ovl = ov.toLowerCase();
+    const oll = ol.toLowerCase();
+    for (const w of wantValues) { if (ovl === norm(w).toLowerCase()) return true; }
+    for (const w of wantLabels) { if (oll === norm(w).toLowerCase()) return true; }
+    return false;
+  };
+  let matched = [];
+  if (sel.multiple) {
+    for (const opt of opts) {
+      const m = matchOpt(opt);
+      opt.selected = m;
+      if (m) matched.push(norm(opt.value) || norm(opt.textContent || ''));
+    }
+  } else {
+    const found = opts.find(matchOpt);
+    if (found) {
+      sel.value = found.value;
+      found.selected = true;
+      matched.push(norm(found.value) || norm(found.textContent || ''));
+    }
+  }
+  if (matched.length === 0) {
+    return { error: 'no matching option found in <select>' };
+  }
+  sel.dispatchEvent(new Event('input', { bubbles: true }));
+  sel.dispatchEvent(new Event('change', { bubbles: true }));
+  return { selected: matched };
+})()`, px, py, deepElementFromPointJS, string(valsJSON), string(lblsJSON))
+
+	raw, err := caller.CallCDP(ctx, tabID, "Runtime.evaluate", map[string]any{
+		"expression":    expr,
+		"returnByValue": true,
+		"awaitPromise":  false,
+	})
+	if err != nil {
+		return nil, err
+	}
+	var env struct {
+		Result struct {
+			Value struct {
+				Error    string   `json:"error"`
+				Selected []string `json:"selected"`
+			} `json:"value"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return nil, fmt.Errorf("decode select result: %w", err)
+	}
+	if env.Result.Value.Error != "" {
+		return nil, errors.New(env.Result.Value.Error)
+	}
+	return env.Result.Value.Selected, nil
+}
+
+func cdpReadCheckedAt(ctx context.Context, caller CDPCaller, tabID string, px, py int) (bool, bool) {
+	expr := fmt.Sprintf(`(() => {
+  const vw = Math.max(1, window.innerWidth || document.documentElement.clientWidth || 1280);
+  const vh = Math.max(1, window.innerHeight || document.documentElement.clientHeight || 720);
+  %s
+  const hit = deepElementFromPoint(Math.max(0, Math.min(vw - 1, %d)), Math.max(0, Math.min(vh - 1, %d))).hit;
+  if (!hit) return { ok: false };
+  const inp = (hit.tagName === 'INPUT') ? hit : (hit.closest && hit.closest('input[type="checkbox"],input[type="radio"]'));
+  if (inp && typeof inp.checked === 'boolean') return { ok: true, checked: inp.checked };
+  const aria = hit.getAttribute && hit.getAttribute('aria-checked');
+  if (aria === 'true' || aria === 'false') return { ok: true, checked: aria === 'true' };
+  return { ok: false };
+})()`, deepElementFromPointJS, px, py)
+	raw, err := caller.CallCDP(ctx, tabID, "Runtime.evaluate", map[string]any{
+		"expression":    expr,
+		"returnByValue": true,
+		"awaitPromise":  false,
+	})
+	if err != nil {
+		return false, false
+	}
+	var env struct {
+		Result struct {
+			Value struct {
+				OK      bool `json:"ok"`
+				Checked bool `json:"checked"`
+			} `json:"value"`
+		} `json:"result"`
+	}
+	if json.Unmarshal(raw, &env) != nil || !env.Result.Value.OK {
+		return false, false
+	}
+	return env.Result.Value.Checked, true
+}
+
+func cdpUploadFiles(ctx context.Context, caller CDPCaller, tabID string, px, py int, files []string) error {
+	_, _ = caller.CallCDP(ctx, tabID, "DOM.enable", nil)
+	_, _ = caller.CallCDP(ctx, tabID, "DOM.getDocument", map[string]any{"depth": 1})
+
+	expr := fmt.Sprintf(`(() => {
+  const vw = Math.max(1, window.innerWidth || document.documentElement.clientWidth || 1280);
+  const vh = Math.max(1, window.innerHeight || document.documentElement.clientHeight || 720);
+  %s
+  const deep = deepElementFromPoint(Math.max(0, Math.min(vw - 1, %d)), Math.max(0, Math.min(vh - 1, %d)));
+  const hit = deep.hit;
+  const doc = deep.doc || document;
+  if (!hit) return null;
+  if (hit.tagName === 'INPUT' && String(hit.type || '').toLowerCase() === 'file') return hit;
+  if (hit.closest) {
+    const direct = hit.closest('input[type="file"]');
+    if (direct) return direct;
+    const lbl = hit.closest('label');
+    if (lbl) {
+      if (lbl.htmlFor) {
+        const byId = (doc.getElementById ? doc.getElementById(lbl.htmlFor) : document.getElementById(lbl.htmlFor));
+        if (byId && byId.tagName === 'INPUT' && String(byId.type || '').toLowerCase() === 'file') return byId;
+      }
+      const nested = lbl.querySelector('input[type="file"]');
+      if (nested) return nested;
+    }
+  }
+  return hit.querySelector ? hit.querySelector('input[type="file"]') : null;
+})()`, deepElementFromPointJS, px, py)
+
+	evalRaw, err := caller.CallCDP(ctx, tabID, "Runtime.evaluate", map[string]any{
+		"expression":    expr,
+		"returnByValue": false,
+		"awaitPromise":  false,
+	})
+	if err != nil {
+		return err
+	}
+	var evalEnv struct {
+		Result struct {
+			ObjectID string `json:"objectId"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(evalRaw, &evalEnv); err != nil {
+		return fmt.Errorf("decode upload target: %w", err)
+	}
+	if evalEnv.Result.ObjectID == "" {
+		return errors.New("no <input type=\"file\"> found at target ref")
+	}
+
+	reqRaw, err := caller.CallCDP(ctx, tabID, "DOM.requestNode", map[string]any{
+		"objectId": evalEnv.Result.ObjectID,
+	})
+	if err != nil {
+		return err
+	}
+	var reqEnv struct {
+		NodeID int `json:"nodeId"`
+	}
+	if err := json.Unmarshal(reqRaw, &reqEnv); err != nil {
+		return fmt.Errorf("decode DOM.requestNode: %w", err)
+	}
+	if reqEnv.NodeID <= 0 {
+		return errors.New("could not resolve DOM node for file input")
+	}
+	_, err = caller.CallCDP(ctx, tabID, "DOM.setFileInputFiles", map[string]any{
+		"nodeId": reqEnv.NodeID,
+		"files":  files,
+	})
+	return err
+}
+
+func cdpInspectSensitiveTarget(ctx context.Context, caller CDPCaller, tabID string, px, py int, hasCoords, checkButton bool) (string, bool) {
+	expr := fmt.Sprintf(`(() => {
+  %s
+  let el = null;
+  if (%v) {
+    const vw = Math.max(1, window.innerWidth || document.documentElement.clientWidth || 1280);
+    const vh = Math.max(1, window.innerHeight || document.documentElement.clientHeight || 720);
+    el = deepElementFromPoint(Math.max(0, Math.min(vw - 1, %d)), Math.max(0, Math.min(vh - 1, %d))).hit;
+  } else {
+    el = document.activeElement;
+    let depth = 0;
+    while (el && el.shadowRoot && el.shadowRoot.activeElement && depth < 6) {
+      el = el.shadowRoot.activeElement;
+      depth++;
+    }
+  }
+  if (!el || el.nodeType !== 1) return { sensitive: false, label: '' };
+  const tag = String(el.tagName || '').toUpperCase();
+  const type = String(el.type || '').toLowerCase();
+  const ac = String(el.getAttribute && el.getAttribute('autocomplete') || '').toLowerCase();
+  const hint = [
+    el.getAttribute && el.getAttribute('name') || '',
+    el.getAttribute && el.getAttribute('id') || '',
+    el.getAttribute && el.getAttribute('aria-label') || '',
+    el.getAttribute && el.getAttribute('placeholder') || '',
+  ].join(' ');
+  const sensitiveInputRe = /\b(otp|2fa|totp|mfa|verification.?code|security.?code|cvv|cvc|passcode|password)\b/i;
+  if (tag === 'INPUT' && type === 'password') {
+    return { sensitive: true, reason: 'Password field detected — hand over to human', label: hint };
+  }
+  if (ac && /(one-time-code|current-password|new-password|cc-number|cc-csc)/i.test(ac)) {
+    return { sensitive: true, reason: 'Sensitive credential/OTP/card input detected (' + ac + ')', label: hint };
+  }
+  if ((tag === 'INPUT' || tag === 'TEXTAREA') && sensitiveInputRe.test(hint)) {
+    return { sensitive: true, reason: 'Sensitive verification/password input detected', label: hint };
+  }
+  const label = [
+    el.getAttribute && el.getAttribute('aria-label') || '',
+    el.getAttribute && el.getAttribute('title') || '',
+    (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim(),
+  ].join(' ').slice(0, 120);
+  return { sensitive: false, label };
+})()`, deepElementFromPointJS, hasCoords, px, py)
+	raw, err := caller.CallCDP(ctx, tabID, "Runtime.evaluate", map[string]any{
+		"expression":    expr,
+		"returnByValue": true,
+		"awaitPromise":  false,
+	})
+	if err != nil {
+		return "", false
+	}
+	var env struct {
+		Result struct {
+			Value struct {
+				Sensitive bool   `json:"sensitive"`
+				Reason    string `json:"reason"`
+				Label     string `json:"label"`
+			} `json:"value"`
+		} `json:"result"`
+	}
+	if json.Unmarshal(raw, &env) != nil {
+		return "", false
+	}
+	if env.Result.Value.Sensitive {
+		return defaultStr(env.Result.Value.Reason, "Sensitive input requires human takeover"), true
+	}
+	if checkButton {
+		if phrase, hit := DetectSensitiveActionPhrase(env.Result.Value.Label); hit {
+			return fmt.Sprintf("Sensitive action detected (%q) — human confirmation required", phrase), true
+		}
+	}
+	return "", false
+}
+
+type cdpPickedElementInfo struct {
+	Tag         string `json:"tag"`
+	Role        string `json:"role"`
+	Name        string `json:"name"`
+	Selector    string `json:"selector"`
+	TextExcerpt string `json:"text_excerpt"`
+	PX          int    `json:"px"`
+	PY          int    `json:"py"`
+	PW          int    `json:"pw"`
+	PH          int    `json:"ph"`
+	VW          int    `json:"vw"`
+	VH          int    `json:"vh"`
+}
+
+func cdpInspectElementAt(ctx context.Context, caller CDPCaller, tabID string, px, py int) (cdpPickedElementInfo, error) {
+	expr := fmt.Sprintf(`(() => {
+  %s
+  const vw = Math.max(1, window.innerWidth || document.documentElement.clientWidth || 1280);
+  const vh = Math.max(1, window.innerHeight || document.documentElement.clientHeight || 720);
+  const cx = Math.max(0, Math.min(vw - 1, %d));
+  const cy = Math.max(0, Math.min(vh - 1, %d));
+  const deep = deepElementFromPoint(cx, cy);
+  const el = deep.hit;
+  if (!el || el.nodeType !== 1) return null;
+  const tag = String(el.tagName || '').toLowerCase();
+  const type = String(el.type || '').toLowerCase();
+  const ac = String(el.getAttribute && el.getAttribute('autocomplete') || '').toLowerCase();
+  const sensHint = [
+    el.getAttribute && el.getAttribute('name') || '',
+    el.getAttribute && el.getAttribute('id') || '',
+    el.getAttribute && el.getAttribute('aria-label') || '',
+    el.getAttribute && el.getAttribute('placeholder') || '',
+  ].join(' ');
+  const isSensitive = tag === 'input' && (
+    type === 'password' ||
+    /(one-time-code|current-password|new-password|cc-number|cc-csc)/i.test(ac) ||
+    /\b(otp|2fa|totp|mfa|cvv|cvc|passcode|password)\b/i.test(sensHint)
+  );
+  const role = String(el.getAttribute && el.getAttribute('role') || '').trim().slice(0, 32);
+  const esc = (s) => String(s || '').replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  const safeId = (el.id && /^[a-zA-Z_][a-zA-Z0-9_-]{0,48}$/.test(el.id)) ? el.id : '';
+  const buildSelector = (node) => {
+    if (!node || node.nodeType !== 1) return '';
+    const nTag = String(node.tagName || '').toLowerCase();
+    const id = (node.id && /^[a-zA-Z_][a-zA-Z0-9_-]{0,48}$/.test(node.id)) ? node.id : '';
+    if (id) return '#' + id;
+    const tid = node.getAttribute && (node.getAttribute('data-testid') || node.getAttribute('data-test'));
+    if (tid && tid.length <= 64) return '[data-testid="' + esc(tid) + '"]';
+    const aria = node.getAttribute && node.getAttribute('aria-label');
+    if (aria && aria.length <= 48) return nTag + '[aria-label="' + esc(aria) + '"]';
+    const parts = [];
+    let cur = node;
+    for (let i = 0; i < 4 && cur && cur.nodeType === 1; i++) {
+      const t = String(cur.tagName || '').toLowerCase();
+      if (t === 'html' || t === 'body') { parts.unshift(t); break; }
+      const cid = (cur.id && /^[a-zA-Z_][a-zA-Z0-9_-]{0,48}$/.test(cur.id)) ? cur.id : '';
+      if (cid) { parts.unshift('#' + cid); break; }
+      const parent = cur.parentElement;
+      if (parent) {
+        const siblings = Array.from(parent.children).filter((c) => c.tagName === cur.tagName);
+        if (siblings.length > 1) {
+          parts.unshift(t + ':nth-of-type(' + (siblings.indexOf(cur) + 1) + ')');
+        } else {
+          parts.unshift(t);
+        }
+      } else {
+        parts.unshift(t);
+      }
+      cur = parent;
+    }
+    return parts.join(' > ');
+  };
+  const rect = el.getBoundingClientRect ? el.getBoundingClientRect() : { left: cx, top: cy, width: 1, height: 1 };
+  const rawName = (el.getAttribute && (el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('title') || el.getAttribute('alt') || el.getAttribute('name'))) || '';
+  const textSrc = isSensitive ? '' : String(el.innerText || el.textContent || (tag === 'input' ? (el.value || '') : '')).replace(/\s+/g, ' ').trim();
+  const name = isSensitive ? String(rawName || safeId).replace(/\s+/g, ' ').trim().slice(0, 120) : String(rawName || textSrc || safeId).replace(/\s+/g, ' ').trim().slice(0, 120);
+  const text_excerpt = isSensitive ? '' : textSrc.slice(0, 160);
+  return {
+    tag,
+    role,
+    name,
+    selector: String(buildSelector(el) || tag).slice(0, 240),
+    text_excerpt,
+    px: Math.max(0, Math.round((rect.left || 0) + (deep.offsetX || 0))),
+    py: Math.max(0, Math.round((rect.top || 0) + (deep.offsetY || 0))),
+    pw: Math.max(1, Math.round(rect.width || 1)),
+    ph: Math.max(1, Math.round(rect.height || 1)),
+    vw,
+    vh,
+  };
+})()`, deepElementFromPointJS, px, py)
+	raw, err := caller.CallCDP(ctx, tabID, "Runtime.evaluate", map[string]any{
+		"expression":    expr,
+		"returnByValue": true,
+		"awaitPromise":  false,
+	})
+	if err != nil {
+		return cdpPickedElementInfo{}, err
+	}
+	var env struct {
+		Result struct {
+			Value *cdpPickedElementInfo `json:"value"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return cdpPickedElementInfo{}, err
+	}
+	if env.Result.Value == nil || env.Result.Value.Tag == "" {
+		return cdpPickedElementInfo{}, errors.New("no element found at coordinates")
+	}
+	return *env.Result.Value, nil
 }
