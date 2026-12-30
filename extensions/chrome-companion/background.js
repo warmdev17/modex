@@ -517,6 +517,7 @@ async function ensureAttached(tabId, allowAutoAttach) {
 
 async function detachTab(tabId, reason = '') {
   sharedTabIds.delete(tabId);
+  openerByTabId.delete(tabId);
   prunePendingNetworkForTab(tabId);
   if (!attachedTabIds.has(tabId)) {
     overlayTokens.delete(tabId);
@@ -544,6 +545,7 @@ async function detachAllTabs() {
   const ids = Array.from(new Set([...sharedTabIds, ...attachedTabIds]));
   const wasAttached = Array.from(attachedTabIds);
   sharedTabIds.clear();
+  openerByTabId.clear();
   await Promise.all(
     wasAttached.map((tabId) => unmountControlOverlay(tabId).catch(() => {})),
   );

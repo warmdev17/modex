@@ -52,6 +52,13 @@ class PackageExtensionTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 pkg.validate_extension_dir(copy_dir)
 
+    def test_detach_clears_opener_tracking(self) -> None:
+        bg = (EXT_DIR / "background.js").read_text(encoding="utf-8")
+        detach_idx = bg.index("async function detachTab(")
+        detach_all_idx = bg.index("async function detachAllTabs(")
+        self.assertIn("openerByTabId.delete(tabId)", bg[detach_idx:detach_all_idx])
+        self.assertIn("openerByTabId.clear()", bg[detach_all_idx : detach_all_idx + 400])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -311,3 +311,85 @@ func TestTurnBrowserTrackerConcurrentIsolation(t *testing.T) {
 		t.Fatalf("extractTurnThreadID session_id mismatch: %q", got)
 	}
 }
+
+func TestTurnBrowserTrackerIgnoresProseAndPrunesStaleEntries(t *testing.T) {
+	// Prose mentioning browser_tabs or modex-computer must NOT poison browser tracking.
+	if itemEventUsesComputerTools(mustJSON(map[string]any{
+		"threadId": "agy-1",
+		"item":     map[string]any{"type": "agentMessage", "text": "Checking browser_tabs and modex-computer"},
+	})) {
+		t.Fatal("agentMessage prose must not trigger computer-use tracking")
+	}
+	if itemEventUsesComputerTools(mustJSON(map[string]any{
+		"threadId": "agy-1",
+		"item":     map[string]any{"type": "userMessage", "text": "Why did browser_click fail?"},
+	})) {
+		t.Fatal("userMessage prose must not trigger computer-use tracking")
+	}
+	if itemEventUsesComputerTools(mustJSON(map[string]any{
+		"threadId": "agy-1",
+		"item":     map[string]any{"type": "reasoning", "text": "Let me think about browser_observe"},
+	})) {
+		t.Fatal("reasoning prose must not trigger computer-use tracking")
+	}
+	if !itemEventUsesComputerTools(mustJSON(map[string]any{
+		"threadId": "cc-1",
+		"item":     map[string]any{"type": "commandExecution", "command": "mcp__modex-computer__browser_open"},
+	})) {
+		t.Fatal("commandExecution running browser_open must trigger computer-use tracking")
+	}
+	if promptRequestsBrowserControl(mustJSON(map[string]any{"text": "Why is browser_tabs showing shared=true?"})) {
+		t.Fatal("plain user prose mentioning browser_tabs must not trigger browser control")
+	}
+	if !promptRequestsBrowserControl(mustJSON(map[string]any{"text": "Open @tab:ext-116862-youtube-com"})) {
+		t.Fatal("@tab mention must trigger browser control")
+	}
+	if !promptRequestsBrowserControl(mustJSON(map[string]any{"text": "Hi\n\n[Modex Browser Target]\n- tab_id=ext:1"})) {
+		t.Fatal("[Modex Browser Target] block must trigger browser control")
+	}
+
+	now := time.Unix(1000, 0)
+	busy := map[string]bool{}
+	tr := newTurnBrowserTrackerWithLiveness(
+		func(id string) bool { return busy[id] },
+		func() int { return len(busy) },
+	)
+	tr.nowFn = func() time.Time { return now }
+
+	// Late item/completed on an already-idle thread must NOT resurrect it into browserThreads/activeThreads.
+	tr.MarkThreadUsedBrowser("ghost-idle")
+	if len(tr.activeThreads) != 0 || len(tr.browserThreads) != 0 {
+		t.Fatalf("late item on idle thread poisoned tracker: active=%v browser=%v", tr.activeThreads, tr.browserThreads)
+	}
+
+	// MarkTurnFailed cleans up a failed turn/start.
+	tr.MarkTurnStarted("failed-start", true)
+	tr.MarkTurnFailed("failed-start")
+	if len(tr.activeThreads) != 0 || len(tr.browserThreads) != 0 {
+		t.Fatalf("MarkTurnFailed did not clean up entry: active=%v browser=%v", tr.activeThreads, tr.browserThreads)
+	}
+
+	// A stale thread older than 2s that is no longer busy must be pruned on MarkTurnEnded.
+	tr.MarkTurnStarted("stale-ghost", true)
+	now = now.Add(3 * time.Second)
+	busy["cc-live"] = true
+	tr.MarkTurnStarted("cc-live", true)
+	delete(busy, "cc-live")
+	if !tr.MarkTurnEnded("cc-live") {
+		t.Fatal("expected stale non-busy thread to be pruned so cc-live end releases Chrome")
+	}
+
+	// A concurrently running busy thread started with browser must still prevent release.
+	busy["cc-a"] = true
+	busy["cc-b"] = true
+	tr.MarkTurnStarted("cc-a", true)
+	tr.MarkTurnStarted("cc-b", true)
+	delete(busy, "cc-a")
+	if tr.MarkTurnEnded("cc-a") {
+		t.Fatal("active busy browser thread cc-b must keep Chrome attached")
+	}
+	delete(busy, "cc-b")
+	if !tr.MarkTurnEnded("cc-b") {
+		t.Fatal("last browser thread ending must release Chrome")
+	}
+}

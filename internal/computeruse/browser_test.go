@@ -1597,6 +1597,13 @@ func TestReleaseAgentBrowserControlDetachedAndPanicStopRecovery(t *testing.T) {
 	if _, _, err := mgr.requireBrowserCaller("agent", "ext:21", false); err != nil {
 		t.Fatalf("requireBrowserCaller agent: %v", err)
 	}
+	// Viewing/selecting ext:21 via SelectBrowserTab must NOT strip agent ownership.
+	if _, err := mgr.SelectBrowserTab("ext:21"); err != nil {
+		t.Fatalf("SelectBrowserTab(ext:21): %v", err)
+	}
+	if !mgr.HasAgentControlledBrowserTabs() {
+		t.Fatal("SelectBrowserTab must preserve agentControlledTabs ownership")
+	}
 	mgr.mu.Lock()
 	mgr.lastFrame = &Frame{Seq: 1, SessionID: "ext:21", DataBase64: "AAAA"}
 	mgr.hasLastHash = true
@@ -1628,6 +1635,10 @@ func TestReleaseAgentBrowserControlDetachedAndPanicStopRecovery(t *testing.T) {
 	if len(gotDetached) != 1 || gotDetached[0] != 21 {
 		t.Fatalf("expected only agent tab 21 detached, got %v", gotDetached)
 	}
+	if mgr.HasAgentControlledBrowserTabs() {
+		t.Fatal("expected agentControlledTabs empty after successful release")
+	}
+
 	mgr.mu.Lock()
 	lf := mgr.lastFrame
 	mgr.mu.Unlock()
@@ -1639,6 +1650,21 @@ func TestReleaseAgentBrowserControlDetachedAndPanicStopRecovery(t *testing.T) {
 	}
 	if !mgr.isTabStreamable("ext:22") {
 		t.Fatal("expected user-only ext:22 to remain streamable")
+	}
+
+	// Explicit AttachBrowserTab makes a tab user-owned and preserves it across ReleaseAgentBrowserControl.
+	if _, _, err := mgr.requireBrowserCaller("agent", "ext:21", false); err != nil {
+		t.Fatalf("requireBrowserCaller agent before user attach: %v", err)
+	}
+	if _, err := mgr.AttachBrowserTab(ctx, "ext:21"); err != nil {
+		t.Fatalf("AttachBrowserTab(ext:21): %v", err)
+	}
+	mgr.ReleaseAgentBrowserControl(ctx, "turn completed")
+	mu.Lock()
+	gotDetachedAfterUserAttach := append([]float64(nil), detachedIDs...)
+	mu.Unlock()
+	if len(gotDetachedAfterUserAttach) != 1 || gotDetachedAfterUserAttach[0] != 21 {
+		t.Fatalf("expected explicit AttachBrowserTab to preserve ext:21 across release, got %v", gotDetachedAfterUserAttach)
 	}
 
 	// Extension detached event synchronously clears Shared/Attached and lastFrame.

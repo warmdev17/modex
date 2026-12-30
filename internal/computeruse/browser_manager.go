@@ -328,7 +328,6 @@ func (m *Manager) SelectBrowserTab(tabID string) (BrowserStatus, error) {
 	}
 	m.mu.Lock()
 	m.browserFrozen = false
-	delete(m.agentControlledTabs, tabID)
 	m.activeTabID = tabID
 	m.viewSource = ViewSourceBrowser
 	m.hasLastHash = false
@@ -1425,6 +1424,13 @@ func (m *Manager) handleBrowserTabDetached(tabID, _ string) {
 	m.signalWake()
 }
 
+// HasAgentControlledBrowserTabs reports whether any extension tab is currently owned by an agent turn.
+func (m *Manager) HasAgentControlledBrowserTabs() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.agentControlledTabs) > 0
+}
+
 // ReleaseAgentBrowserControl detaches extension tabs that were controlled by an agent turn,
 // clears any browser freeze left behind by a completed/interrupted turn, and hands control back
 // to the user. User-only attached tabs and active user takeover sessions are preserved.
@@ -1446,18 +1452,32 @@ func (m *Manager) ReleaseAgentBrowserControl(ctx context.Context, _ string) {
 
 	detachedAny := false
 	if !userTakeover && len(tabs) > 0 && bb != nil {
-		dctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		dctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 		detachedSet := make(map[string]bool, len(tabs))
+		var failedTabs []string
 		for _, tabID := range tabs {
 			if src, rawID, ok := ParseBrowserTabID(tabID); ok && src == BrowserSourceExtension {
-				_ = bb.DetachTab(dctx, rawID)
+				if err := bb.DetachTab(dctx, rawID); err != nil {
+					if bb.ClientCount() > 0 {
+						failedTabs = append(failedTabs, tabID)
+					}
+					continue
+				}
 				detachedSet[tabID] = true
 				detachedAny = true
 			}
 		}
 		cancel()
-		if len(detachedSet) > 0 {
+		if len(failedTabs) > 0 || len(detachedSet) > 0 {
 			m.mu.Lock()
+			if len(failedTabs) > 0 {
+				if m.agentControlledTabs == nil {
+					m.agentControlledTabs = make(map[string]bool)
+				}
+				for _, tabID := range failedTabs {
+					m.agentControlledTabs[tabID] = true
+				}
+			}
 			if m.lastFrame != nil && detachedSet[m.lastFrame.SessionID] {
 				m.lastFrame = nil
 				m.hasLastHash = false

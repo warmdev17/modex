@@ -529,6 +529,7 @@ private val COMPUTER_USE_TOOL_KEYWORDS = listOf(
     "browser_console",
     "browser_network",
     "browser_tabs",
+    "browser_open",
     "computer_observe",
     "computer_click",
     "computer_type",
