@@ -1686,3 +1686,240 @@ func TestReleaseAgentBrowserControlDetachedAndPanicStopRecovery(t *testing.T) {
 	_ = cExt.Close()
 	<-done
 }
+
+func TestFastBrowserObserveFullTextSelectorAndAutoSnapshot(t *testing.T) {
+	// Part 1: Fake-bridge IPC checks for DOM-first default, parallel screenshot + overview cache,
+	// and auto-snapshot returned from browser_navigate, browser_scroll, browser_click.
+	if runtime.GOOS != "windows" {
+		img := image.NewRGBA(image.Rect(0, 0, 320, 180))
+		var jpg bytes.Buffer
+		if err := jpeg.Encode(&jpg, img, &jpeg.Options{Quality: 70}); err != nil {
+			t.Fatalf("jpeg.Encode: %v", err)
+		}
+		jpgB64 := base64.StdEncoding.EncodeToString(jpg.Bytes())
+
+		dir, err := os.MkdirTemp("/tmp", "mcu-fast-*")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(dir) })
+
+		mgr := NewManager(ManagerOptions{StateDir: dir, Backend: &fakeBackend{ready: true}})
+		defer mgr.Close()
+		ctx := context.Background()
+		en := true
+		_, _ = mgr.UpdateConfig(ctx, ConfigPatch{Enabled: &en})
+
+		ipcSock, err := mgr.StartIPC()
+		if err != nil {
+			t.Fatalf("StartIPC: %v", err)
+		}
+		bridgeSock, err := mgr.StartBrowserBridge()
+		if err != nil {
+			t.Fatalf("StartBrowserBridge: %v", err)
+		}
+		cExt, err := net.Dial("unix", bridgeSock)
+		if err != nil {
+			t.Fatalf("dial bridge: %v", err)
+		}
+		defer cExt.Close()
+
+		var screenshots atomic.Int32
+		enc := json.NewEncoder(cExt)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			dec := json.NewDecoder(cExt)
+			for {
+				var req map[string]any
+				if err := dec.Decode(&req); err != nil {
+					return
+				}
+				if req["type"] == "pong" {
+					continue
+				}
+				method, _ := req["method"].(string)
+				params, _ := req["params"].(map[string]any)
+				if method == "cdp" {
+					cdpMethod, _ := params["method"].(string)
+					cdpParams, _ := params["params"].(map[string]any)
+					if cdpMethod == "Page.captureScreenshot" {
+						screenshots.Add(1)
+						_ = enc.Encode(map[string]any{"id": req["id"], "result": map[string]any{"data": jpgB64}})
+						continue
+					}
+					if cdpMethod == "Runtime.evaluate" {
+						expr, _ := cdpParams["expression"].(string)
+						if strings.Contains(expr, "browserSnapshotJS") {
+							_ = enc.Encode(map[string]any{
+								"id": req["id"],
+								"result": map[string]any{
+									"result": map[string]any{
+										"value": map[string]any{
+											"title":        "FastDoc",
+											"url":          "https://docs.example.test/guide",
+											"width":        1280,
+											"height":       720,
+											"scroll_y":     120,
+											"scroll_max_y": 600,
+											"scroll_pct":   20,
+											"text":         "Article content ready",
+											"elements": []map[string]any{
+												{"ref": "@e1", "role": "a", "name": "Next", "href": "/next", "x": 10, "y": 10, "width": 80, "height": 28, "center_x": 39, "center_y": 33},
+											},
+										},
+									},
+								},
+							})
+							continue
+						}
+						if strings.Contains(expr, "document.readyState") {
+							_ = enc.Encode(map[string]any{
+								"id": req["id"],
+								"result": map[string]any{
+									"result": map[string]any{
+										"value": map[string]any{"state": "complete", "url": "https://docs.example.test/guide", "title": "FastDoc", "textLen": 500},
+									},
+								},
+							})
+							continue
+						}
+					}
+				}
+				_ = enc.Encode(map[string]any{"id": req["id"], "result": map[string]any{}})
+			}
+		}()
+
+		_ = enc.Encode(map[string]any{"type": "hello", "version": ExpectedExtensionVersion, "brand": "chrome"})
+		_ = enc.Encode(map[string]any{
+			"type": "tabs_snapshot",
+			"tabs": []map[string]any{
+				{"tab_id": 70, "title": "FastDoc", "url": "https://docs.example.test/guide", "shared": true, "attached": true, "active": true},
+			},
+		})
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if len(mgr.BrowserStatus(ctx).Tabs) == 1 {
+				break
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+
+		client := NewIPCClient(ipcSock)
+		// Default browser_observe is DOM-first: ZERO screenshots!
+		var obs BrowserObservation
+		if err := client.Call(ctx, "browser_observe", map[string]any{"tab_id": "ext:70"}, &obs); err != nil {
+			t.Fatalf("ipc browser_observe: %v", err)
+		}
+		if screenshots.Load() != 0 {
+			t.Fatalf("expected 0 screenshots on default DOM-first observe, got %d", screenshots.Load())
+		}
+		if !strings.Contains(obs.Snapshot, "Scroll: y=120/600 (20%)") || !strings.Contains(obs.Snapshot, `href="/next"`) {
+			t.Fatalf("expected scroll telemetry and href in snapshot, got:\n%s", obs.Snapshot)
+		}
+
+		// Explicit include_screenshot=true runs screenshot in parallel and caches overview thumb.
+		var obsShot BrowserObservation
+		if err := client.Call(ctx, "browser_observe", map[string]any{"tab_id": "ext:70", "include_screenshot": true}, &obsShot); err != nil {
+			t.Fatalf("ipc browser_observe screenshot: %v", err)
+		}
+		if screenshots.Load() != 1 || obsShot.Frame == nil || obsShot.Frame.DataBase64 == "" {
+			t.Fatalf("expected 1 parallel screenshot, got count=%d frame=%v", screenshots.Load(), obsShot.Frame != nil)
+		}
+		mgr.mu.Lock()
+		cachedThumb := mgr.lastOverviewThumb
+		cachedSeq := mgr.lastOverviewSeq
+		mgr.mu.Unlock()
+		if cachedThumb == "" || cachedSeq == 0 {
+			t.Fatalf("expected lastOverviewThumb cached after screenshot observe")
+		}
+
+		// Navigate, scroll, and click automatically return fresh snapshots.
+		var navOut map[string]any
+		if err := client.Call(ctx, "browser_navigate", map[string]any{"tab_id": "ext:70", "url": "https://docs.example.test/guide"}, &navOut); err != nil {
+			t.Fatalf("ipc browser_navigate: %v", err)
+		}
+		if snap, _ := navOut["snapshot"].(string); !strings.Contains(snap, "Article content ready") {
+			t.Fatalf("expected auto-snapshot on browser_navigate, got %#v", navOut)
+		}
+
+		var scrollOut map[string]any
+		if err := client.Call(ctx, "browser_scroll", map[string]any{"tab_id": "ext:70", "x": 500, "y": 500, "delta_y": 3}, &scrollOut); err != nil {
+			t.Fatalf("ipc browser_scroll: %v", err)
+		}
+		if snap, _ := scrollOut["snapshot"].(string); !strings.Contains(snap, "Article content ready") {
+			t.Fatalf("expected auto-snapshot on browser_scroll, got %#v", scrollOut)
+		}
+
+		var clickOut map[string]any
+		if err := client.Call(ctx, "browser_click", map[string]any{"tab_id": "ext:70", "ref": "@e1"}, &clickOut); err != nil {
+			t.Fatalf("ipc browser_click: %v", err)
+		}
+		if snap, _ := clickOut["snapshot"].(string); !strings.Contains(snap, "Article content ready") {
+			t.Fatalf("expected auto-snapshot on browser_click, got %#v", clickOut)
+		}
+		_ = cExt.Close()
+		<-done
+	}
+
+	// Part 2: Live Chromium CDP check for long main-content text, full_text reader, and selector scoping.
+	if _, err := findBrowserBinary(); err != nil {
+		t.Skip("no Chromium-based browser installed")
+	}
+	longPara := strings.Repeat("Fast reader body sentence. ", 120)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte(`<!doctype html><html><head><title>ReaderTest</title></head><body>` +
+			`<nav><a href="/home">NavBoilerplateHome</a></nav>` +
+			`<main><article><h1>Main Heading</h1><p>` + longPara + `</p>` +
+			`<ul><li>Item One <a href="https://example.test/doc">DocLink</a></li><li>TAIL_MARKER_END</li></ul></article></main>` +
+			`<section id="scoped"><h2>ScopedTitle</h2><p>ONLY_SCOPED_TEXT</p></section>` +
+			`<footer>FooterBoilerplateSkipMe</footer>` +
+			`<script>window.x = "SCRIPT_NOISE";</script>` +
+			`</body></html>`))
+	}))
+	defer srv.Close()
+
+	mgr := NewManager(ManagerOptions{StateDir: t.TempDir(), Backend: &fakeBackend{ready: true}})
+	defer mgr.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	en := true
+	_, _ = mgr.UpdateConfig(ctx, ConfigPatch{Enabled: &en})
+	st, err := mgr.StartInternalBrowser(ctx, srv.URL)
+	if err != nil {
+		t.Fatalf("StartInternalBrowser: %v", err)
+	}
+	defer func() { _ = mgr.StopInternalBrowser(ctx, "test done") }()
+	tabID := st.Tabs[0].ID
+
+	var obs BrowserObservation
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		obs, err = mgr.ObserveBrowserTabWithOptions(ctx, tabID, BrowserObserveOptions{FullText: true})
+		if err == nil && strings.Contains(obs.Snapshot, "Main Heading") {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if err != nil {
+		t.Fatalf("ObserveBrowserTabWithOptions full_text: %v", err)
+	}
+	if !strings.Contains(obs.Snapshot, "## Main Heading") || !strings.Contains(obs.Snapshot, "TAIL_MARKER_END") || !strings.Contains(obs.Snapshot, "https://example.test/doc") {
+		t.Fatalf("expected structured full_text content with heading/tail/link, got len=%d:\n%.600s", len(obs.Snapshot), obs.Snapshot)
+	}
+	if strings.Contains(obs.Snapshot, "NavBoilerplateHome") || strings.Contains(obs.Snapshot, "FooterBoilerplateSkipMe") || strings.Contains(obs.Snapshot, "SCRIPT_NOISE") {
+		t.Fatalf("expected boilerplate stripped in full_text mode, got:\n%.600s", obs.Snapshot)
+	}
+	if len(obs.Snapshot) <= 1400 {
+		t.Fatalf("expected full_text snapshot > 1400 chars, got %d", len(obs.Snapshot))
+	}
+
+	scoped, err := mgr.ObserveBrowserTabWithOptions(ctx, tabID, BrowserObserveOptions{Selector: "#scoped"})
+	if err != nil || !strings.Contains(scoped.Snapshot, "ONLY_SCOPED_TEXT") || strings.Contains(scoped.Snapshot, "TAIL_MARKER_END") {
+		t.Fatalf("expected selector-scoped output, err=%v snap=%q", err, scoped.Snapshot)
+	}
+	if _, err := mgr.ObserveBrowserTabWithOptions(ctx, tabID, BrowserObserveOptions{Selector: "#missing-id"}); err == nil || !strings.Contains(err.Error(), "selector_not_found") {
+		t.Fatalf("expected selector_not_found for missing selector, got %v", err)
+	}
+}

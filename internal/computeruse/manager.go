@@ -57,10 +57,12 @@ type Manager struct {
 	recentChildTabs map[string]spawnedChildTab
 	tabWaiters      map[string][]chan spawnedChildTab
 	closedTabs      map[string]time.Time
-	lastFrame       *Frame
-	lastFrameHash [32]byte
-	hasLastHash   bool
-	frameSeq      uint64
+	lastFrame         *Frame
+	lastFrameHash     [32]byte
+	hasLastHash       bool
+	lastOverviewThumb string
+	lastOverviewSeq   uint64
+	frameSeq          uint64
 	actionSeq     uint64
 	pickSeq       uint64
 	actionLog     []ActionEvent

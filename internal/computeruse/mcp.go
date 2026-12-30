@@ -196,28 +196,31 @@ func MCPToolDefinitions() []mcpToolDef {
 		},
 		{
 			Name:        "browser_observe",
-			Description: "Capture a compact DOM/interactive element snapshot (@e1..@e100, prioritizing active dialogs and inputs) and optional JPEG screenshot for a browser tab.",
+			Description: "Fast DOM-first snapshot of interactive elements (@e1..@e100 with href and scroll position) and readable content. Set full_text=true to extract full structured articles/docs in 1 call (up to 14k chars); set selector to scope to a CSS container; set include_screenshot=true only when visuals matter.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"tab_id":             map[string]any{"type": "string"},
-					"include_screenshot": map[string]any{"type": "boolean", "default": true},
+					"include_screenshot": map[string]any{"type": "boolean", "default": false},
+					"full_text":          map[string]any{"type": "boolean", "default": false},
+					"selector":           map[string]any{"type": "string"},
 				},
 				"additionalProperties": false,
 			},
 		},
 		{
 			Name:        "browser_click",
-			Description: "Click an @eN element ref from browser_observe or normalized coordinates (0..1000) in a browser tab.",
+			Description: "Click an @eN element ref from browser_observe or normalized coordinates (0..1000) in a browser tab. Automatically returns a fresh DOM snapshot unless include_snapshot=false.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"tab_id": map[string]any{"type": "string"},
-					"ref":    map[string]any{"type": "string"},
-					"x":      map[string]any{"type": "integer", "minimum": 0, "maximum": 1000},
-					"y":      map[string]any{"type": "integer", "minimum": 0, "maximum": 1000},
-					"button": map[string]any{"type": "string", "enum": []string{"left", "middle", "right"}, "default": "left"},
-					"count":  map[string]any{"type": "integer", "minimum": 1, "maximum": 2, "default": 1},
+					"tab_id":           map[string]any{"type": "string"},
+					"ref":              map[string]any{"type": "string"},
+					"x":                map[string]any{"type": "integer", "minimum": 0, "maximum": 1000},
+					"y":                map[string]any{"type": "integer", "minimum": 0, "maximum": 1000},
+					"button":           map[string]any{"type": "string", "enum": []string{"left", "middle", "right"}, "default": "left"},
+					"count":            map[string]any{"type": "integer", "minimum": 1, "maximum": 2, "default": 1},
+					"include_snapshot": map[string]any{"type": "boolean", "default": true},
 				},
 				"additionalProperties": false,
 			},
@@ -252,27 +255,29 @@ func MCPToolDefinitions() []mcpToolDef {
 		},
 		{
 			Name:        "browser_scroll",
-			Description: "Scroll a browser tab at normalized coordinates (0..1000).",
+			Description: "Scroll a browser tab at normalized coordinates (0..1000). Automatically returns a fresh DOM snapshot unless include_snapshot=false.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"tab_id":  map[string]any{"type": "string"},
-					"x":       map[string]any{"type": "integer", "minimum": 0, "maximum": 1000},
-					"y":       map[string]any{"type": "integer", "minimum": 0, "maximum": 1000},
-					"delta_x": map[string]any{"type": "integer", "default": 0},
-					"delta_y": map[string]any{"type": "integer", "default": 0},
+					"tab_id":           map[string]any{"type": "string"},
+					"x":                map[string]any{"type": "integer", "minimum": 0, "maximum": 1000},
+					"y":                map[string]any{"type": "integer", "minimum": 0, "maximum": 1000},
+					"delta_x":          map[string]any{"type": "integer", "default": 0},
+					"delta_y":          map[string]any{"type": "integer", "default": 0},
+					"include_snapshot": map[string]any{"type": "boolean", "default": true},
 				},
 				"additionalProperties": false,
 			},
 		},
 		{
 			Name:        "browser_navigate",
-			Description: "Navigate a browser tab to a validated http:// or https:// URL.",
+			Description: "Navigate a browser tab to a validated http:// or https:// URL. Automatically returns a fresh DOM snapshot unless include_snapshot=false.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"tab_id": map[string]any{"type": "string"},
-					"url":    map[string]any{"type": "string"},
+					"tab_id":           map[string]any{"type": "string"},
+					"url":              map[string]any{"type": "string"},
+					"include_snapshot": map[string]any{"type": "boolean", "default": true},
 				},
 				"required":             []string{"url"},
 				"additionalProperties": false,
@@ -616,21 +621,33 @@ func callMCPTool(ctx context.Context, client IPCClient, name string, rawArgs jso
 		return mcpToolResult{Content: blocks}
 
 	case "browser_click":
-		var evt ActionEvent
-		if err := client.Call(ctx, "browser_click", args, &evt); err != nil {
+		var raw json.RawMessage
+		if err := client.Call(ctx, "browser_click", args, &raw); err != nil {
 			return errResult(err.Error())
 		}
-		if evt.OpenedTabID != "" {
-			return textResult(map[string]any{
-				"event":            evt,
-				"opened_tab_id":    evt.OpenedTabID,
-				"opened_tab_url":   evt.OpenedTabURL,
-				"opened_tab_title": evt.OpenedTabTitle,
-				"active_tab":       evt.OpenedTabID,
-				"next_action":      fmt.Sprintf("Click opened a new tab (%s). Active tab switched to %s — call browser_observe with tab_id=%q next instead of re-clicking the previous tab.", evt.OpenedTabID, evt.OpenedTabID, evt.OpenedTabID),
-			})
+		var wrapped struct {
+			Event    *ActionEvent `json:"event"`
+			Snapshot string       `json:"snapshot"`
 		}
-		return textResult(evt)
+		var evt ActionEvent
+		snapshot := ""
+		if json.Unmarshal(raw, &wrapped) == nil && wrapped.Event != nil {
+			evt = *wrapped.Event
+			snapshot = wrapped.Snapshot
+		} else {
+			_ = json.Unmarshal(raw, &evt)
+		}
+		var b strings.Builder
+		if evt.OpenedTabID != "" {
+			fmt.Fprintf(&b, "Clicked %s -> opened new tab %s (title=%q, url=%s). Active tab switched to %s.\n", evt.Summary, evt.OpenedTabID, evt.OpenedTabTitle, evt.OpenedTabURL, evt.OpenedTabID)
+		} else {
+			fmt.Fprintf(&b, "Clicked: %s (tab=%s)\n", evt.Summary, evt.SessionID)
+		}
+		if snapshot != "" {
+			b.WriteByte('\n')
+			b.WriteString(snapshot)
+		}
+		return mcpToolResult{Content: []mcpContentBlock{{Type: "text", Text: strings.TrimRight(b.String(), "\n")}}}
 
 	case "browser_type":
 		var evt ActionEvent
@@ -657,9 +674,24 @@ func callMCPTool(ctx context.Context, client IPCClient, name string, rawArgs jso
 		return textResult(evt)
 
 	case "browser_scroll":
-		var evt ActionEvent
-		if err := client.Call(ctx, "browser_scroll", args, &evt); err != nil {
+		var raw json.RawMessage
+		if err := client.Call(ctx, "browser_scroll", args, &raw); err != nil {
 			return errResult(err.Error())
+		}
+		var wrapped struct {
+			Event    *ActionEvent `json:"event"`
+			Snapshot string       `json:"snapshot"`
+		}
+		var evt ActionEvent
+		snapshot := ""
+		if json.Unmarshal(raw, &wrapped) == nil && wrapped.Event != nil {
+			evt = *wrapped.Event
+			snapshot = wrapped.Snapshot
+		} else {
+			_ = json.Unmarshal(raw, &evt)
+		}
+		if snapshot != "" {
+			return mcpToolResult{Content: []mcpContentBlock{{Type: "text", Text: fmt.Sprintf("Scrolled: %s (tab=%s)\n\n%s", evt.Summary, evt.SessionID, snapshot)}}}
 		}
 		return textResult(evt)
 
