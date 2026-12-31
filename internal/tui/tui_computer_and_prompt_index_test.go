@@ -7,6 +7,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/charmbracelet/x/ansi"
 )
 
 func TestPromptIndexSentMergedDedupedAndJumpDispatchesTurnCursor(t *testing.T) {
@@ -184,4 +186,43 @@ func TestComputerSlashCommandsAndRejectsRemovedControls(t *testing.T) {
 		t.Fatalf("removed device control RPCs must never be called: %v", methods)
 	}
 	mu.Unlock()
+}
+
+func TestUserPromptStripsBrowserTargetMetadataIntoChipsAndPreservesPlainText(t *testing.T) {
+	raw := "Check the Buy button alignment\n\n" +
+		"[Modex Browser Target]\n" +
+		"The user tagged these live browser tab(s). Use Modex browser MCP tools targeting the exact tab_id below:\n" +
+		"- @tab:ext-116862-modex-store -> tab_id=ext:1168621563 source=extension brand=chrome title=\"modex-store\" url=http://127.0.0.1:5173/\n\n" +
+		"[Modex Picked Element]\n" +
+		"- tab_id=ext:1168621563 tag=button role=button selector=\".buy-btn\" name=\"Buy now\" coords=40,80 size=120x44"
+
+	clean, badges := parseUserPromptTargetMetadata(raw)
+	if clean != "Check the Buy button alignment" {
+		t.Fatalf("unexpected clean prompt: %q", clean)
+	}
+	if len(badges) != 2 || badges[0] != "Tab: modex-store" || badges[1] != "Element: Buy now" {
+		t.Fatalf("unexpected badges: %+v", badges)
+	}
+
+	rendered, _, _, _, _ := renderMessageLines(ChatMessage{Role: "user", Text: raw}, 64, "#89b4fa", DetailVibe, false, false, nil)
+	joined := ansi.Strip(strings.Join(rendered, "\n"))
+	if strings.Contains(joined, "tab_id=") || strings.Contains(joined, "[Modex Browser Target]") || strings.Contains(joined, "[Modex Picked Element]") {
+		t.Fatalf("rendered user slab leaked raw metadata:\n%s", joined)
+	}
+	if !strings.Contains(joined, "[Tab: modex-store]") || !strings.Contains(joined, "[Element: Buy now]") || !strings.Contains(joined, "Check the Buy button alignment") {
+		t.Fatalf("rendered user slab missing chips or prompt text:\n%s", joined)
+	}
+
+	plain := "Plain multi-line prompt\nwith second line untouched"
+	gotPlain, plainBadges := parseUserPromptTargetMetadata(plain)
+	if gotPlain != plain || len(plainBadges) != 0 {
+		t.Fatalf("plain prompt mutated: text=%q badges=%+v", gotPlain, plainBadges)
+	}
+
+	wrapped, _, _, _, _ := renderMessageLines(ChatMessage{Role: "user", Text: strings.Repeat("word ", 22)}, 40, "#89b4fa", DetailVibe, false, false, nil)
+	for i, line := range wrapped {
+		if w := ansi.StringWidth(line); w != 40 {
+			t.Fatalf("wrapped user slab line %d expected width 40, got %d: %q", i, w, ansi.Strip(line))
+		}
+	}
 }
