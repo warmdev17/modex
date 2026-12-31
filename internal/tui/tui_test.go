@@ -4168,6 +4168,23 @@ func TestTUIRunCleanQuitSpinnerGenHubLeakAndStaleAsyncGuards(t *testing.T) {
 	// 1. Ctrl+C quit via runProgram must return nil (NOT tea.ErrProgramKilled).
 	var quitHubClosed atomic.Bool
 	quitFake := newFakeHubTransport("inst-quit")
+	connected := make(chan struct{})
+	var connOnce sync.Once
+	quitFake.handler = func(_ string, _ map[string]any) (json.RawMessage, error) {
+		connOnce.Do(func() { close(connected) })
+		return json.RawMessage(`{}`), nil
+	}
+	inR, inW := io.Pipe()
+	defer inR.Close()
+	defer inW.Close()
+	go func() {
+		select {
+		case <-connected:
+		case <-time.After(5 * time.Second):
+		}
+		_, _ = inW.Write([]byte{3}) // Ctrl+C
+		_ = inW.Close()
+	}()
 	err := runProgram(
 		context.Background(),
 		Options{
@@ -4176,7 +4193,7 @@ func TestTUIRunCleanQuitSpinnerGenHubLeakAndStaleAsyncGuards(t *testing.T) {
 				return quitFake, supervisor.Endpoint{Instance: "inst-quit"}, nil
 			},
 		},
-		tea.WithInput(bytes.NewReader([]byte{3})), // Ctrl+C
+		tea.WithInput(inR),
 		tea.WithOutput(io.Discard),
 		tea.WithoutRenderer(),
 	)
@@ -4184,9 +4201,14 @@ func TestTUIRunCleanQuitSpinnerGenHubLeakAndStaleAsyncGuards(t *testing.T) {
 		t.Fatalf("expected clean nil return on Ctrl+C quit, got %v", err)
 	}
 	select {
+	case <-connected:
+	default:
+		t.Fatal("expected HubTransport attached and queried before Ctrl+C quit")
+	}
+	select {
 	case <-quitFake.Done():
 		quitHubClosed.Store(true)
-	default:
+	case <-time.After(2 * time.Second):
 	}
 	if !quitHubClosed.Load() {
 		t.Fatal("expected connected HubTransport closed on clean Ctrl+C quit")

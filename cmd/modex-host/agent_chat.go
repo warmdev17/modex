@@ -1969,7 +1969,13 @@ func agentChatPageWithWarning(ctx context.Context, p map[string]json.RawMessage,
 	}
 	result := map[string]any{}
 	if !archived && cursor == "" && discover != nil {
-		if !discoveryAvailable || discover(ctx, cwd, all) != nil {
+		hasFresh := false
+		if !discoveryAvailable {
+			if fresh, ok := router.(interface{ HasFreshDiscovery(string, bool) bool }); ok {
+				hasFresh = fresh.HasFreshDiscovery(cwd, all)
+			}
+		}
+		if !hasFresh && (!discoveryAvailable || discover(ctx, cwd, all) != nil) {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
