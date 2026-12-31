@@ -2361,3 +2361,54 @@ func TestTypeSubmitAndBatchBrowserActions(t *testing.T) {
 	_ = cExt.Close()
 	<-done
 }
+
+type spaSettleCaller struct {
+	mu    sync.Mutex
+	calls int
+}
+
+func (c *spaSettleCaller) CallCDP(_ context.Context, _, method string, params any) (json.RawMessage, error) {
+	if method != "Runtime.evaluate" {
+		return json.RawMessage(`{}`), nil
+	}
+	pm, _ := params.(map[string]any)
+	expr, _ := pm["expression"].(string)
+	if !strings.Contains(expr, "document.body.innerText") {
+		return nil, fmt.Errorf("expected cdpReadPageState to measure innerText, got expression: %s", expr)
+	}
+	c.mu.Lock()
+	c.calls++
+	n := c.calls
+	c.mu.Unlock()
+	if n <= 2 {
+		return json.RawMessage(`{"result":{"value":{"state":"complete","url":"https://spa.test/watch","title":"","textLen":0}}}`), nil
+	}
+	return json.RawMessage(`{"result":{"value":{"state":"complete","url":"https://spa.test/watch","title":"Loaded SPA","textLen":250}}}`), nil
+}
+
+func TestSPASettleAndSnapshotFilterScriptText(t *testing.T) {
+	js := buildBrowserSnapshotJS(BrowserObserveOptions{})
+	if !strings.Contains(js, "const cleanElementText = (el) =>") {
+		t.Fatal("expected cleanElementText helper in buildBrowserSnapshotJS")
+	}
+	if strings.Contains(js, "(node.textContent || '').replace") {
+		t.Fatal("expected pieces.length===0 fallback to avoid raw node.textContent")
+	}
+	if !strings.Contains(js, "typeof node.innerText === 'string' ? node.innerText : ''") {
+		t.Fatal("expected pieces.length===0 fallback to use node.innerText")
+	}
+
+	caller := &spaSettleCaller{}
+	start := time.Now()
+	cdpSettleAfterActionWithWake(context.Background(), caller, "ext:1", "https://prev.test/", 900*time.Millisecond, true, nil)
+	elapsed := time.Since(start)
+	caller.mu.Lock()
+	calls := caller.calls
+	caller.mu.Unlock()
+	if calls < 3 {
+		t.Fatalf("expected cdpSettleAfterActionWithWake to keep polling past blank SPA shell, got calls=%d", calls)
+	}
+	if elapsed < 80*time.Millisecond {
+		t.Fatalf("expected settle to wait past blank shell polls, elapsed=%v", elapsed)
+	}
+}

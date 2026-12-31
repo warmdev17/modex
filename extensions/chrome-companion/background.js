@@ -518,6 +518,40 @@ async function ensureAttached(tabId, allowAutoAttach) {
   scheduleTabsSnapshot();
 }
 
+async function navigateRestrictedTabViaUpdate(tabId, targetUrl, allowAutoAttach) {
+  if (!isControllableUrl(targetUrl)) {
+    throw new Error('invalid_url: only http and https URLs are allowed');
+  }
+  if (!isDomainAllowed(targetUrl)) {
+    throw new Error(`domain_blocked: ${extractHost(targetUrl)} is blocked by Zero-Trust guard`);
+  }
+  if (!sharedTabIds.has(tabId)) {
+    const stoppedUntil = userStoppedUntil.get(tabId) || 0;
+    if (allowAutoAttach && Date.now() < stoppedUntil) {
+      throw new Error('user_stopped: user clicked Stop on this tab; re-share in extension or wait before retrying');
+    }
+    if (!allowAutoAttach || !settings.autoAttachOnTarget) {
+      throw new Error('tab_not_shared: click the Modex extension icon to share this tab first');
+    }
+  }
+  await chrome.tabs.update(tabId, { url: targetUrl, active: true });
+  const deadline = Date.now() + 1500;
+  while (Date.now() < deadline) {
+    try {
+      const updated = await chrome.tabs.get(tabId);
+      if (isControllableUrl(String(updated.url || ''))) {
+        break;
+      }
+    } catch {
+      break;
+    }
+    await new Promise((r) => setTimeout(r, 60));
+  }
+  sharedTabIds.add(tabId);
+  await ensureAttached(tabId, allowAutoAttach);
+  scheduleTabsSnapshot();
+}
+
 async function detachTab(tabId, reason = '') {
   sharedTabIds.delete(tabId);
   openerByTabId.delete(tabId);
@@ -752,7 +786,34 @@ async function handleHostRequest(msg) {
         const allowAutoAttach = params.auto_attach !== false;
         if (!Number.isInteger(tabId) || tabId <= 0) throw new Error('invalid tab_id');
         if (!cdpMethod) throw new Error('cdp method is required');
-        await ensureAttached(tabId, allowAutoAttach);
+        if (cdpMethod === 'Page.navigate' && !attachedTabIds.has(tabId)) {
+          const targetUrl = String(cdpParams.url || '').trim();
+          let currentUrl = '';
+          try {
+            const currentTab = await chrome.tabs.get(tabId);
+            currentUrl = String(currentTab.url || currentTab.pendingUrl || '');
+          } catch (err) {
+            throw new Error(formatTabError(err, tabId));
+          }
+          if (!isControllableUrl(currentUrl)) {
+            await navigateRestrictedTabViaUpdate(tabId, targetUrl, allowAutoAttach);
+            replyOk({ frameId: '', navigated_via: 'tabs_update' });
+            return;
+          }
+          try {
+            await ensureAttached(tabId, allowAutoAttach);
+          } catch (err) {
+            const msg = String(err && err.message ? err.message : err);
+            if (/Cannot access|chrome-extension:\/\/|chrome:\/\//i.test(msg)) {
+              await navigateRestrictedTabViaUpdate(tabId, targetUrl, allowAutoAttach);
+              replyOk({ frameId: '', navigated_via: 'tabs_update' });
+              return;
+            }
+            throw err;
+          }
+        } else {
+          await ensureAttached(tabId, allowAutoAttach);
+        }
         if (
           cdpMethod === 'Input.dispatchMouseEvent' &&
           ['mousePressed', 'mouseWheel'].includes(String(cdpParams.type || ''))

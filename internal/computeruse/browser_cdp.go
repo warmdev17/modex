@@ -566,13 +566,19 @@ func buildBrowserSnapshotJS(opts BrowserObserveOptions) string {
     if (!node) return '';
     const pieces = [];
     const blockSkip = scopeQuery ? new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE']) : new Set(['NAV', 'HEADER', 'FOOTER', 'ASIDE', 'SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE']);
+    const cleanElementText = (el) => {
+      if (!el) return '';
+      const hasHiddenTags = Boolean(el.querySelector && el.querySelector('script, style, noscript, template'));
+      const raw = hasHiddenTags ? (typeof el.innerText === 'string' ? el.innerText : '') : (el.textContent || '');
+      return raw.replace(/\s+/g, ' ').trim();
+    };
     const walkText = (n, total) => {
       if (!n || total.len >= maxTextChars) return;
       if (n.nodeType === 1) {
         if (n.hidden === true || isOverlayHost(n) || blockSkip.has(n.tagName)) return;
         const tag = n.tagName;
         if (tag === 'H1' || tag === 'H2' || tag === 'H3' || tag === 'H4' || n.getAttribute('role') === 'heading') {
-          const h = (n.textContent || '').replace(/\s+/g, ' ').trim();
+          const h = cleanElementText(n);
           if (h) {
             const line = '## ' + h;
             pieces.push(line);
@@ -581,7 +587,7 @@ func buildBrowserSnapshotJS(opts BrowserObserveOptions) string {
           return;
         }
         if (tag === 'PRE' || tag === 'P' || tag === 'LI' || tag === 'TR' || tag === 'BLOCKQUOTE') {
-          const t = (n.textContent || '').replace(/\s+/g, ' ').trim();
+          const t = cleanElementText(n);
           if (t) {
             let line = tag === 'LI' ? '- ' + t : t;
             if (fullText) {
@@ -608,7 +614,7 @@ func buildBrowserSnapshotJS(opts BrowserObserveOptions) string {
           }
           return;
         }
-        const leaf = (n.textContent || '').replace(/\s+/g, ' ').trim();
+        const leaf = cleanElementText(n);
         if (leaf) {
           pieces.push(leaf);
           total.len += leaf.length + 1;
@@ -618,7 +624,7 @@ func buildBrowserSnapshotJS(opts BrowserObserveOptions) string {
     const total = { len: 0 };
     walkText(node, total);
     if (pieces.length === 0) {
-      return (node.textContent || '').replace(/\s+/g, ' ').trim().slice(0, maxTextChars);
+      return (typeof node.innerText === 'string' ? node.innerText : '').replace(/\s+/g, ' ').trim().slice(0, maxTextChars);
     }
     return pieces.join('\n').slice(0, maxTextChars);
   };
@@ -1035,7 +1041,7 @@ func mapX11KeyToCDP(k string) (key, code string, vk int, text string) {
 
 func cdpReadPageState(ctx context.Context, caller CDPCaller, tabID string) (state, url, title string, textLen int, ok bool) {
 	raw, err := caller.CallCDP(ctx, tabID, "Runtime.evaluate", map[string]any{
-		"expression":    `({state: String(document.readyState || ''), url: String(location.href || ''), title: String(document.title || '').slice(0, 160), textLen: (document.body && document.body.textContent ? document.body.textContent.length : 0)})`,
+		"expression":    `({state: String(document.readyState || ''), url: String(location.href || ''), title: String(document.title || '').slice(0, 160), textLen: (document.body && typeof document.body.innerText === 'string' ? document.body.innerText.trim().length : 0)})`,
 		"returnByValue": true,
 		"awaitPromise":  false,
 	})
@@ -1070,14 +1076,15 @@ func cdpSettleAfterActionWithWake(ctx context.Context, caller CDPCaller, tabID, 
 	deadline := start.Add(maxWait)
 	for {
 		checkCtx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
-		state, curURL, _, textLen, ok := cdpReadPageState(checkCtx, caller, tabID)
+		state, curURL, title, textLen, ok := cdpReadPageState(checkCtx, caller, tabID)
 		cancel()
 		if !ok {
 			// Fake/unresponsive caller or tab without readyState: avoid blocking unnecessarily.
 			return
 		}
 		urlReady := !waitURLChange || prevURL == "" || curURL != prevURL
-		if urlReady && (state == "complete" || (state == "interactive" && textLen >= 200 && time.Since(start) >= 120*time.Millisecond)) {
+		blankShell := waitURLChange && state == "complete" && textLen == 0 && strings.TrimSpace(title) == "" && time.Since(start) < 600*time.Millisecond
+		if urlReady && !blankShell && (state == "complete" || (state == "interactive" && textLen >= 200 && time.Since(start) >= 120*time.Millisecond)) {
 			return
 		}
 		if time.Now().After(deadline) {

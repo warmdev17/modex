@@ -69,6 +69,19 @@ class PackageExtensionTests(unittest.TestCase):
         self.assertIn("case 'reload_extension':", bg)
         self.assertIn("chrome.runtime.reload()", bg)
 
+    def test_page_navigate_restricted_tab_fallback(self) -> None:
+        bg = (EXT_DIR / "background.js").read_text(encoding="utf-8")
+        fn_start = bg.index("async function navigateRestrictedTabViaUpdate(")
+        fn_end = bg.index("async function detachTab(")
+        fn_body = bg[fn_start:fn_end]
+        domain_idx = fn_body.index("isDomainAllowed(targetUrl)")
+        update_idx = fn_body.index("chrome.tabs.update(")
+        self.assertLess(domain_idx, update_idx, "Domain Guard must run before chrome.tabs.update")
+        cdp_start = bg.index("case 'cdp':")
+        cdp_head = bg[cdp_start : cdp_start + 1500]
+        self.assertIn("navigateRestrictedTabViaUpdate(", cdp_head)
+        self.assertIn("Cannot access|chrome-extension:\\/\\/|chrome:\\/\\/", cdp_head)
+
 
 if __name__ == "__main__":
     unittest.main()
