@@ -1,0 +1,130 @@
+{
+  "en": {
+    "lang": "en",
+    "voice": "en-US-AndrewNeural",
+    "audioFile": "audio/narration-en.mp3",
+    "fps": 30,
+    "durationSec": 81.52,
+    "totalFrames": 2441,
+    "scenes": [
+      {
+        "id": "hook",
+        "badge": "v0.2.0-beta.1 · Public Beta",
+        "caption": "Meet Modex v0.2.0-beta.1 — one Zero-Trust cockpit for Codex, Claude Code, OpenCode, and Antigravity across phone, desktop, and terminal.",
+        "audioStartSec": 0.35,
+        "audioEndSec": 10.982,
+        "startFrame": 0,
+        "durationFrames": 341
+      },
+      {
+        "id": "mobile",
+        "badge": "Android · Liquid Glass",
+        "caption": "On Android, Liquid Glass keeps every chat crisp in Dark and Light mode. Compact turn history, 19 synced themes, and one-tap approval gates.",
+        "audioStartSec": 11.382,
+        "audioEndSec": 26.19,
+        "startFrame": 341,
+        "durationFrames": 457
+      },
+      {
+        "id": "computer",
+        "badge": "Computer Use v3 · Chrome Companion",
+        "caption": "Computer Use v3 + Chrome Companion: tag any live tab, stream in real time, and stay in control with Take Over and Panic Stop.",
+        "audioStartSec": 26.59,
+        "audioEndSec": 38.518,
+        "startFrame": 798,
+        "durationFrames": 370
+      },
+      {
+        "id": "desktop",
+        "badge": "Desktop · Built-in Host & Diff",
+        "caption": "Modex Desktop ships with a built-in host on Linux, macOS, and Windows — pinned sessions, hunk-level Git diffs, and multi-agent workflows.",
+        "audioStartSec": 38.918,
+        "audioEndSec": 53.558,
+        "startFrame": 1168,
+        "durationFrames": 451
+      },
+      {
+        "id": "tui_relay",
+        "badge": "Horizon TUI · Cloud Relay",
+        "caption": "Horizon TUI runs natively in your terminal with /prompts (Ctrl+G) and /computer — paired with the Liquid Glass Zero-Trust Cloud Relay.",
+        "audioStartSec": 53.958,
+        "audioEndSec": 68.838,
+        "startFrame": 1619,
+        "durationFrames": 458
+      },
+      {
+        "id": "outro",
+        "badge": "AGPLv3 · modex.io.vn",
+        "caption": "Free, open source (AGPLv3), and strictly BYO Host. Try Modex v0.2.0-beta.1 today at modex.io.vn.",
+        "audioStartSec": 69.238,
+        "audioEndSec": 79.966,
+        "startFrame": 2077,
+        "durationFrames": 364
+      }
+    ]
+  },
+  "vi": {
+    "lang": "vi",
+    "voice": "vi-VN-NamMinhNeural",
+    "audioFile": "audio/narration-vi.mp3",
+    "fps": 30,
+    "durationSec": 79.792,
+    "totalFrames": 2389,
+    "scenes": [
+      {
+        "id": "hook",
+        "badge": "v0.2.0-beta.1 · Public Beta",
+        "caption": "Modex v0.2.0-beta.1 — buồng lái Zero-Trust duy nhất cho Codex, Claude Code, OpenCode và Antigravity trên điện thoại, desktop và terminal.",
+        "audioStartSec": 0.35,
+        "audioEndSec": 12.998,
+        "startFrame": 0,
+        "durationFrames": 402
+      },
+      {
+        "id": "mobile",
+        "badge": "Android · Liquid Glass",
+        "caption": "Android Liquid Glass sắc nét cả Dark lẫn Light: lịch sử turn gọn nhẹ, 19 theme đồng bộ và cổng duyệt lệnh an toàn.",
+        "audioStartSec": 13.398,
+        "audioEndSec": 27.15,
+        "startFrame": 402,
+        "durationFrames": 424
+      },
+      {
+        "id": "computer",
+        "badge": "Computer Use v3 · Chrome Companion",
+        "caption": "Computer Use v3 + Chrome Companion: gắn thẻ tab thật, xem trực tiếp, và làm chủ tức thì với Take Over & Panic Stop.",
+        "audioStartSec": 27.55,
+        "audioEndSec": 39.19,
+        "startFrame": 826,
+        "durationFrames": 362
+      },
+      {
+        "id": "desktop",
+        "badge": "Desktop · Built-in Host & Diff",
+        "caption": "Modex Desktop tích hợp sẵn local host trên Linux, macOS và Windows — ghim phiên, soi Git diff và stage từng hunk một chạm.",
+        "audioStartSec": 39.59,
+        "audioEndSec": 52.91,
+        "startFrame": 1188,
+        "durationFrames": 411
+      },
+      {
+        "id": "tui_relay",
+        "badge": "Horizon TUI · Cloud Relay",
+        "caption": "Horizon TUI thuần Go với /prompts (Ctrl+G) và /computer — kết nối xuyên thiết bị qua Cloud Relay Liquid Glass mã hóa đầu cuối.",
+        "audioStartSec": 53.31,
+        "audioEndSec": 67.35,
+        "startFrame": 1599,
+        "durationFrames": 433
+      },
+      {
+        "id": "outro",
+        "badge": "AGPLv3 · modex.io.vn",
+        "caption": "Miễn phí, mã nguồn mở (AGPLv3), BYO Host. Cài Modex v0.2.0-beta.1 chỉ một dòng lệnh tại modex.io.vn.",
+        "audioStartSec": 67.75,
+        "audioEndSec": 78.238,
+        "startFrame": 2032,
+        "durationFrames": 357
+      }
+    ]
+  }
+}
