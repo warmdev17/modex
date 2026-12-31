@@ -166,20 +166,21 @@ class TranscriptLoadingOverlayTest {
     }
 
     @Test
-    fun `marks completed activity-only turn summary as emptyReply`() {
+    fun `emits TurnSummary without empty-reply placeholder for activity-only completed turn`() {
         val prompt = ChatEntry(id = "u1", role = "You", text = "check host", turnId = "t1", status = "completed")
         val cmd = ChatEntry(id = "c1", role = "command", text = "ls", turnId = "t1", status = "completed")
         val reply = ChatEntry(id = "a1", role = "Assistant", text = "Done!", turnId = "t1", status = "completed")
 
         val emptyEntries = listOf(prompt, cmd)
         val emptyItems = buildConsolidatedTranscriptItems(emptyEntries, extractTurnActivities(emptyEntries), "", busy = false)
-        val emptySummary = emptyItems.filterIsInstance<TranscriptDisplayItem.TurnSummary>().single()
-        assertTrue(emptySummary.emptyReply)
+        assertEquals(2, emptyItems.size)
+        assertTrue(emptyItems[0] is TranscriptDisplayItem.Entry)
+        assertTrue(emptyItems[1] is TranscriptDisplayItem.TurnSummary)
 
         val repliedEntries = listOf(prompt, cmd, reply)
         val repliedItems = buildConsolidatedTranscriptItems(repliedEntries, extractTurnActivities(repliedEntries), "", busy = false)
-        val repliedSummary = repliedItems.filterIsInstance<TranscriptDisplayItem.TurnSummary>().single()
-        assertFalse(repliedSummary.emptyReply)
+        assertEquals(3, repliedItems.size)
+        assertTrue(repliedItems[1] is TranscriptDisplayItem.TurnSummary)
 
         val activeItems = buildConsolidatedTranscriptItems(emptyEntries, extractTurnActivities(emptyEntries), "t1", busy = true)
         assertTrue(activeItems.filterIsInstance<TranscriptDisplayItem.TurnSummary>().isEmpty())

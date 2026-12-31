@@ -798,14 +798,6 @@ textarea:focus-visible,
   contain: layout style;
 }
 
-.mx-empty-reply-hint {
-  margin-top: 4px;
-  font-size: 12px;
-  font-style: italic;
-  color: var(--mx-subtext);
-  opacity: 0.8;
-}
-
 .mx-msg-system {
   align-self: center;
   font-size: 12px;

@@ -388,11 +388,6 @@ export const MessageBubble = memo(function MessageBubble({
           onOpenComputerView={onOpenComputerView}
         />
       )}
-      {!hideActivity && !msg.streaming && !markdownText.trim() && (msg.tools.some((tool) => tool.kind !== 'agent') || Boolean(msg.turnSummary)) && (
-        <div className="mx-empty-reply-hint" role="note">
-          {t.emptyTurnNoTextHint}
-        </div>
-      )}
       {markdownText && (
         <div className="mx-markdown">
           {markdownSplit ? (

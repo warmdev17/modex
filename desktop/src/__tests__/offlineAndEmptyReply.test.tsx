@@ -5,18 +5,16 @@ import { stringsFor } from '../i18n/strings';
 import type { ChatMessage } from '../lib/types';
 
 describe('offline & empty reply UX', () => {
-  it('provides bilingual offline, restart, and empty-reply strings', () => {
+  it('provides bilingual offline and restart strings', () => {
     const en = stringsFor('en');
     const viDict = stringsFor('vi');
     expect(en.clientOfflineBanner).toBeTruthy();
     expect(viDict.clientOfflineBanner).toBeTruthy();
     expect(en.hostRestartedInterruptedTurn).toBeTruthy();
     expect(viDict.hostRestartedInterruptedTurn).toBeTruthy();
-    expect(en.emptyTurnNoTextHint).toBeTruthy();
-    expect(viDict.emptyTurnNoTextHint).toBeTruthy();
   });
 
-  it('shows empty-reply note only for settled assistant turns with tools and no text', () => {
+  it('does not render an empty-reply note for settled assistant turns without text', () => {
     const t = stringsFor('en');
     const emptySettled: ChatMessage = {
       id: 'm-empty',
@@ -31,7 +29,7 @@ describe('offline & empty reply UX', () => {
     const { rerender } = render(
       <MessageBubble t={t} msg={emptySettled} client={null} onPreviewImage={vi.fn()} />,
     );
-    expect(screen.getByRole('note').textContent).toBe(t.emptyTurnNoTextHint);
+    expect(screen.queryByRole('note')).toBeNull();
 
     rerender(
       <MessageBubble

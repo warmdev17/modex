@@ -92,7 +92,6 @@ class CompactHistoryTest {
         assertEquals(3, displayCompact.size)
         val summaryItem = displayCompact[1] as TranscriptDisplayItem.TurnSummary
         assertFalse(summaryItem.bundle.detailLoaded)
-        assertFalse(summaryItem.emptyReply)
         assertEquals(7, summaryItem.diffAdded)
         assertEquals(2, summaryItem.diffRemoved)
         assertEquals("cat main.go · +1", formatTurnActivityRowHeadline(summaryItem.bundle).second)
