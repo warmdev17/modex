@@ -1,297 +1,301 @@
 {
-  "landscape_vi": {
+  "story_vi": {
     "lang": "vi",
-    "format": "landscape",
+    "direction": "story",
     "voice": "vieneu:minh_quan_pro",
-    "audioFile": "audio/narration-vi.mp3",
+    "audioFile": "audio/story-vi.mp3",
     "fps": 30,
-    "durationSec": 89.69,
-    "totalFrames": 2691,
+    "durationSec": 50.64,
+    "totalFrames": 1519,
     "scenes": [
       {
-        "id": "hook",
+        "id": "hook_kinetic",
         "badge": "v0.2.0-beta.1 · Public Beta",
-        "caption": "Modex v0.2.0-beta.1 — buồng lái Zero-Trust cho Codex, Claude Code, OpenCode & Antigravity trên Desktop, Android và Terminal.",
+        "caption": "Một mình bạn — phía sau là đội 4 AI chạy trên đúng máy tính của bạn.",
         "audioStartSec": 0.3,
-        "audioEndSec": 10.79,
+        "audioEndSec": 4.22,
         "startFrame": 0,
-        "durationFrames": 335
-      },
-      {
-        "id": "desktop_workspace",
-        "badge": "Desktop · Built-in Host",
-        "caption": "Modex Desktop tích hợp sẵn local host — ghim phiên, gập gọn Projects và chuyển mượt giữa 4 coding agent.",
-        "audioStartSec": 11.17,
-        "audioEndSec": 22.09,
-        "startFrame": 335,
-        "durationFrames": 339
+        "durationFrames": 137
       },
       {
         "id": "orchestrator",
         "badge": "Multi-Agent Orchestrator",
-        "caption": "Multi-Agent Orchestrator: chuỗi 4 vai trò Planner → Implementer → Reviewer → Deployer trên Git worktree cô lập & duyệt 1 chạm.",
-        "audioStartSec": 22.47,
-        "audioEndSec": 36.49,
-        "startFrame": 674,
-        "durationFrames": 432
+        "caption": "Multi-Agent Orchestrator: Claude → Codex → OpenCode → Antigravity trên Git worktree riêng, dừng đúng cổng duyệt.",
+        "audioStartSec": 4.56,
+        "audioEndSec": 14.97,
+        "startFrame": 137,
+        "durationFrames": 322
       },
       {
-        "id": "mobile_glass",
+        "id": "mobile_pocket",
         "badge": "Android · Liquid Glass",
-        "caption": "Android Liquid Glass trọn khung hình — Dark Mocha, Light Latte, 19 theme đồng bộ và lịch sử turn gọn nhẹ.",
-        "audioStartSec": 36.87,
-        "audioEndSec": 46.05,
-        "startFrame": 1106,
-        "durationFrames": 287
+        "caption": "Rời bàn đi cà phê? Android Liquid Glass vẫn đồng bộ sống, duyệt lệnh nhạy cảm 1 chạm.",
+        "audioStartSec": 15.31,
+        "audioEndSec": 22.92,
+        "startFrame": 459,
+        "durationFrames": 239
       },
       {
-        "id": "desktop_computer",
-        "badge": "Desktop · Computer Use v3",
-        "caption": "Computer Use v3 + Chrome Companion: gắn thẻ @tab thật, xem stream trực tiếp, Take Over & Panic Stop tức thì.",
-        "audioStartSec": 46.43,
-        "audioEndSec": 56.24,
-        "startFrame": 1393,
-        "durationFrames": 306
+        "id": "real_chrome",
+        "badge": "Computer Use v3 · Live Chrome",
+        "caption": "Tag @tab Chrome thật trong chat, xem stream trực tiếp, Take Over & Panic Stop tức thì.",
+        "audioStartSec": 23.26,
+        "audioEndSec": 31.84,
+        "startFrame": 698,
+        "durationFrames": 267
       },
       {
-        "id": "tui_horizon",
-        "badge": "Horizon TUI · Pure Go",
-        "caption": "Horizon TUI thuần Go: prompt sạch gọn, Ctrl+G (/prompts) nhảy toàn phiên và lệnh /computer status|stop.",
-        "audioStartSec": 56.62,
-        "audioEndSec": 67.14,
-        "startFrame": 1699,
-        "durationFrames": 327
-      },
-      {
-        "id": "desktop_diff_gate",
-        "badge": "Diff & Safety Gates",
-        "caption": "Desktop: soi Unified Diff, Stage hunk & commit DCO (-s). Android: cổng duyệt an toàn 1 chạm & Git Checkpoint.",
-        "audioStartSec": 67.52,
-        "audioEndSec": 78.68,
-        "startFrame": 2026,
-        "durationFrames": 346
-      },
-      {
-        "id": "relay_outro",
-        "badge": "Cloud Relay · modex.io.vn",
-        "caption": "Cloud Relay Liquid Glass mã hóa E2E SSH. Miễn phí, mã nguồn mở (AGPLv3) — tải Modex v0.2.0-beta.1 tại modex.io.vn.",
-        "audioStartSec": 79.06,
-        "audioEndSec": 88.44,
-        "startFrame": 2372,
-        "durationFrames": 319
-      }
-    ]
-  },
-  "landscape_en": {
-    "lang": "en",
-    "format": "landscape",
-    "voice": "en-US-AndrewNeural",
-    "audioFile": "audio/narration-en.mp3",
-    "fps": 30,
-    "durationSec": 102.274,
-    "totalFrames": 3068,
-    "scenes": [
-      {
-        "id": "hook",
-        "badge": "v0.2.0-beta.1 · Public Beta",
-        "caption": "Modex v0.2.0-beta.1 — one Zero-Trust cockpit for Codex, Claude Code, OpenCode & Antigravity across Desktop, Android, and Terminal.",
-        "audioStartSec": 0.3,
-        "audioEndSec": 11.004,
-        "startFrame": 0,
-        "durationFrames": 342
-      },
-      {
-        "id": "desktop_workspace",
-        "badge": "Desktop · Built-in Host",
-        "caption": "Modex Desktop ships a built-in local host — pinned chats, collapsible Projects, and seamless 4-agent switching.",
-        "audioStartSec": 11.384,
-        "audioEndSec": 24.224,
-        "startFrame": 342,
-        "durationFrames": 396
-      },
-      {
-        "id": "orchestrator",
-        "badge": "Multi-Agent Orchestrator",
-        "caption": "Multi-Agent Orchestrator: 4-role Planner → Implementer → Reviewer → Deployer pipeline in an isolated Git worktree with 1-tap gate.",
-        "audioStartSec": 24.604,
-        "audioEndSec": 41.428,
-        "startFrame": 738,
-        "durationFrames": 516
-      },
-      {
-        "id": "mobile_glass",
-        "badge": "Android · Liquid Glass",
-        "caption": "Android Liquid Glass in full frame — Dark Mocha, Light Latte, 19 synced themes, and compact turn history.",
-        "audioStartSec": 41.808,
-        "audioEndSec": 52.344,
-        "startFrame": 1254,
-        "durationFrames": 328
-      },
-      {
-        "id": "desktop_computer",
-        "badge": "Desktop · Computer Use v3",
-        "caption": "Computer Use v3 + Chrome Companion: tag live @tab entries, stream side by side, instant Take Over & Panic Stop.",
-        "audioStartSec": 52.724,
-        "audioEndSec": 64.292,
-        "startFrame": 1582,
-        "durationFrames": 358
-      },
-      {
-        "id": "tui_horizon",
-        "badge": "Horizon TUI · Pure Go",
-        "caption": "Horizon TUI in pure Go: clean prompt badges, Ctrl+G (/prompts) jump overlay, and /computer status|stop.",
-        "audioStartSec": 64.672,
-        "audioEndSec": 75.736,
-        "startFrame": 1940,
-        "durationFrames": 343
-      },
-      {
-        "id": "desktop_diff_gate",
-        "badge": "Diff & Safety Gates",
-        "caption": "Desktop: Unified Diff, one-click Stage hunk & DCO commit. Android: one-tap approval gates & Git checkpoints.",
-        "audioStartSec": 76.116,
-        "audioEndSec": 88.164,
-        "startFrame": 2283,
-        "durationFrames": 373
-      },
-      {
-        "id": "relay_outro",
-        "badge": "Cloud Relay · modex.io.vn",
-        "caption": "Zero-JS Liquid Glass Cloud Relay over E2E SSH. Free & open source (AGPLv3) — try Modex v0.2.0-beta.1 at modex.io.vn.",
-        "audioStartSec": 88.544,
-        "audioEndSec": 101.024,
-        "startFrame": 2656,
-        "durationFrames": 412
-      }
-    ]
-  },
-  "tiktok_vi": {
-    "lang": "vi",
-    "format": "tiktok",
-    "voice": "vieneu:minh_quan_pro",
-    "audioFile": "audio/tiktok-vi.mp3",
-    "fps": 30,
-    "durationSec": 48.27,
-    "totalFrames": 1448,
-    "scenes": [
-      {
-        "id": "hook",
-        "badge": "Modex v0.2.0-beta.1",
-        "caption": "Ra ngoài mà AI code bị kẹt? Gặp Modex v0.2.0-beta.1!",
-        "audioStartSec": 0.2,
-        "audioEndSec": 9.87,
-        "startFrame": 0,
-        "durationFrames": 303
-      },
-      {
-        "id": "orchestrator",
-        "badge": "Multi-Agent Orchestrator",
-        "caption": "Multi-Agent Orchestrator: 4 AI chia việc trên Git worktree riêng · Duyệt 1 chạm.",
-        "audioStartSec": 10.11,
-        "audioEndSec": 19.13,
-        "startFrame": 303,
-        "durationFrames": 278
-      },
-      {
-        "id": "desktop_computer",
-        "badge": "Computer Use v3",
-        "caption": "Tag @tab Chrome thật · Live stream · Take Over & Panic Stop.",
-        "audioStartSec": 19.37,
-        "audioEndSec": 26.65,
-        "startFrame": 581,
-        "durationFrames": 226
-      },
-      {
-        "id": "mobile_glass",
-        "badge": "Android Liquid Glass",
-        "caption": "Android Liquid Glass Dark/Light · 19 theme · Duyệt lệnh 1 chạm.",
-        "audioStartSec": 26.89,
-        "audioEndSec": 33.61,
-        "startFrame": 807,
-        "durationFrames": 209
-      },
-      {
-        "id": "desktop_diff_tui",
+        "id": "diff_and_tui",
         "badge": "Git Diff · Horizon TUI",
-        "caption": "Stage hunk + DCO trên Desktop · Horizon TUI Ctrl+G trong Terminal.",
-        "audioStartSec": 33.85,
-        "audioEndSec": 42.09,
-        "startFrame": 1016,
-        "durationFrames": 254
+        "caption": "Stage hunk & commit DCO trên Desktop · Horizon TUI thuần Go đồng bộ thẳng trong SSH.",
+        "audioStartSec": 32.18,
+        "audioEndSec": 41.88,
+        "startFrame": 965,
+        "durationFrames": 302
       },
       {
-        "id": "outro",
-        "badge": "Free · AGPLv3",
-        "caption": "Miễn phí · AGPLv3 · BYO Host — modex.io.vn",
-        "audioStartSec": 42.33,
-        "audioEndSec": 47.37,
-        "startFrame": 1270,
-        "durationFrames": 178
-      }
-    ]
-  },
-  "tiktok_en": {
-    "lang": "en",
-    "format": "tiktok",
-    "voice": "en-US-AndrewNeural",
-    "audioFile": "audio/tiktok-en.mp3",
-    "fps": 30,
-    "durationSec": 54.716,
-    "totalFrames": 1641,
-    "scenes": [
-      {
-        "id": "hook",
-        "badge": "Modex v0.2.0-beta.1",
-        "caption": "Coding agent stuck while you're away? Meet Modex v0.2.0-beta.1!",
-        "audioStartSec": 0.2,
-        "audioEndSec": 10.04,
-        "startFrame": 0,
-        "durationFrames": 308
-      },
-      {
-        "id": "orchestrator",
-        "badge": "Multi-Agent Orchestrator",
-        "caption": "Multi-Agent Orchestrator: 4 agents in an isolated worktree · 1-tap approve.",
-        "audioStartSec": 10.28,
-        "audioEndSec": 20.456,
-        "startFrame": 308,
-        "durationFrames": 313
-      },
-      {
-        "id": "desktop_computer",
-        "badge": "Computer Use v3",
-        "caption": "Tag live @tab · Real-time stream · Take Over & Panic Stop.",
-        "audioStartSec": 20.696,
-        "audioEndSec": 29.648,
-        "startFrame": 621,
-        "durationFrames": 276
-      },
-      {
-        "id": "mobile_glass",
-        "badge": "Android Liquid Glass",
-        "caption": "Android Liquid Glass Dark/Light · 19 themes · 1-tap approvals.",
-        "audioStartSec": 29.888,
-        "audioEndSec": 38.072,
-        "startFrame": 897,
+        "id": "twist_outro",
+        "badge": "$0 · AGPLv3 · modex.io.vn",
+        "caption": "Không thuê cloud · Không giữ API key · 100% miễn phí AGPLv3 — modex.io.vn.",
+        "audioStartSec": 42.22,
+        "audioEndSec": 49.34,
+        "startFrame": 1267,
         "durationFrames": 252
+      }
+    ]
+  },
+  "story_en": {
+    "lang": "en",
+    "direction": "story",
+    "voice": "en-US-AndrewNeural",
+    "audioFile": "audio/story-en.mp3",
+    "fps": 30,
+    "durationSec": 61.404,
+    "totalFrames": 1842,
+    "scenes": [
+      {
+        "id": "hook_kinetic",
+        "badge": "v0.2.0-beta.1 · Public Beta",
+        "caption": "Just you — backed by a 4-agent team running strictly on your own hardware.",
+        "audioStartSec": 0.3,
+        "audioEndSec": 5.292,
+        "startFrame": 0,
+        "durationFrames": 169
       },
       {
-        "id": "desktop_diff_tui",
+        "id": "orchestrator",
+        "badge": "Multi-Agent Orchestrator",
+        "caption": "Multi-Agent Orchestrator: Claude → Codex → OpenCode → Antigravity in an isolated Git worktree.",
+        "audioStartSec": 5.632,
+        "audioEndSec": 17.488,
+        "startFrame": 169,
+        "durationFrames": 366
+      },
+      {
+        "id": "mobile_pocket",
+        "badge": "Android · Liquid Glass",
+        "caption": "Step away for coffee? Android Liquid Glass stays live with 1-tap approvals from your pocket.",
+        "audioStartSec": 17.828,
+        "audioEndSec": 27.74,
+        "startFrame": 535,
+        "durationFrames": 307
+      },
+      {
+        "id": "real_chrome",
+        "badge": "Computer Use v3 · Live Chrome",
+        "caption": "Tag your real Chrome @tab in chat, stream live, and snap back control with Take Over or Panic Stop.",
+        "audioStartSec": 28.08,
+        "audioEndSec": 38.544,
+        "startFrame": 842,
+        "durationFrames": 325
+      },
+      {
+        "id": "diff_and_tui",
         "badge": "Git Diff · Horizon TUI",
-        "caption": "Stage hunk + DCO on Desktop · Horizon TUI Ctrl+G in Terminal.",
-        "audioStartSec": 38.312,
-        "audioEndSec": 46.352,
-        "startFrame": 1149,
-        "durationFrames": 249
+        "caption": "Stage hunk & DCO commit on Desktop · Pure-Go Horizon TUI synced live over SSH.",
+        "audioStartSec": 38.884,
+        "audioEndSec": 49.924,
+        "startFrame": 1167,
+        "durationFrames": 341
       },
       {
-        "id": "outro",
-        "badge": "Free · AGPLv3",
-        "caption": "100% Free · AGPLv3 · BYO Host — modex.io.vn",
-        "audioStartSec": 46.592,
-        "audioEndSec": 53.816,
-        "startFrame": 1398,
-        "durationFrames": 243
+        "id": "twist_outro",
+        "badge": "$0 · AGPLv3 · modex.io.vn",
+        "caption": "No paywall · No cloud keys · 100% free & open source (AGPLv3) — modex.io.vn.",
+        "audioStartSec": 50.264,
+        "audioEndSec": 60.104,
+        "startFrame": 1508,
+        "durationFrames": 334
+      }
+    ]
+  },
+  "roast_vi": {
+    "lang": "vi",
+    "direction": "roast",
+    "voice": "vieneu:minh_quan_pro",
+    "audioFile": "audio/roast-vi.mp3",
+    "fps": 30,
+    "durationSec": 32.7,
+    "totalFrames": 981,
+    "scenes": [
+      {
+        "id": "pain_hook",
+        "badge": "Chuyện quen thuộc?",
+        "caption": "4 terminal · $20/tháng bọc cloud · đứng hình chờ bấm Yes?",
+        "audioStartSec": 0.22,
+        "audioEndSec": 7.24,
+        "startFrame": 0,
+        "durationFrames": 224
+      },
+      {
+        "id": "orch_slam",
+        "badge": "Multi-Agent Orchestrator",
+        "caption": "Dẹp đi. Modex ghép 4 AI trên Git worktree riêng · Duyệt đúng bước.",
+        "audioStartSec": 7.48,
+        "audioEndSec": 14.42,
+        "startFrame": 224,
+        "durationFrames": 216
+      },
+      {
+        "id": "phone_chrome",
+        "badge": "Android · Live Chrome",
+        "caption": "Duyệt 1 chạm trên Android · AI bấm tab Chrome thật · Panic Stop.",
+        "audioStartSec": 14.66,
+        "audioEndSec": 22.58,
+        "startFrame": 440,
+        "durationFrames": 245
+      },
+      {
+        "id": "tui_zero_twist",
+        "badge": "$0 · AGPLv3 · modex.io.vn",
+        "caption": "Horizon TUI thuần Go · Giá: 0 đồng · Mã nguồn mở — modex.io.vn!",
+        "audioStartSec": 22.82,
+        "audioEndSec": 31.65,
+        "startFrame": 685,
+        "durationFrames": 296
+      }
+    ]
+  },
+  "roast_en": {
+    "lang": "en",
+    "direction": "roast",
+    "voice": "en-US-AndrewNeural",
+    "audioFile": "audio/roast-en.mp3",
+    "fps": 30,
+    "durationSec": 36.118,
+    "totalFrames": 1084,
+    "scenes": [
+      {
+        "id": "pain_hook",
+        "badge": "Sound familiar?",
+        "caption": "4 terminals · $20/mo cloud wrapper · frozen waiting for [y/N]?",
+        "audioStartSec": 0.22,
+        "audioEndSec": 7.66,
+        "startFrame": 0,
+        "durationFrames": 237
+      },
+      {
+        "id": "orch_slam",
+        "badge": "Multi-Agent Orchestrator",
+        "caption": "Drop the chaos. 4 agents in 1 isolated worktree pipeline.",
+        "audioStartSec": 7.9,
+        "audioEndSec": 16.18,
+        "startFrame": 237,
+        "durationFrames": 256
+      },
+      {
+        "id": "phone_chrome",
+        "badge": "Android · Live Chrome",
+        "caption": "1-tap Android approvals · Real Chrome tab · Instant Panic Stop.",
+        "audioStartSec": 16.42,
+        "audioEndSec": 24.124,
+        "startFrame": 493,
+        "durationFrames": 238
+      },
+      {
+        "id": "tui_zero_twist",
+        "badge": "$0 · AGPLv3 · modex.io.vn",
+        "caption": "Pure-Go Horizon TUI · Price: $0 · Open source — modex.io.vn!",
+        "audioStartSec": 24.364,
+        "audioEndSec": 35.068,
+        "startFrame": 731,
+        "durationFrames": 353
+      }
+    ]
+  },
+  "teaser_vi": {
+    "lang": "vi",
+    "direction": "teaser",
+    "voice": "vieneu:minh_quan_pro",
+    "audioFile": "audio/teaser-vi.mp3",
+    "fps": 30,
+    "durationSec": 19.2,
+    "totalFrames": 576,
+    "scenes": [
+      {
+        "id": "agents_4",
+        "badge": "Modex v0.2.0-beta.1",
+        "caption": "4 AI · 1 buồng lái: Claude · Codex · OpenCode · Antigravity.",
+        "audioStartSec": 0.18,
+        "audioEndSec": 6.82,
+        "startFrame": 0,
+        "durationFrames": 210
+      },
+      {
+        "id": "mobile_chrome",
+        "badge": "Android · Live Chrome",
+        "caption": "Android Liquid Glass · Tab Chrome thật · Panic Stop tức thì.",
+        "audioStartSec": 7.0,
+        "audioEndSec": 11.8,
+        "startFrame": 210,
+        "durationFrames": 149
+      },
+      {
+        "id": "tui_zero",
+        "badge": "$0 · AGPLv3",
+        "caption": "Horizon TUI · $0 · AGPLv3 — modex.io.vn",
+        "audioStartSec": 11.98,
+        "audioEndSec": 18.3,
+        "startFrame": 359,
+        "durationFrames": 217
+      }
+    ]
+  },
+  "teaser_en": {
+    "lang": "en",
+    "direction": "teaser",
+    "voice": "en-US-AndrewNeural",
+    "audioFile": "audio/teaser-en.mp3",
+    "fps": 30,
+    "durationSec": 24.264,
+    "totalFrames": 728,
+    "scenes": [
+      {
+        "id": "agents_4",
+        "badge": "Modex v0.2.0-beta.1",
+        "caption": "4 agents · 1 cockpit: Claude · Codex · OpenCode · Antigravity.",
+        "audioStartSec": 0.18,
+        "audioEndSec": 8.436,
+        "startFrame": 0,
+        "durationFrames": 258
+      },
+      {
+        "id": "mobile_chrome",
+        "badge": "Android · Live Chrome",
+        "caption": "Android Liquid Glass · Real Chrome · Instant Panic Stop.",
+        "audioStartSec": 8.616,
+        "audioEndSec": 14.304,
+        "startFrame": 258,
+        "durationFrames": 177
+      },
+      {
+        "id": "tui_zero",
+        "badge": "$0 · AGPLv3",
+        "caption": "Horizon TUI · $0 · AGPLv3 — modex.io.vn",
+        "audioStartSec": 14.484,
+        "audioEndSec": 23.364,
+        "startFrame": 435,
+        "durationFrames": 293
       }
     ]
   }

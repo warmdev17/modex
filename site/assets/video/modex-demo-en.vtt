@@ -1,33 +1,25 @@
 WEBVTT
 
 1
-00:00:00.300 --> 00:00:11.004
-Modex v0.2.0-beta.1 — one Zero-Trust cockpit for Codex, Claude Code, OpenCode & Antigravity across Desktop, Android, and Terminal.
+00:00:00.300 --> 00:00:05.292
+Just you — backed by a 4-agent team running strictly on your own hardware.
 
 2
-00:00:11.384 --> 00:00:24.224
-Modex Desktop ships a built-in local host — pinned chats, collapsible Projects, and seamless 4-agent switching.
+00:00:05.632 --> 00:00:17.488
+Multi-Agent Orchestrator: Claude → Codex → OpenCode → Antigravity in an isolated Git worktree.
 
 3
-00:00:24.604 --> 00:00:41.428
-Multi-Agent Orchestrator: 4-role Planner → Implementer → Reviewer → Deployer pipeline in an isolated Git worktree with 1-tap gate.
+00:00:17.828 --> 00:00:27.740
+Step away for coffee? Android Liquid Glass stays live with 1-tap approvals from your pocket.
 
 4
-00:00:41.808 --> 00:00:52.344
-Android Liquid Glass in full frame — Dark Mocha, Light Latte, 19 synced themes, and compact turn history.
+00:00:28.080 --> 00:00:38.544
+Tag your real Chrome @tab in chat, stream live, and snap back control with Take Over or Panic Stop.
 
 5
-00:00:52.724 --> 00:01:04.292
-Computer Use v3 + Chrome Companion: tag live @tab entries, stream side by side, instant Take Over & Panic Stop.
+00:00:38.884 --> 00:00:49.924
+Stage hunk & DCO commit on Desktop · Pure-Go Horizon TUI synced live over SSH.
 
 6
-00:01:04.672 --> 00:01:15.736
-Horizon TUI in pure Go: clean prompt badges, Ctrl+G (/prompts) jump overlay, and /computer status|stop.
-
-7
-00:01:16.116 --> 00:01:28.164
-Desktop: Unified Diff, one-click Stage hunk & DCO commit. Android: one-tap approval gates & Git checkpoints.
-
-8
-00:01:28.544 --> 00:01:41.024
-Zero-JS Liquid Glass Cloud Relay over E2E SSH. Free & open source (AGPLv3) — try Modex v0.2.0-beta.1 at modex.io.vn.
+00:00:50.264 --> 00:01:00.104
+No paywall · No cloud keys · 100% free & open source (AGPLv3) — modex.io.vn.

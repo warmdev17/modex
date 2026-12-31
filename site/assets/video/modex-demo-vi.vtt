@@ -1,33 +1,25 @@
 WEBVTT
 
 1
-00:00:00.300 --> 00:00:10.790
-Modex v0.2.0-beta.1 — buồng lái Zero-Trust cho Codex, Claude Code, OpenCode & Antigravity trên Desktop, Android và Terminal.
+00:00:00.300 --> 00:00:04.220
+Một mình bạn — phía sau là đội 4 AI chạy trên đúng máy tính của bạn.
 
 2
-00:00:11.170 --> 00:00:22.090
-Modex Desktop tích hợp sẵn local host — ghim phiên, gập gọn Projects và chuyển mượt giữa 4 coding agent.
+00:00:04.560 --> 00:00:14.970
+Multi-Agent Orchestrator: Claude → Codex → OpenCode → Antigravity trên Git worktree riêng, dừng đúng cổng duyệt.
 
 3
-00:00:22.470 --> 00:00:36.490
-Multi-Agent Orchestrator: chuỗi 4 vai trò Planner → Implementer → Reviewer → Deployer trên Git worktree cô lập & duyệt 1 chạm.
+00:00:15.310 --> 00:00:22.920
+Rời bàn đi cà phê? Android Liquid Glass vẫn đồng bộ sống, duyệt lệnh nhạy cảm 1 chạm.
 
 4
-00:00:36.870 --> 00:00:46.050
-Android Liquid Glass trọn khung hình — Dark Mocha, Light Latte, 19 theme đồng bộ và lịch sử turn gọn nhẹ.
+00:00:23.260 --> 00:00:31.840
+Tag @tab Chrome thật trong chat, xem stream trực tiếp, Take Over & Panic Stop tức thì.
 
 5
-00:00:46.430 --> 00:00:56.240
-Computer Use v3 + Chrome Companion: gắn thẻ @tab thật, xem stream trực tiếp, Take Over & Panic Stop tức thì.
+00:00:32.180 --> 00:00:41.880
+Stage hunk & commit DCO trên Desktop · Horizon TUI thuần Go đồng bộ thẳng trong SSH.
 
 6
-00:00:56.620 --> 00:01:07.140
-Horizon TUI thuần Go: prompt sạch gọn, Ctrl+G (/prompts) nhảy toàn phiên và lệnh /computer status|stop.
-
-7
-00:01:07.520 --> 00:01:18.680
-Desktop: soi Unified Diff, Stage hunk & commit DCO (-s). Android: cổng duyệt an toàn 1 chạm & Git Checkpoint.
-
-8
-00:01:19.060 --> 00:01:28.440
-Cloud Relay Liquid Glass mã hóa E2E SSH. Miễn phí, mã nguồn mở (AGPLv3) — tải Modex v0.2.0-beta.1 tại modex.io.vn.
+00:00:42.220 --> 00:00:49.340
+Không thuê cloud · Không giữ API key · 100% miễn phí AGPLv3 — modex.io.vn.

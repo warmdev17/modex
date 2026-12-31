@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-"""Generate Volo AI (VieNeu) VI + Edge Neural EN voiceovers, WebVTT captions, and timeline.json.
+"""Generate 6 shared v3 launch-pack voiceover tracks with sidechain-ducked ambient synth BGM.
 
-Produces 4 broadcast-normalized MP3 tracks:
-  - video/public/audio/narration-vi.mp3  (16:9 Product Tour, Volo AI VieNeu `minh_quan_pro`)
-  - video/public/audio/narration-en.mp3  (16:9 Product Tour, Edge Neural `en-US-AndrewNeural`)
-  - video/public/audio/tiktok-vi.mp3     (9:16 TikTok/Reels/Shorts, Volo AI VieNeu `minh_quan_pro`)
-  - video/public/audio/tiktok-en.mp3     (9:16 TikTok/Reels/Shorts, Edge Neural `en-US-AndrewNeural`)
+Tracks (each shared cleanly across 16:9 AND 9:16 compositions):
+  - video/public/audio/story-vi.mp3   (Volo AI VieNeu `minh_quan_pro`) + site/assets/video/modex-demo-vi.vtt
+  - video/public/audio/story-en.mp3   (Edge `en-US-AndrewNeural`)      + site/assets/video/modex-demo-en.vtt
+  - video/public/audio/roast-vi.mp3   (Volo AI VieNeu `minh_quan_pro`)
+  - video/public/audio/roast-en.mp3   (Edge `en-US-AndrewNeural`)
+  - video/public/audio/teaser-vi.mp3  (Volo AI VieNeu `minh_quan_pro`)
+  - video/public/audio/teaser-en.mp3  (Edge `en-US-AndrewNeural`)
 
 Volo AI sidecar writes exclusively to /tmp/volo_tmp_data (with models symlinked to
-~/.tts-mcp/models) so the user's ~/.tts-mcp/volo.db history stays completely clean.
+~/.tts-mcp/models) so ~/.tts-mcp/volo.db history stays completely clean.
 """
 from __future__ import annotations
 
@@ -16,26 +18,19 @@ import hashlib
 import json
 import os
 import pathlib
-import shutil
 import subprocess
 import sys
 import time
 
 FPS = 30
-GAP_LANDSCAPE = 0.38
-GAP_TIKTOK = 0.24
-INTRO_PAD_LANDSCAPE = 0.30
-INTRO_PAD_TIKTOK = 0.20
-OUTRO_PAD_LANDSCAPE = 1.25
-OUTRO_PAD_TIKTOK = 0.90
-
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 REPO = ROOT.parent
 AUDIO_OUT = ROOT / "public" / "audio"
 SITE_VIDEO_OUT = REPO / "site" / "assets" / "video"
 OUT_DIR = ROOT / "out"
+BGM_WAV = OUT_DIR / "sfx" / "bgm-ambient.wav"
 TIMELINE_OUT = ROOT / "src" / "timeline.json"
-TMP_DIR = OUT_DIR / "tts_tmp_v2"
+TMP_DIR = OUT_DIR / "tts_tmp_v3"
 
 APPIMAGE = pathlib.Path.home() / ".local" / "share" / "volo-ai" / "volo-ai.AppImage"
 VOLO_EXTRACT = pathlib.Path("/tmp/volo_inspect")
@@ -45,230 +40,242 @@ VOLO_TMP_DATA = pathlib.Path("/tmp/volo_tmp_data")
 VI_VOICE = "minh_quan_pro"
 EN_VOICE = "en-US-AndrewNeural"
 
-# Pronunciation rules verified directly via read_file on Volo AI VieNeu output:
-#   - VI: "Mô-dex" reads cleanly as "mô đéc" matching "Codex" while keeping English
-#         tech terms (Claude Code, OpenCode, Antigravity, Desktop, Terminal, Computer Use,
-#         Stage hunk, Cloud Relay) sounding crisp and natural.
-#   - Domain: "Mô-dex chấm i o chấm v n" reads cleanly with zero "mót éc".
-#   - On-screen text and .vtt captions ALWAYS keep clean "Modex" / "Codex" / "modex.io.vn".
+# Pronunciation rules verified via Volo AI VieNeu:
+#   - "Mô-dex" reads cleanly as "mô đéc" matching "Codex"
+#   - Domain: "Mô-dex chấm i o chấm v n" reads crisply with zero "mót éc"
+#   - On-screen text and .vtt captions ALWAYS keep clean "Modex" / "Codex" / "modex.io.vn"
 TRACKS = {
-    "landscape_vi": {
+    "story_vi": {
         "backend": "volo",
         "lang": "vi",
-        "format": "landscape",
+        "direction": "story",
         "voice": f"vieneu:{VI_VOICE}",
-        "audio_file": "audio/narration-vi.mp3",
+        "audio_file": "audio/story-vi.mp3",
         "vtt_file": SITE_VIDEO_OUT / "modex-demo-vi.vtt",
-        "gap": GAP_LANDSCAPE,
-        "intro": INTRO_PAD_LANDSCAPE,
-        "outro": OUTRO_PAD_LANDSCAPE,
+        "gap": 0.34,
+        "intro": 0.30,
+        "outro": 1.30,
         "segments": [
             {
-                "id": "hook",
+                "id": "hook_kinetic",
                 "badge": "v0.2.0-beta.1 · Public Beta",
-                "spoken": "Gặp Mô-dex phiên bản không chấm hai beta. Một buồng lái Zero-Trust duy nhất để điều khiển Codex, Claude Code, OpenCode và Antigravity xuyên suốt Desktop, Android và Terminal.",
-                "caption": "Modex v0.2.0-beta.1 — buồng lái Zero-Trust cho Codex, Claude Code, OpenCode & Antigravity trên Desktop, Android và Terminal.",
-            },
-            {
-                "id": "desktop_workspace",
-                "badge": "Desktop · Built-in Host",
-                "spoken": "Trên Mô-dex Desktop, local host được tích hợp sẵn trên Linux, macOS và Windows. Ghim phiên đang chạy, gập gọn từng project, và chuyển đổi mượt giữa bốn coding agent ngay trong một không gian kính mờ.",
-                "caption": "Modex Desktop tích hợp sẵn local host — ghim phiên, gập gọn Projects và chuyển mượt giữa 4 coding agent.",
+                "spoken": "Một mình bạn. Nhưng phía sau là cả một đội bốn AI — chạy trên đúng máy tính của bạn.",
+                "caption": "Một mình bạn — phía sau là đội 4 AI chạy trên đúng máy tính của bạn.",
             },
             {
                 "id": "orchestrator",
                 "badge": "Multi-Agent Orchestrator",
-                "spoken": "Cần xử lý tính năng lớn? Multi-Agent Orchestrator điều phối chuỗi bốn vai trò Planner, Implementer, Reviewer và Deployer qua Claude Code, Codex, OpenCode và Antigravity trên Git worktree tách biệt, dừng lại chờ bạn duyệt một chạm trước khi hợp nhất.",
-                "caption": "Multi-Agent Orchestrator: chuỗi 4 vai trò Planner → Implementer → Reviewer → Deployer trên Git worktree cô lập & duyệt 1 chạm.",
+                "spoken": "Giao một tính năng trên Mô-dex Desktop. Claude lập kế hoạch, Codex viết code, OpenCode review, Antigravity sẵn sàng deploy — tách biệt trong Git worktree riêng, dừng đúng cổng duyệt.",
+                "caption": "Multi-Agent Orchestrator: Claude → Codex → OpenCode → Antigravity trên Git worktree riêng, dừng đúng cổng duyệt.",
             },
             {
-                "id": "mobile_glass",
+                "id": "mobile_pocket",
                 "badge": "Android · Liquid Glass",
-                "spoken": "Rời bàn làm việc, mọi phiên vẫn đồng bộ tức thì sang Android với giao diện Liquid Glass sắc nét ở cả nền tối lẫn nền sáng, đi kèm mười chín theme đồng bộ và lịch sử turn cực gọn.",
-                "caption": "Android Liquid Glass trọn khung hình — Dark Mocha, Light Latte, 19 theme đồng bộ và lịch sử turn gọn nhẹ.",
+                "spoken": "Rời bàn đi lấy cà phê? Phiên vẫn chạy sống sang Android Liquid Glass — mượt cả tối lẫn sáng, duyệt lệnh nhạy cảm một chạm ngay trong túi quần.",
+                "caption": "Rời bàn đi cà phê? Android Liquid Glass vẫn đồng bộ sống, duyệt lệnh nhạy cảm 1 chạm.",
             },
             {
-                "id": "desktop_computer",
-                "badge": "Desktop · Computer Use v3",
-                "spoken": "Quay lại Desktop với Computer Use v3. Bạn chỉ cần gắn thẻ tab Chrome thật ngay trong khung chat, xem luồng trực tiếp bên phải, và luôn làm chủ với nút Take Over cùng Panic Stop tức thì.",
-                "caption": "Computer Use v3 + Chrome Companion: gắn thẻ @tab thật, xem stream trực tiếp, Take Over & Panic Stop tức thì.",
+                "id": "real_chrome",
+                "badge": "Computer Use v3 · Live Chrome",
+                "spoken": "Không phải hộp cát giả lập. Tag thẳng tab Chrome thật ngay trong chat, xem AI thao tác trực tiếp, và giật lại quyền bất cứ lúc nào bằng Take Over hay Panic Stop.",
+                "caption": "Tag @tab Chrome thật trong chat, xem stream trực tiếp, Take Over & Panic Stop tức thì.",
             },
             {
-                "id": "tui_horizon",
-                "badge": "Horizon TUI · Pure Go",
-                "spoken": "Ưa dùng bàn phím? Horizon TUI thuần Go chạy thẳng trong Terminal. Mọi prompt được hiển thị sạch sẽ, bấm Ctrl G mở danh sách nhảy prompt toàn phiên và gõ lệnh computer để kiểm soát trình duyệt.",
-                "caption": "Horizon TUI thuần Go: prompt sạch gọn, Ctrl+G (/prompts) nhảy toàn phiên và lệnh /computer status|stop.",
+                "id": "diff_and_tui",
+                "badge": "Git Diff · Horizon TUI",
+                "spoken": "Cần soát từng dòng? Stage hunk và commit DCO trên Desktop. Ưa thuần phím? Horizon TUI bằng Go đồng bộ thẳng trong SSH với Ctrl G nhảy prompt tức thì.",
+                "caption": "Stage hunk & commit DCO trên Desktop · Horizon TUI thuần Go đồng bộ thẳng trong SSH.",
             },
             {
-                "id": "desktop_diff_gate",
-                "badge": "Diff & Safety Gates",
-                "spoken": "Khi duyệt code trên Desktop, bạn soi Git diff trực quan, bấm Stage hunk từng phần, tick Sign-off và commit sạch sẽ. Còn khi cầm điện thoại, mọi lệnh nhạy cảm đều dừng lại chờ bạn duyệt một chạm kèm Git Checkpoint.",
-                "caption": "Desktop: soi Unified Diff, Stage hunk & commit DCO (-s). Android: cổng duyệt an toàn 1 chạm & Git Checkpoint.",
-            },
-            {
-                "id": "relay_outro",
-                "badge": "Cloud Relay · modex.io.vn",
-                "spoken": "Kết nối mọi thiết bị qua Cloud Relay Liquid Glass mã hóa đầu cuối, không JavaScript ngoài. Miễn phí hoàn toàn và mã nguồn mở — tải Mô-dex ngay tại Mô-dex chấm i o chấm v n.",
-                "caption": "Cloud Relay Liquid Glass mã hóa E2E SSH. Miễn phí, mã nguồn mở (AGPLv3) — tải Modex v0.2.0-beta.1 tại modex.io.vn.",
+                "id": "twist_outro",
+                "badge": "$0 · AGPLv3 · modex.io.vn",
+                "spoken": "Không thuê cloud. Không giữ API key. Miễn phí hoàn toàn và mã nguồn mở — cài Mô-dex ngay tại Mô-dex chấm i o chấm v n.",
+                "caption": "Không thuê cloud · Không giữ API key · 100% miễn phí AGPLv3 — modex.io.vn.",
             },
         ],
     },
-    "landscape_en": {
+    "story_en": {
         "backend": "edge",
         "lang": "en",
-        "format": "landscape",
+        "direction": "story",
         "voice": EN_VOICE,
-        "audio_file": "audio/narration-en.mp3",
+        "audio_file": "audio/story-en.mp3",
         "vtt_file": SITE_VIDEO_OUT / "modex-demo-en.vtt",
-        "gap": GAP_LANDSCAPE,
-        "intro": INTRO_PAD_LANDSCAPE,
-        "outro": OUTRO_PAD_LANDSCAPE,
+        "gap": 0.34,
+        "intro": 0.30,
+        "outro": 1.30,
         "segments": [
             {
-                "id": "hook",
+                "id": "hook_kinetic",
                 "badge": "v0.2.0-beta.1 · Public Beta",
-                "spoken": "Meet Modex zero point two beta. One Zero-Trust cockpit to drive Codex, Claude Code, OpenCode, and Antigravity across Desktop, Android, and Terminal.",
-                "caption": "Modex v0.2.0-beta.1 — one Zero-Trust cockpit for Codex, Claude Code, OpenCode & Antigravity across Desktop, Android, and Terminal.",
-            },
-            {
-                "id": "desktop_workspace",
-                "badge": "Desktop · Built-in Host",
-                "spoken": "On Modex Desktop, a built-in local host runs silently on Linux, macOS, and Windows. Pin active chats, collapse projects, and switch effortlessly between four coding agents in one frosted workspace.",
-                "caption": "Modex Desktop ships a built-in local host — pinned chats, collapsible Projects, and seamless 4-agent switching.",
+                "spoken": "Just you — backed by a four-agent engineering team, running strictly on your own hardware.",
+                "caption": "Just you — backed by a 4-agent team running strictly on your own hardware.",
             },
             {
                 "id": "orchestrator",
                 "badge": "Multi-Agent Orchestrator",
-                "spoken": "Tackling a big feature? Multi-Agent Orchestrator coordinates four distinct roles — Planner, Implementer, Reviewer, and Deployer — across Claude Code, Codex, OpenCode, and Antigravity inside an isolated Git worktree, pausing for one-tap approval before merge.",
-                "caption": "Multi-Agent Orchestrator: 4-role Planner → Implementer → Reviewer → Deployer pipeline in an isolated Git worktree with 1-tap gate.",
+                "spoken": "Drop one task into Modex Desktop. Claude plans, Codex builds, OpenCode reviews, and Antigravity stages deploy — isolated in a Git worktree, paused cleanly at your gate.",
+                "caption": "Multi-Agent Orchestrator: Claude → Codex → OpenCode → Antigravity in an isolated Git worktree.",
             },
             {
-                "id": "mobile_glass",
+                "id": "mobile_pocket",
                 "badge": "Android · Liquid Glass",
-                "spoken": "Step away from your desk and every thread stays live on Android, rendered in crisp Liquid Glass across both dark and light modes, with nineteen synced themes and compact turn history.",
-                "caption": "Android Liquid Glass in full frame — Dark Mocha, Light Latte, 19 synced themes, and compact turn history.",
+                "spoken": "Step away for coffee? The exact same live turn rides along on Android Liquid Glass — crisp in dark and light mode, with one-tap approvals right from your pocket.",
+                "caption": "Step away for coffee? Android Liquid Glass stays live with 1-tap approvals from your pocket.",
             },
             {
-                "id": "desktop_computer",
-                "badge": "Desktop · Computer Use v3",
-                "spoken": "Back on Desktop with Computer Use v3, tag any real Chrome tab right inside chat, stream the live view alongside your code, and keep full control with instant Take Over and Panic Stop.",
-                "caption": "Computer Use v3 + Chrome Companion: tag live @tab entries, stream side by side, instant Take Over & Panic Stop.",
+                "id": "real_chrome",
+                "badge": "Computer Use v3 · Live Chrome",
+                "spoken": "Not a sterile toy browser. Tag your live Chrome tab straight inside chat, watch the stream side by side, and snap control back anytime with Take Over or Panic Stop.",
+                "caption": "Tag your real Chrome @tab in chat, stream live, and snap back control with Take Over or Panic Stop.",
             },
             {
-                "id": "tui_horizon",
-                "badge": "Horizon TUI · Pure Go",
-                "spoken": "Prefer the keyboard? Horizon TUI runs purely in Go right inside your terminal, with spotless prompt bubbles, Control G full-session prompt jumping, and slash computer browser controls.",
-                "caption": "Horizon TUI in pure Go: clean prompt badges, Ctrl+G (/prompts) jump overlay, and /computer status|stop.",
+                "id": "diff_and_tui",
+                "badge": "Git Diff · Horizon TUI",
+                "spoken": "Want surgical review? Stage single hunks and DCO commit on Desktop. Keyboard-first? Pure-Go Horizon TUI stays synced over SSH with instant Control G prompt jumping.",
+                "caption": "Stage hunk & DCO commit on Desktop · Pure-Go Horizon TUI synced live over SSH.",
             },
             {
-                "id": "desktop_diff_gate",
-                "badge": "Diff & Safety Gates",
-                "spoken": "Review code straight on Desktop with unified Git diffs, one-click Stage hunk, and DCO sign-off commits. And on mobile, sensitive commands pause for one-tap approval backed by isolated Git checkpoints.",
-                "caption": "Desktop: Unified Diff, one-click Stage hunk & DCO commit. Android: one-tap approval gates & Git checkpoints.",
-            },
-            {
-                "id": "relay_outro",
-                "badge": "Cloud Relay · modex.io.vn",
-                "spoken": "Connect every device through the zero-JS Liquid Glass Cloud Relay over end-to-end encrypted SSH. Free, open source, and strictly on your own hardware — grab Modex today at modex.io.vn.",
-                "caption": "Zero-JS Liquid Glass Cloud Relay over E2E SSH. Free & open source (AGPLv3) — try Modex v0.2.0-beta.1 at modex.io.vn.",
+                "id": "twist_outro",
+                "badge": "$0 · AGPLv3 · modex.io.vn",
+                "spoken": "No monthly paywall. No cloud holding your API keys. One hundred percent free and open source — install Modex today at modex.io.vn.",
+                "caption": "No paywall · No cloud keys · 100% free & open source (AGPLv3) — modex.io.vn.",
             },
         ],
     },
-    "tiktok_vi": {
+    "roast_vi": {
         "backend": "volo",
         "lang": "vi",
-        "format": "tiktok",
+        "direction": "roast",
         "voice": f"vieneu:{VI_VOICE}",
-        "audio_file": "audio/tiktok-vi.mp3",
-        "vtt_file": OUT_DIR / "modex-tiktok-vi.vtt",
-        "gap": GAP_TIKTOK,
-        "intro": INTRO_PAD_TIKTOK,
-        "outro": OUTRO_PAD_TIKTOK,
+        "audio_file": "audio/roast-vi.mp3",
+        "vtt_file": OUT_DIR / "modex-roast-vi.vtt",
+        "gap": 0.24,
+        "intro": 0.22,
+        "outro": 1.05,
         "segments": [
             {
-                "id": "hook",
-                "badge": "Modex v0.2.0-beta.1",
-                "spoken": "Đang ra ngoài mà AI code trên máy tính bị kẹt? Gặp Mô-dex bản 0.2 beta — một buồng lái duy nhất cho Codex, Claude Code, OpenCode và Antigravity.",
-                "caption": "Ra ngoài mà AI code bị kẹt? Gặp Modex v0.2.0-beta.1!",
+                "id": "pain_hook",
+                "badge": "Chuyện quen thuộc?",
+                "spoken": "Mở bốn tab terminal cho bốn con AI, trả thêm hai mươi đô mỗi tháng mua bọc cloud, vừa ra khỏi bàn là agent đứng hình chờ bấm Yes?",
+                "caption": "4 terminal · $20/tháng bọc cloud · đứng hình chờ bấm Yes?",
             },
             {
-                "id": "orchestrator",
+                "id": "orch_slam",
                 "badge": "Multi-Agent Orchestrator",
-                "spoken": "Muốn bốn AI tự chia việc? Orchestrator ghép Planner, Implementer, Reviewer và Deployer trên Git worktree riêng, xong việc dừng lại chờ bạn bấm duyệt một chạm.",
-                "caption": "Multi-Agent Orchestrator: 4 AI chia việc trên Git worktree riêng · Duyệt 1 chạm.",
+                "spoken": "Dẹp đi. Mô-dex ghép cả bốn AI thành một dây chuyền tự chia việc trên Git worktree riêng — xong bước nào dừng chờ bạn gật đầu bước đó.",
+                "caption": "Dẹp đi. Modex ghép 4 AI trên Git worktree riêng · Duyệt đúng bước.",
             },
             {
-                "id": "desktop_computer",
-                "badge": "Computer Use v3",
-                "spoken": "Trên Desktop, gắn thẻ tab Chrome thật ngay trong chat, xem luồng trực tiếp bên phải, muốn lấy lại chuột chỉ cần bấm Take Over hoặc Panic Stop.",
-                "caption": "Tag @tab Chrome thật · Live stream · Take Over & Panic Stop.",
+                "id": "phone_chrome",
+                "badge": "Android · Live Chrome",
+                "spoken": "Đi ngoài đường vẫn duyệt một chạm trên Android Liquid Glass. Cần test web? AI bấm thẳng trên tab Chrome thật, muốn dừng chỉ một cú Panic Stop.",
+                "caption": "Duyệt 1 chạm trên Android · AI bấm tab Chrome thật · Panic Stop.",
             },
             {
-                "id": "mobile_glass",
-                "badge": "Android Liquid Glass",
-                "spoken": "Mở điện thoại lên là giao diện Liquid Glass mượt mà cả tối lẫn sáng, đồng bộ mười chín theme, và duyệt lệnh nhạy cảm chỉ bằng một chạm.",
-                "caption": "Android Liquid Glass Dark/Light · 19 theme · Duyệt lệnh 1 chạm.",
-            },
-            {
-                "id": "desktop_diff_tui",
-                "badge": "Git Diff · Horizon TUI",
-                "spoken": "Duyệt code siêu nhanh với Stage hunk và commit DCO trên Desktop, hoặc bật Horizon TUI thuần Go trong Terminal với Ctrl G nhảy prompt tức thì.",
-                "caption": "Stage hunk + DCO trên Desktop · Horizon TUI Ctrl+G trong Terminal.",
-            },
-            {
-                "id": "outro",
-                "badge": "Free · AGPLv3",
-                "spoken": "Hoàn toàn miễn phí, mã nguồn mở, chạy đúng trên máy bạn. Tải ngay tại Mô-dex chấm i o chấm v n!",
-                "caption": "Miễn phí · AGPLv3 · BYO Host — modex.io.vn",
+                "id": "tui_zero_twist",
+                "badge": "$0 · AGPLv3 · modex.io.vn",
+                "spoken": "Cộng thêm Horizon TUI thuần Go cho dân mê phím. Và đố bạn giá bao nhiêu? Không đồng. Mã nguồn mở, chạy đúng trên máy bạn — tải tại Mô-dex chấm i o chấm v n!",
+                "caption": "Horizon TUI thuần Go · Giá: 0 đồng · Mã nguồn mở — modex.io.vn!",
             },
         ],
     },
-    "tiktok_en": {
+    "roast_en": {
         "backend": "edge",
         "lang": "en",
-        "format": "tiktok",
+        "direction": "roast",
         "voice": EN_VOICE,
-        "audio_file": "audio/tiktok-en.mp3",
-        "vtt_file": OUT_DIR / "modex-tiktok-en.vtt",
-        "gap": GAP_TIKTOK,
-        "intro": INTRO_PAD_TIKTOK,
-        "outro": OUTRO_PAD_TIKTOK,
+        "audio_file": "audio/roast-en.mp3",
+        "vtt_file": OUT_DIR / "modex-roast-en.vtt",
+        "gap": 0.24,
+        "intro": 0.22,
+        "outro": 1.05,
         "segments": [
             {
-                "id": "hook",
-                "badge": "Modex v0.2.0-beta.1",
-                "spoken": "Away from your desk while your coding agent gets stuck? Meet Modex zero point two beta — one cockpit for Codex, Claude Code, OpenCode, and Antigravity.",
-                "caption": "Coding agent stuck while you're away? Meet Modex v0.2.0-beta.1!",
+                "id": "pain_hook",
+                "badge": "Sound familiar?",
+                "spoken": "Four terminals for four coding agents, twenty bucks a month for a cloud wrapper, and your build freezes the second you grab coffee?",
+                "caption": "4 terminals · $20/mo cloud wrapper · frozen waiting for [y/N]?",
             },
             {
-                "id": "orchestrator",
+                "id": "orch_slam",
                 "badge": "Multi-Agent Orchestrator",
-                "spoken": "Need four agents working as one team? Orchestrator chains Planner, Implementer, Reviewer, and Deployer in an isolated Git worktree, pausing for your one-tap approve.",
-                "caption": "Multi-Agent Orchestrator: 4 agents in an isolated worktree · 1-tap approve.",
+                "spoken": "Drop the chaos. Modex chains all four agents into one isolated worktree pipeline — pausing right when it's time for your sign-off.",
+                "caption": "Drop the chaos. 4 agents in 1 isolated worktree pipeline.",
             },
             {
-                "id": "desktop_computer",
-                "badge": "Computer Use v3",
-                "spoken": "On Desktop, tag any live Chrome tab inside chat, watch the real-time stream, and grab back control instantly with Take Over or Panic Stop.",
-                "caption": "Tag live @tab · Real-time stream · Take Over & Panic Stop.",
+                "id": "phone_chrome",
+                "badge": "Android · Live Chrome",
+                "spoken": "Approve from the street on Android Liquid Glass. Need live QA? It drives your real Chrome tab — with a one-click Panic Stop.",
+                "caption": "1-tap Android approvals · Real Chrome tab · Instant Panic Stop.",
             },
             {
-                "id": "mobile_glass",
-                "badge": "Android Liquid Glass",
-                "spoken": "Open your phone for crisp Liquid Glass in dark and light mode, nineteen synced themes, and one-tap approval gates before anything risky runs.",
-                "caption": "Android Liquid Glass Dark/Light · 19 themes · 1-tap approvals.",
+                "id": "tui_zero_twist",
+                "badge": "$0 · AGPLv3 · modex.io.vn",
+                "spoken": "Plus pure-Go Horizon TUI for terminal purists. And the price? Zero dollars. Open source, strictly on your own machine — grab it at modex.io.vn!",
+                "caption": "Pure-Go Horizon TUI · Price: $0 · Open source — modex.io.vn!",
+            },
+        ],
+    },
+    "teaser_vi": {
+        "backend": "volo",
+        "lang": "vi",
+        "direction": "teaser",
+        "voice": f"vieneu:{VI_VOICE}",
+        "audio_file": "audio/teaser-vi.mp3",
+        "vtt_file": OUT_DIR / "modex-teaser-vi.vtt",
+        "gap": 0.18,
+        "intro": 0.18,
+        "outro": 0.90,
+        "segments": [
+            {
+                "id": "agents_4",
+                "badge": "Modex v0.2.0-beta.1",
+                "spoken": "Bốn AI. Một buồng lái. Claude lên plan. Codex viết code. OpenCode review. Antigravity deploy.",
+                "caption": "4 AI · 1 buồng lái: Claude · Codex · OpenCode · Antigravity.",
             },
             {
-                "id": "desktop_diff_tui",
-                "badge": "Git Diff · Horizon TUI",
-                "spoken": "Stage single hunks and sign off commits on Desktop, or fly through Terminal with pure-Go Horizon TUI and Control G prompt jumping.",
-                "caption": "Stage hunk + DCO on Desktop · Horizon TUI Ctrl+G in Terminal.",
+                "id": "mobile_chrome",
+                "badge": "Android · Live Chrome",
+                "spoken": "Duyệt một chạm trên Android Liquid Glass. Điều khiển tab Chrome thật với Panic Stop tức thì.",
+                "caption": "Android Liquid Glass · Tab Chrome thật · Panic Stop tức thì.",
             },
             {
-                "id": "outro",
-                "badge": "Free · AGPLv3",
-                "spoken": "One hundred percent free, open source, strictly on your hardware. Grab Modex today at modex.io.vn!",
-                "caption": "100% Free · AGPLv3 · BYO Host — modex.io.vn",
+                "id": "tui_zero",
+                "badge": "$0 · AGPLv3",
+                "spoken": "Đồng bộ thẳng Horizon TUI. Không thuê cloud. Không giữ key. Miễn phí hoàn toàn — Mô-dex chấm i o chấm v n.",
+                "caption": "Horizon TUI · $0 · AGPLv3 — modex.io.vn",
+            },
+        ],
+    },
+    "teaser_en": {
+        "backend": "edge",
+        "lang": "en",
+        "direction": "teaser",
+        "voice": EN_VOICE,
+        "audio_file": "audio/teaser-en.mp3",
+        "vtt_file": OUT_DIR / "modex-teaser-en.vtt",
+        "gap": 0.18,
+        "intro": 0.18,
+        "outro": 0.90,
+        "segments": [
+            {
+                "id": "agents_4",
+                "badge": "Modex v0.2.0-beta.1",
+                "spoken": "Four agents. One cockpit. Claude plans. Codex builds. OpenCode reviews. Antigravity deploys.",
+                "caption": "4 agents · 1 cockpit: Claude · Codex · OpenCode · Antigravity.",
+            },
+            {
+                "id": "mobile_chrome",
+                "badge": "Android · Live Chrome",
+                "spoken": "One-tap approvals on Android Liquid Glass. Real Chrome control with instant Panic Stop.",
+                "caption": "Android Liquid Glass · Real Chrome · Instant Panic Stop.",
+            },
+            {
+                "id": "tui_zero",
+                "badge": "$0 · AGPLv3",
+                "spoken": "Synced with pure-Go Horizon TUI. Zero cloud lock-in. Zero paywalls. Free and open source — modex.io.vn.",
+                "caption": "Horizon TUI · $0 · AGPLv3 — modex.io.vn",
             },
         ],
     },
@@ -313,7 +320,7 @@ class WarmVoloClient:
 
     def synthesize(self, text: str, out_wav: pathlib.Path) -> None:
         self._seq += 1
-        req_id = f"modex-{self._seq}"
+        req_id = f"modex-v3-{self._seq}"
         payload = {
             "id": req_id,
             "type": "synthesize",
@@ -371,14 +378,8 @@ def synthesize_edge(voice: str, text: str, out_mp3: pathlib.Path, attempts: int 
 def ffprobe_duration(path: pathlib.Path) -> float:
     out = subprocess.check_output(
         [
-            "ffprobe",
-            "-v",
-            "error",
-            "-show_entries",
-            "format=duration",
-            "-of",
-            "default=noprint_wrappers=1:nokey=1",
-            str(path),
+            "ffprobe", "-v", "error", "-show_entries", "format=duration",
+            "-of", "default=noprint_wrappers=1:nokey=1", str(path),
         ],
         text=True,
     ).strip()
@@ -396,7 +397,7 @@ def fmt_vtt(sec: float) -> str:
 def make_silence_wav(path: pathlib.Path, dur_sec: float) -> None:
     subprocess.check_call(
         [
-            "ffmpeg", "-y", "-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono",
+            "ffmpeg", "-y", "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo",
             "-t", f"{dur_sec:.3f}", "-c:a", "pcm_s16le", str(path),
         ],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -406,7 +407,7 @@ def make_silence_wav(path: pathlib.Path, dur_sec: float) -> None:
 def normalize_to_wav(src: pathlib.Path, dst: pathlib.Path) -> None:
     subprocess.check_call(
         [
-            "ffmpeg", "-y", "-i", str(src), "-ar", "44100", "-ac", "1",
+            "ffmpeg", "-y", "-i", str(src), "-ar", "44100", "-ac", "2",
             "-c:a", "pcm_s16le", str(dst),
         ],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -414,6 +415,8 @@ def normalize_to_wav(src: pathlib.Path, dst: pathlib.Path) -> None:
 
 
 def build_track(track_key: str, cfg: dict, volo: WarmVoloClient | None) -> dict:
+    if not BGM_WAV.is_file():
+        raise FileNotFoundError(f"Missing {BGM_WAV}; run generate_sound_design.py first")
     print(f"=== Building {track_key} ({cfg['backend']} / {cfg['voice']}) ===")
     tdir = TMP_DIR / track_key
     tdir.mkdir(parents=True, exist_ok=True)
@@ -432,23 +435,18 @@ def build_track(track_key: str, cfg: dict, volo: WarmVoloClient | None) -> dict:
     for idx, seg in enumerate(cfg["segments"]):
         text_hash = hashlib.sha1(seg["spoken"].encode("utf-8")).hexdigest()[:8]
         seg_wav = tdir / f"{seg['id']}_{text_hash}.wav"
-        if not (seg_wav.is_file() and seg_wav.stat().st_size > 4000):
-            # Migrate any pre-hash cached WAV matching this exact segment id
-            legacy_matches = sorted(tdir.glob(f"[0-9][0-9]_{seg['id']}.wav"))
-            if legacy_matches and legacy_matches[0].stat().st_size > 4000:
-                shutil.copy2(legacy_matches[0], seg_wav)
         if seg_wav.is_file() and seg_wav.stat().st_size > 4000:
             print(f"  CACHE {seg_wav.name} ({seg_wav.stat().st_size} bytes)")
         elif cfg["backend"] == "volo":
             assert volo is not None
-            raw_wav = tdir / f"{idx:02d}_{seg['id']}.raw.wav"
+            raw_wav = tdir / f"{seg['id']}_{text_hash}.raw.wav"
             t0 = time.monotonic()
             volo.synthesize(seg["spoken"], raw_wav)
             normalize_to_wav(raw_wav, seg_wav)
             raw_wav.unlink(missing_ok=True)
             print(f"  VOLO OK {seg_wav.name} ({time.monotonic() - t0:.2f}s, {seg_wav.stat().st_size} bytes)")
         else:
-            raw_mp3 = tdir / f"{idx:02d}_{seg['id']}.raw.mp3"
+            raw_mp3 = tdir / f"{seg['id']}_{text_hash}.raw.mp3"
             synthesize_edge(cfg["voice"], seg["spoken"], raw_mp3)
             normalize_to_wav(raw_mp3, seg_wav)
             raw_mp3.unlink(missing_ok=True)
@@ -488,12 +486,29 @@ def build_track(track_key: str, cfg: dict, volo: WarmVoloClient | None) -> dict:
 
     list_file = tdir / "concat.txt"
     list_file.write_text("\n".join(f"file '{p.resolve()}'" for p in concat_list) + "\n", encoding="utf-8")
+    voice_raw = tdir / "voice_raw.wav"
+    subprocess.check_call(
+        ["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(list_file), "-c:a", "pcm_s16le", str(voice_raw)],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+
     AUDIO_OUT.mkdir(parents=True, exist_ok=True)
     final_mp3 = ROOT / "public" / cfg["audio_file"]
+    fade_out_st = max(0.0, total_sec - 1.2)
+    # Sidechain-duck ambient synth beneath voice so BGM sits softly around -25 dB during speech
+    # and gently blooms on pauses/outro, finished with broadcast loudnorm.
+    filter_complex = (
+        f"[0:a]asplit=2[vox_mix][vox_sc];"
+        f"[1:a]atrim=0:{total_sec:.3f},asetpts=PTS-STARTPTS,"
+        f"volume=0.22,afade=t=in:st=0:d=0.40,afade=t=out:st={fade_out_st:.3f}:d=1.20[bgm_pre];"
+        f"[bgm_pre][vox_sc]sidechaincompress=threshold=0.02:ratio=6:attack=20:release=320[bgm_duck];"
+        f"[vox_mix][bgm_duck]amix=inputs=2:duration=first:normalize=0,"
+        f"loudnorm=I=-15:TP=-1.5:LRA=10[out]"
+    )
     subprocess.check_call(
         [
-            "ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(list_file),
-            "-af", "loudnorm=I=-16:TP=-1.5:LRA=11",
+            "ffmpeg", "-y", "-i", str(voice_raw), "-i", str(BGM_WAV),
+            "-filter_complex", filter_complex, "-map", "[out]",
             "-ar", "44100", "-ac", "2", "-c:a", "libmp3lame", "-b:a", "128k",
             str(final_mp3),
         ],
@@ -506,7 +521,7 @@ def build_track(track_key: str, cfg: dict, volo: WarmVoloClient | None) -> dict:
     print(f"  FINAL {final_mp3.name}: {actual_dur:.2f}s ({total_frames} frames @ {FPS}fps)")
     return {
         "lang": cfg["lang"],
-        "format": cfg["format"],
+        "direction": cfg["direction"],
         "voice": cfg["voice"],
         "audioFile": cfg["audio_file"],
         "fps": FPS,
