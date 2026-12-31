@@ -8,6 +8,8 @@
   };
 
   let currentLang = 'vi';
+  let currentTheme = document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
+  let currentVideoLang = 'vi';
   let heroPlanMode = false;
   let heroAgent = 'claude';
   let studioState = {
@@ -27,6 +29,77 @@
 
   const undoBtn = document.getElementById('wf-undo-btn');
   const osGroup = document.getElementById('install-os-group');
+  const themeToggleBtn = document.getElementById('theme-toggle');
+  const themeIconSun = document.getElementById('theme-icon-sun');
+  const themeIconMoon = document.getElementById('theme-icon-moon');
+  const themeMeta = document.querySelector('meta[name="theme-color"]');
+  const videoPlayer = document.getElementById('demo-video-player');
+  const videoSrc = document.getElementById('demo-video-src');
+  const videoTrack = document.getElementById('demo-video-track');
+  const VIDEO_ASSETS = {
+    vi: {
+      src: 'https://github.com/warmdev17/modex/releases/download/v0.2.0-beta.1/modex-demo-vi.mp4',
+      poster: 'assets/video/poster-vi.webp',
+      vtt: 'assets/video/modex-demo-vi.vtt',
+      label: 'Tiếng Việt',
+    },
+    en: {
+      src: 'https://github.com/warmdev17/modex/releases/download/v0.2.0-beta.1/modex-demo-en.mp4',
+      poster: 'assets/video/poster-en.webp',
+      vtt: 'assets/video/modex-demo-en.vtt',
+      label: 'English',
+    },
+  };
+
+  function applyTheme(theme) {
+    currentTheme = theme === 'light' ? 'light' : 'dark';
+    document.documentElement.dataset.theme = currentTheme;
+    const isLight = currentTheme === 'light';
+    if (themeToggleBtn) {
+      themeToggleBtn.setAttribute('aria-pressed', String(isLight));
+      const label = currentLang === 'vi'
+        ? (isLight ? 'Chuyển sang nền tối' : 'Chuyển sang nền sáng')
+        : (isLight ? 'Switch to dark mode' : 'Switch to light mode');
+      themeToggleBtn.setAttribute('aria-label', label);
+      themeToggleBtn.setAttribute('title', label);
+    }
+    if (themeIconSun) themeIconSun.toggleAttribute('hidden', isLight);
+    if (themeIconMoon) themeIconMoon.toggleAttribute('hidden', !isLight);
+    if (themeMeta) themeMeta.setAttribute('content', isLight ? '#EFF1F5' : '#1E1E2E');
+  }
+
+  function applyVideoLang(lang, forceReload) {
+    const next = lang === 'en' ? 'en' : 'vi';
+    const changed = next !== currentVideoLang;
+    currentVideoLang = next;
+    const asset = VIDEO_ASSETS[next];
+    document.querySelectorAll('[data-video-lang]').forEach((btn) => {
+      const on = btn.getAttribute('data-video-lang') === next;
+      btn.classList.toggle('is-active', on);
+      btn.setAttribute('aria-pressed', String(on));
+    });
+    if (videoPlayer && videoSrc && videoTrack && (changed || forceReload)) {
+      videoPlayer.setAttribute('poster', asset.poster);
+      videoSrc.setAttribute('src', asset.src);
+      videoTrack.setAttribute('src', asset.vtt);
+      videoTrack.setAttribute('srclang', next);
+      videoTrack.setAttribute('label', asset.label);
+      if (typeof videoPlayer.load === 'function') videoPlayer.load();
+    }
+  }
+
+  themeToggleBtn?.addEventListener('click', () => {
+    const next = currentTheme === 'light' ? 'dark' : 'light';
+    try { localStorage.setItem('modex_theme', next); } catch {}
+    applyTheme(next);
+  });
+
+  document.querySelectorAll('[data-video-lang]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const next = btn.getAttribute('data-video-lang');
+      if (next === 'vi' || next === 'en') applyVideoLang(next, false);
+    });
+  });
 
   const t = (key) => (I18N[currentLang] && I18N[currentLang][key]) || key;
 
@@ -60,6 +133,8 @@
     syncStudio();
     syncDesktopCockpit();
     syncTransport();
+    applyTheme(currentTheme);
+    applyVideoLang(lang, false);
   }
 
   // Language switcher (default: Vietnamese; persists choice & honors ?lang=en|vi)
@@ -523,13 +598,22 @@
     revealTargets.forEach((el) => el.classList.add('is-in'));
   }
 
-  // Initialize language cleanly (defaults to Vietnamese)
-  const urlLang = new URLSearchParams(location.search).get('lang');
+  // Initialize theme & language cleanly (defaults: dark glass, Vietnamese)
+  const urlParams = new URLSearchParams(location.search);
+  const urlTheme = urlParams.get('theme');
+  let savedTheme = null;
+  try { savedTheme = localStorage.getItem('modex_theme'); } catch {}
+  applyTheme(urlTheme === 'light' || urlTheme === 'dark'
+    ? urlTheme
+    : (savedTheme === 'light' || savedTheme === 'dark' ? savedTheme : 'dark'));
+
+  const urlLang = urlParams.get('lang');
   let savedLang = null;
   try { savedLang = localStorage.getItem('modex_lang'); } catch {}
   const initialLang = (urlLang === 'en' || urlLang === 'vi')
     ? urlLang
     : (savedLang === 'en' || savedLang === 'vi' ? savedLang : 'vi');
   applyLanguage(initialLang);
+  applyVideoLang(initialLang, true);
   hydrateLatestRelease();
 })();

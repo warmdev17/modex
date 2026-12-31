@@ -122,8 +122,26 @@ class SiteIntegrityTests(unittest.TestCase):
             (SCRIPTS_DIR / "install.ps1").read_bytes(),
         )
 
+    def test_video_assets_and_release_tag_consistency(self):
+        current_release = "v0.2.0-beta.1"
+        video_dir = SITE_DIR / "assets" / "video"
+        for name in ("poster-en.webp", "poster-vi.webp", "modex-demo-en.vtt", "modex-demo-vi.vtt"):
+            target = video_dir / name
+            self.assertTrue(target.is_file(), f"missing video asset: {target}")
+            self.assertGreater(target.stat().st_size, 0, f"empty video asset: {target}")
+
+        html = (SITE_DIR / "index.html").read_text(encoding="utf-8")
+        video_match = re.search(r"<video\b([^>]*)>(.*?)</video>", html, re.DOTALL | re.IGNORECASE)
+        self.assertIsNotNone(video_match, "missing <video> element in site/index.html")
+        video_attrs, video_body = video_match.group(1), video_match.group(2)
+        self.assertNotIn("crossorigin", video_attrs.lower(), "<video> must not set crossorigin for GitHub 302 asset streaming")
+        poster_match = re.search(r'poster="([^"]+)"', video_attrs)
+        self.assertIsNotNone(poster_match, "missing poster attribute on <video>")
+        self.assertTrue((SITE_DIR / poster_match.group(1)).is_file(), f"missing poster file: {poster_match.group(1)}")
+        self.assertIn(f"releases/download/{current_release}/modex-demo-", video_body)
+
     def test_release_tag_consistency_and_js_syntax(self):
-        current_release = "v0.1.0-dev.129"
+        current_release = "v0.2.0-beta.1"
         html = (SITE_DIR / "index.html").read_text(encoding="utf-8")
         inspector = _SiteHTMLInspector()
         inspector.feed(html)

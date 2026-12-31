@@ -5,7 +5,7 @@ No production signing key, release tag or public release is created by this chan
 
 1. Review/merge the code and resolve the project's license decision before public
    distribution. GitHub Releases are prepared from a pushed version tag, for example
-   `v0.1.0-alpha.1`. Do not push a tag until ready to run the release workflow.
+   `v0.2.0-beta.1`. Do not push a tag until ready to run the release workflow.
 2. Privately provision a long-lived Android release keystore, keep an offline
    backup, and record its SHA-256 certificate fingerprint. Never commit the key or
    use a disposable fixture/debug key as the public identity. Losing this key

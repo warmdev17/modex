@@ -16,3 +16,5 @@ desktop/src-tauri/target/
 desktop/src-tauri/gen/
 desktop/src-tauri/binaries/
 internal/webui/dist/
+video/node_modules/
+video/out/

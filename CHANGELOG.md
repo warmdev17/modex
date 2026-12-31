@@ -2,9 +2,22 @@
 
 All notable changes to Modex are documented in this file.
 
-The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and preview releases are published on [GitHub Releases](https://github.com/warmdev17/modex/releases) as `v0.1.0-dev.*` tags. Earlier development previews (`v0.1.0-dev.1` – `v0.1.0-dev.89`) are archived on GitHub Releases.
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and releases are published on [GitHub Releases](https://github.com/warmdev17/modex/releases) (now `v0.2.0-beta.*` Public Beta; earlier `v0.1.0-dev.*` development previews are archived on GitHub Releases).
 
 ## [Unreleased]
+
+## [v0.2.0-beta.1] - 2026-12-31
+
+### Added
+- **Unified Liquid Glass Web Relay & Showcase (`modex.io.vn`):** Redesigned all 4 zero-JS embedded Cloud Relay templates (`login`, `register`, `device`, `account` in `internal/cloud/web.go`) with Catppuccin Mocha Dark / Latte Light frosted glass, fixed 4-stop ambient aura, inline Modex mark, borderless full-pill buttons, and strict CSP. Upgraded `site/` with a Dark/Light Glass theme toggle, 11 fresh privacy-safe `v0.2.0-beta.1` screenshots across Android/Desktop/Horizon TUI/Cloud Relay, and an embedded 1080p EN/VI Remotion product tour (`modex-demo-{en,vi}.mp4` release assets + local posters/WebVTT captions).
+- **Horizon TUI full-session `prompt_index` jump & `/computer` slash controls:** Wired full-session `prompt_index` jumping (`Ctrl+G` / `/prompts`) and added `/computer [status|stop|reload-ext]` directly inside `internal/tui` (keeping surface scope clean without unnecessary host device quick controls).
+- **Bridge RPC allowlist for remote extension reload:** Explicitly allowlisted `computer/browser/reload_extension` inside `internal/bridge/protocol.go`.
+
+### Changed
+- **Public Beta milestone (`v0.2.0-beta.1`) & Android `versionCode` offset bump:** Promoted Modex from `v0.1.0-dev.*` previews to `v0.2.0-beta.1` Public Beta, refreshed bilingual documentation (`README.md`, `README.vi.md`, `docs/`, `docs/vi/`, `deploy/cloud-relay/README.md`), and bumped `.github/workflows/release.yml` `MODEX_VERSION_CODE` offset `+1077 → +1079` so CI run `#40` produces `versionCode 1119` above previous previews (`1117`).
+
+### Fixed
+- **CI determinism for discovery & TUI quit tests:** Isolated `HOME`/`CLAUDE_CONFIG_DIR`/`XDG_*` and missing binary paths in `cmd/modex-host/agent_discovery_test.go`, added `Router.HasFreshDiscovery` guard in `internal/antigravity/discovery.go` and `cmd/modex-host/agent_chat.go`, and switched `internal/tui/tui_test.go` quit testing to `io.Pipe()` with `sync.Once` and bounded `Done()` waits.
 
 ## [v0.1.0-dev.129] - 2026-12-31
 

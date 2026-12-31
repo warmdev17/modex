@@ -35,7 +35,6 @@ internal sealed class TranscriptDisplayItem {
         val showPromptWorkTimer: Boolean = false,
         val diffAdded: Int = 0,
         val diffRemoved: Int = 0,
-        val emptyReply: Boolean = false,
     ) : TranscriptDisplayItem()
     data class LiveTurn(
         override val key: String,
@@ -273,10 +272,6 @@ internal fun buildConsolidatedTranscriptItems(
             val resolvedTurnId = prompt?.turnId?.takeIf(String::isNotBlank)
                 ?: bucket.entries.firstOrNull { it.role == "turn_summary" && it.turnId.isNotBlank() }?.turnId
                 ?: bundle.steps.firstOrNull { it.entry.turnId.isNotBlank() }?.entry?.turnId.orEmpty()
-            val hasVisibleReply = bucket.entries.any {
-                it.role !in listOf("reasoning", "command", "web", "file_change", "agent_activity", "turn_summary") &&
-                    (it.text.isNotBlank() || it.attachments.isNotEmpty())
-            }
             result += TranscriptDisplayItem.TurnSummary(
                 key = uniqueKey("turn-act:${bundle.turnKey}"),
                 turnKey = bundle.turnKey,
@@ -286,7 +281,6 @@ internal fun buildConsolidatedTranscriptItems(
                 showPromptWorkTimer = prompt != null && prompt.status != "inProgress" && prompt.status.isNotBlank(),
                 diffAdded = diffAdded,
                 diffRemoved = diffRemoved,
-                emptyReply = prompt != null && !hasVisibleReply,
             )
         }
 

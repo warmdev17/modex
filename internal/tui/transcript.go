@@ -3,7 +3,9 @@ package tui
 import (
 	"fmt"
 	"math"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -496,6 +498,73 @@ func renderMessageLines(cm ChatMessage, width int, accent lipgloss.Color, detail
 	return renderMessageLinesWithPalette(cm, width, accent, detail, stepsExpanded, streamLive, reuseMD, defaultTUIPalette(), false, false)
 }
 
+var (
+	tuiBrowserTargetLineRE = regexp.MustCompile(`^-\s+(@tab:[^\s]+)\s*->\s*tab_id=[^\s]+\s+source=[^\s]+(?:\s+brand=[^\s]+)?\s+title=("(?:\\.|[^"\\])*")\s+url=\S*`)
+	tuiPickedElementLineRE = regexp.MustCompile(`^-\s+tab_id=[^\s]+\s+tag=([^\s]+)(?:\s+role=[^\s]+)?\s+selector="(?:\\.|[^"\\])*"\s+name=("(?:\\.|[^"\\])*")`)
+)
+
+func unquotePromptMeta(raw string) string {
+	if s, err := strconv.Unquote(raw); err == nil {
+		return strings.TrimSpace(s)
+	}
+	return strings.TrimSpace(strings.Trim(raw, `"`))
+}
+
+// parseUserPromptTargetMetadata strips [Modex Browser Target] and [Modex Picked Element]
+// metadata blocks appended by Android/Desktop and returns compact display chips.
+func parseUserPromptTargetMetadata(raw string) (string, []string) {
+	if !strings.Contains(raw, "[Modex Browser Target]") && !strings.Contains(raw, "[Modex Picked Element]") {
+		return raw, nil
+	}
+	lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
+	var (
+		kept   []string
+		badges []string
+		mode   string
+	)
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		switch trimmed {
+		case "[Modex Browser Target]":
+			mode = "target"
+			continue
+		case "[Modex Picked Element]":
+			mode = "picked"
+			continue
+		}
+		if mode != "" {
+			if m := tuiBrowserTargetLineRE.FindStringSubmatch(trimmed); mode == "target" && len(m) == 3 {
+				title := unquotePromptMeta(m[2])
+				if title == "" {
+					title = m[1]
+				}
+				badges = append(badges, "Tab: "+ansi.Truncate(title, 36, "…"))
+				continue
+			}
+			if m := tuiPickedElementLineRE.FindStringSubmatch(trimmed); mode == "picked" && len(m) == 3 {
+				name := unquotePromptMeta(m[2])
+				if name == "" {
+					name = m[1]
+				}
+				badges = append(badges, "Element: "+ansi.Truncate(name, 32, "…"))
+				continue
+			}
+			// Skip helper hint lines inside recognized metadata blocks; end block on blank line.
+			if trimmed == "" {
+				mode = ""
+				continue
+			}
+			continue
+		}
+		kept = append(kept, line)
+	}
+	if len(badges) == 0 {
+		return raw, nil
+	}
+	clean := strings.TrimRight(strings.Join(kept, "\n"), " \t\n")
+	return clean, badges
+}
+
 func renderMessageLinesWithPalette(cm ChatMessage, width int, accent lipgloss.Color, detail DetailLevel, stepsExpanded, streamLive bool, reuseMD []string, pal tuiPalette, compact, transparent bool) ([]string, []string, bool, bool, int) {
 	pal = pal.resolved()
 	var allLines []string
@@ -537,7 +606,8 @@ func renderMessageLinesWithPalette(cm ChatMessage, width int, accent lipgloss.Co
 			allLines = append(allLines, rowStyle.Render(prefix+renderedContent))
 			rowIdx++
 		}
-		if len(cm.Attachments) > 0 {
+		cleanPrompt, metaBadges := parseUserPromptTargetMetadata(cm.Text)
+		if len(cm.Attachments) > 0 || len(metaBadges) > 0 {
 			chipStyle := lipgloss.NewStyle().Foreground(accent).Bold(true)
 			if !transparent {
 				chipStyle = chipStyle.Background(pal.Mantle)
@@ -547,14 +617,17 @@ func renderMessageLinesWithPalette(cm ChatMessage, width int, accent lipgloss.Co
 			for idx := range cm.Attachments {
 				chips = append(chips, chipStyle.Render("["+attachmentDisplayLabel(cm.Attachments, idx)+"]"))
 			}
+			for _, badge := range metaBadges {
+				chips = append(chips, chipStyle.Render("["+hubclient.SanitizeTerminalText(badge)+"]"))
+			}
 			attLine := strings.Join(chips, space)
 			for _, part := range wrapLinesStrict(attLine, contentW) {
 				appendSlabRow(part)
 			}
 		}
-		if strings.TrimSpace(cm.Text) != "" {
+		if strings.TrimSpace(cleanPrompt) != "" {
 			textSpan := optRowBg(lipgloss.NewStyle().Foreground(pal.Text))
-			for _, part := range wrapLinesStrict(hubclient.SanitizeTerminalText(cm.Text), contentW) {
+			for _, part := range wrapLinesStrict(hubclient.SanitizeTerminalText(cleanPrompt), contentW) {
 				appendSlabRow(textSpan.Render(part))
 			}
 		}

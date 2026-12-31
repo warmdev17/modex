@@ -2,7 +2,7 @@
 
 [English](status.md) · [Tiếng Việt](vi/status.md)
 
-Modex `v0.1.0-dev.129` is a development preview, not production-ready software. The release bundles the signed Android APK (`dev.modex`, Android 8.0 / API 26+), cross-OS `modex-desktop` installers (Linux `.deb`/`.rpm`/`.tar.gz`, macOS `.dmg`, Windows NSIS `-setup.exe`), Chrome Companion `v0.3.0` ZIP bundles (CWS & unpacked), the pure-Go Horizon Surface TUI (`modex`), and host/relay binaries (`modex-host`, `modex-cloud`).
+Modex `v0.2.0-beta.1` is a Public Beta release (continuing our open-source AGPLv3 rollout ahead of `v0.2.0` GA). The release bundles the signed Android APK (`dev.modex`, Android 8.0 / API 26+), cross-OS `modex-desktop` installers (Linux `.deb`/`.rpm`/`.tar.gz`, macOS `.dmg`, Windows NSIS `-setup.exe`), Chrome Companion `v0.3.0` ZIP bundles (CWS & unpacked), the pure-Go Horizon Surface TUI (`modex`), Liquid Glass Cloud Relay & showcase (`modex.io.vn`), and host/relay binaries (`modex-host`, `modex-cloud`).
 
 | Area | Current state |
 | --- | --- |

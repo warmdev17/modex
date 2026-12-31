@@ -1,0 +1,23 @@
+{
+  "name": "modex-demo-video",
+  "private": true,
+  "version": "0.2.0-beta.1",
+  "scripts": {
+    "studio": "remotion studio src/index.ts",
+    "sfx": "python3 scripts/generate_sound_design.py",
+    "voiceover": "python3 scripts/generate_voiceover.py",
+    "render:all": "bash scripts/render_all.sh"
+  },
+  "dependencies": {
+    "@remotion/cli": "4.0.289",
+    "@remotion/media-utils": "4.0.289",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "remotion": "4.0.289"
+  },
+  "devDependencies": {
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "typescript": "^5.7.0"
+  }
+}
