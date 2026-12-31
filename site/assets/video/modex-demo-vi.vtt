@@ -1,25 +1,33 @@
 WEBVTT
 
 1
-00:00:00.350 --> 00:00:12.998
-Modex v0.2.0-beta.1 — buồng lái Zero-Trust duy nhất cho Codex, Claude Code, OpenCode và Antigravity trên điện thoại, desktop và terminal.
+00:00:00.300 --> 00:00:10.790
+Modex v0.2.0-beta.1 — buồng lái Zero-Trust cho Codex, Claude Code, OpenCode & Antigravity trên Desktop, Android và Terminal.
 
 2
-00:00:13.398 --> 00:00:27.150
-Android Liquid Glass sắc nét cả Dark lẫn Light: lịch sử turn gọn nhẹ, 19 theme đồng bộ và cổng duyệt lệnh an toàn.
+00:00:11.170 --> 00:00:22.090
+Modex Desktop tích hợp sẵn local host — ghim phiên, gập gọn Projects và chuyển mượt giữa 4 coding agent.
 
 3
-00:00:27.550 --> 00:00:39.190
-Computer Use v3 + Chrome Companion: gắn thẻ tab thật, xem trực tiếp, và làm chủ tức thì với Take Over & Panic Stop.
+00:00:22.470 --> 00:00:36.490
+Multi-Agent Orchestrator: chuỗi 4 vai trò Planner → Implementer → Reviewer → Deployer trên Git worktree cô lập & duyệt 1 chạm.
 
 4
-00:00:39.590 --> 00:00:52.910
-Modex Desktop tích hợp sẵn local host trên Linux, macOS và Windows — ghim phiên, soi Git diff và stage từng hunk một chạm.
+00:00:36.870 --> 00:00:46.050
+Android Liquid Glass trọn khung hình — Dark Mocha, Light Latte, 19 theme đồng bộ và lịch sử turn gọn nhẹ.
 
 5
-00:00:53.310 --> 00:01:07.350
-Horizon TUI thuần Go với /prompts (Ctrl+G) và /computer — kết nối xuyên thiết bị qua Cloud Relay Liquid Glass mã hóa đầu cuối.
+00:00:46.430 --> 00:00:56.240
+Computer Use v3 + Chrome Companion: gắn thẻ @tab thật, xem stream trực tiếp, Take Over & Panic Stop tức thì.
 
 6
-00:01:07.750 --> 00:01:18.238
-Miễn phí, mã nguồn mở (AGPLv3), BYO Host. Cài Modex v0.2.0-beta.1 chỉ một dòng lệnh tại modex.io.vn.
+00:00:56.620 --> 00:01:07.140
+Horizon TUI thuần Go: prompt sạch gọn, Ctrl+G (/prompts) nhảy toàn phiên và lệnh /computer status|stop.
+
+7
+00:01:07.520 --> 00:01:18.680
+Desktop: soi Unified Diff, Stage hunk & commit DCO (-s). Android: cổng duyệt an toàn 1 chạm & Git Checkpoint.
+
+8
+00:01:19.060 --> 00:01:28.440
+Cloud Relay Liquid Glass mã hóa E2E SSH. Miễn phí, mã nguồn mở (AGPLv3) — tải Modex v0.2.0-beta.1 tại modex.io.vn.

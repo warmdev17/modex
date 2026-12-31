@@ -2,15 +2,14 @@ import React from 'react';
 import {
   AbsoluteFill,
   Audio,
+  Easing,
   Img,
   Sequence,
   interpolate,
-  spring,
   staticFile,
   useCurrentFrame,
-  useVideoConfig,
 } from 'remotion';
-import { AmbientAura, FocusStop, ZoomStage } from './ZoomStage';
+import { AmbientBackdrop, CameraKeyframe, DesktopCameraStage, PhoneFrame } from './CameraStage';
 
 export interface TimelineScene {
   id: string;
@@ -24,6 +23,7 @@ export interface TimelineScene {
 
 export interface LangTimeline {
   lang: 'en' | 'vi';
+  format: 'landscape' | 'tiktok';
   voice: string;
   audioFile: string;
   fps: number;
@@ -33,16 +33,18 @@ export interface LangTimeline {
 }
 
 const FONT = 'Archivo, Inter, Roboto, system-ui, sans-serif';
+const EASE_OUT = Easing.bezier(0.22, 1, 0.36, 1);
 
 const BadgePill: React.FC<{ text: string; accent?: string }> = ({ text, accent = '#89b4fa' }) => (
   <div
     style={{
       position: 'absolute',
       left: 56,
-      top: 40,
+      top: 38,
+      zIndex: 35,
       padding: '10px 20px',
       borderRadius: 999,
-      background: 'rgba(24,24,37,0.78)',
+      background: 'rgba(24,24,37,0.82)',
       border: '1px solid rgba(205,214,244,0.18)',
       color: '#cdd6f4',
       fontFamily: FONT,
@@ -74,24 +76,25 @@ const CaptionBar: React.FC<{ caption: string; durationFrames: number }> = ({ cap
         position: 'absolute',
         left: 0,
         right: 0,
-        bottom: 34,
+        bottom: 28,
         display: 'flex',
         justifyContent: 'center',
         opacity: Math.min(fadeIn, fadeOut),
         padding: '0 80px',
         pointerEvents: 'none',
+        zIndex: 40,
       }}
     >
       <div
         style={{
           maxWidth: 1520,
-          padding: '14px 28px',
-          borderRadius: 18,
-          background: 'rgba(17,17,27,0.82)',
+          padding: '12px 26px',
+          borderRadius: 16,
+          background: 'rgba(17,17,27,0.86)',
           border: '1px solid rgba(205,214,244,0.16)',
           color: '#e6ecff',
           fontFamily: FONT,
-          fontSize: 26,
+          fontSize: 24,
           lineHeight: 1.38,
           fontWeight: 500,
           textAlign: 'center',
@@ -106,9 +109,8 @@ const CaptionBar: React.FC<{ caption: string; durationFrames: number }> = ({ cap
 
 const HookScene: React.FC<{ lang: 'en' | 'vi'; durationFrames: number }> = ({ lang, durationFrames }) => {
   const frame = useCurrentFrame();
-  const { fps } = useVideoConfig();
-  const pop = spring({ frame, fps, config: { damping: 18, stiffness: 85 } });
-  const lift = interpolate(pop, [0, 1], [32, 0]);
+  const rise = interpolate(frame, [0, 26], [28, 0], { extrapolateRight: 'clamp', easing: EASE_OUT });
+  const enterOp = interpolate(frame, [0, 14], [0, 1], { extrapolateRight: 'clamp' });
   const exitOp = interpolate(frame, [durationFrames - 10, durationFrames], [1, 0], {
     extrapolateLeft: 'clamp',
     extrapolateRight: 'clamp',
@@ -126,22 +128,22 @@ const HookScene: React.FC<{ lang: 'en' | 'vi'; durationFrames: number }> = ({ la
         flexDirection: 'row',
         alignItems: 'center',
         justifyContent: 'space-between',
-        padding: '80px 100px 130px',
-        opacity: exitOp,
+        padding: '60px 96px 120px',
+        opacity: Math.min(enterOp, exitOp),
       }}
     >
-      <div style={{ width: 820, transform: `translateY(${lift}px)` }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 22, marginBottom: 28 }}>
-          <Img src={staticFile('icons/modex-mark.svg')} style={{ width: 76, height: 76, borderRadius: 20 }} />
+      <div style={{ width: 780, transform: `translateY(${rise}px)` }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 20, marginBottom: 26 }}>
+          <Img src={staticFile('icons/modex-mark.svg')} style={{ width: 72, height: 72, borderRadius: 18 }} />
           <div
             style={{
               padding: '8px 20px',
               borderRadius: 999,
               background: 'rgba(137,180,250,0.18)',
-              border: '1px solid rgba(137,180,250,0.4)',
+              border: '1px solid rgba(137,180,250,0.40)',
               color: '#89b4fa',
               fontFamily: FONT,
-              fontSize: 22,
+              fontSize: 21,
               fontWeight: 600,
             }}
           >
@@ -153,28 +155,19 @@ const HookScene: React.FC<{ lang: 'en' | 'vi'; durationFrames: number }> = ({ la
             margin: 0,
             color: '#cdd6f4',
             fontFamily: FONT,
-            fontSize: 78,
+            fontSize: 64,
             fontWeight: 700,
-            lineHeight: 1.04,
+            lineHeight: 1.08,
             letterSpacing: '-0.03em',
+            whiteSpace: 'pre-line',
           }}
         >
           {lang === 'vi' ? 'Buồng lái coding agent\nxuyên mọi màn hình' : 'One cockpit for every\ncoding agent'}
         </h1>
-        <p
-          style={{
-            margin: '24px 0 34px',
-            color: '#bac2de',
-            fontFamily: FONT,
-            fontSize: 29,
-            lineHeight: 1.45,
-          }}
-        >
-          {lang === 'vi'
-            ? 'Android Liquid Glass · Modex Desktop · Horizon TUI · Cloud Relay'
-            : 'Android Liquid Glass · Modex Desktop · Horizon TUI · Cloud Relay'}
+        <p style={{ margin: '22px 0 32px', color: '#bac2de', fontFamily: FONT, fontSize: 24, lineHeight: 1.45, whiteSpace: 'nowrap' }}>
+          Modex Desktop · Android Liquid Glass · Horizon TUI · Cloud Relay
         </p>
-        <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
           {agents.map((a) => (
             <div
               key={a.name}
@@ -182,13 +175,13 @@ const HookScene: React.FC<{ lang: 'en' | 'vi'; durationFrames: number }> = ({ la
                 display: 'flex',
                 alignItems: 'center',
                 gap: 10,
-                padding: '10px 20px',
+                padding: '10px 18px',
                 borderRadius: 999,
-                background: 'rgba(24,24,37,0.78)',
-                border: '1px solid rgba(205,214,244,0.16)',
+                background: 'rgba(24,24,37,0.82)',
+                border: '1px solid rgba(205,214,244,0.18)',
                 color: '#cdd6f4',
                 fontFamily: FONT,
-                fontSize: 21,
+                fontSize: 20,
                 fontWeight: 600,
               }}
             >
@@ -199,20 +192,19 @@ const HookScene: React.FC<{ lang: 'en' | 'vi'; durationFrames: number }> = ({ la
         </div>
       </div>
 
-      {/* Floating glass multi-device preview */}
-      <div style={{ position: 'relative', width: 820, height: 640 }}>
+      <div style={{ position: 'relative', width: 880, height: 610 }}>
         <div
           style={{
             position: 'absolute',
             right: 0,
-            top: 40,
-            width: 720,
-            height: 430,
-            borderRadius: 20,
+            top: 44,
+            width: 760,
+            height: 454,
+            borderRadius: 18,
             overflow: 'hidden',
             border: '1.5px solid rgba(205,214,244,0.22)',
-            boxShadow: '0 32px 72px -20px rgba(0,0,0,0.78)',
-            transform: `translateY(${interpolate(pop, [0, 1], [40, 0]) + Math.sin(frame / 40) * 6}px)`,
+            boxShadow: '0 32px 72px -20px rgba(0,0,0,0.82)',
+            transform: `translateY(${rise * 0.8 + Math.sin(frame / 48) * 4}px)`,
           }}
         >
           <Img src={staticFile('screens/desktop_glass_chat.png')} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
@@ -220,99 +212,228 @@ const HookScene: React.FC<{ lang: 'en' | 'vi'; durationFrames: number }> = ({ la
         <div
           style={{
             position: 'absolute',
-            left: -20,
-            bottom: 0,
-            width: 245,
-            height: 516,
-            borderRadius: 30,
-            overflow: 'hidden',
-            border: '2px solid rgba(205,214,244,0.28)',
-            boxShadow: '0 34px 80px -18px rgba(0,0,0,0.88)',
-            transform: `translateY(${interpolate(pop, [0, 1], [65, 0]) - Math.sin(frame / 40) * 6}px)`,
+            left: 0,
+            bottom: 6,
+            transform: `translateY(${rise * 1.1 - Math.sin(frame / 48) * 4}px)`,
           }}
         >
-          <Img src={staticFile('screens/android_glass_chat_dark.png')} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+          <PhoneFrame src="screens/android_glass_chat_dark.png" width={246} height={519} durationFrames={durationFrames} />
         </div>
       </div>
     </AbsoluteFill>
   );
 };
 
-const OutroScene: React.FC<{ lang: 'en' | 'vi'; durationFrames: number }> = ({ lang, durationFrames }) => {
+const MobileGlassScene: React.FC<{ lang: 'en' | 'vi'; durationFrames: number }> = ({ lang, durationFrames }) => {
   const frame = useCurrentFrame();
-  const { fps } = useVideoConfig();
-  const pop = spring({ frame, fps, config: { damping: 18, stiffness: 80 } });
-  const exitOp = interpolate(frame, [durationFrames - 12, durationFrames], [1, 0], {
-    extrapolateLeft: 'clamp',
-    extrapolateRight: 'clamp',
-  });
+  const safeDur = Math.max(1, durationFrames);
+  const progress = frame / safeDur;
+  const activeIdx = progress < 0.62 ? 0 : 1;
+  const enterOp = interpolate(frame, [0, 12], [0, 1], { extrapolateRight: 'clamp' });
+  const exitOp = interpolate(frame, [safeDur - 10, safeDur], [1, 0], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' });
+
+  const cards =
+    lang === 'vi'
+      ? [
+          {
+            eyebrow: '01 · TRỌN KHUNG HÌNH',
+            title: 'Dark & Light Liquid Glass',
+            desc: 'Hiển thị nguyên vẹn không crop, chuyển mượt từ Catppuccin Mocha tối sang Latte sáng với thấu kính AGSL và lịch sử turn nén 3 tầng.',
+            accent: '#89b4fa',
+          },
+          {
+            eyebrow: '02 · ĐỒNG BỘ 3 THIẾT BỊ',
+            title: '19 theme · 9 màu accent',
+            desc: 'Đổi theme một lần trên điện thoại, tự động đồng bộ tức thì sang Modex Desktop và Horizon TUI qua ~/.config/modex/.',
+            accent: '#cba6f7',
+          },
+        ]
+      : [
+          {
+            eyebrow: '01 · FULL UNCROPPED FRAME',
+            title: 'Dark & Light Liquid Glass',
+            desc: 'Crisp uncropped portrait view shifting smoothly from Dark Mocha to Light Latte, backed by AGSL lenses and 3-tier compact turn history.',
+            accent: '#89b4fa',
+          },
+          {
+            eyebrow: '02 · SYNCED ACROSS CLIENTS',
+            title: '19 themes · 9 accents',
+            desc: 'Switch once inside Theme Picker and keep Android, Modex Desktop, and Horizon TUI visually aligned via ~/.config/modex/.',
+            accent: '#cba6f7',
+          },
+        ];
+
+  const phoneSrc = progress < 0.62 ? 'screens/android_glass_chat_dark.png' : 'screens/android_theme_picker.png';
+  const phoneAlt = progress < 0.62 ? 'screens/android_glass_chat_light.png' : undefined;
+
   return (
-    <AbsoluteFill
-      style={{
-        display: 'flex',
-        flexDirection: 'column',
-        alignItems: 'center',
-        justifyContent: 'center',
-        paddingBottom: 90,
-        opacity: Math.min(pop, exitOp),
-        transform: `scale(${interpolate(pop, [0, 1], [0.94, 1])})`,
-      }}
-    >
+    <AbsoluteFill style={{ opacity: Math.min(enterOp, exitOp) }}>
+      <div style={{ position: 'absolute', left: 300, top: 102 }}>
+        <PhoneFrame
+          src={phoneSrc}
+          altSrc={phoneAlt}
+          crossfadeAt={progress < 0.62 ? 0.34 : undefined}
+          width={384}
+          height={811}
+          durationFrames={safeDur}
+          accent={activeIdx === 0 ? '#89b4fa' : '#cba6f7'}
+        />
+      </div>
+      <div style={{ position: 'absolute', left: 790, top: 215, width: 830, display: 'flex', flexDirection: 'column', gap: 24 }}>
+        {cards.map((c, idx) => {
+          const on = idx === activeIdx;
+          return (
+            <div
+              key={c.eyebrow}
+              style={{
+                padding: on ? '34px 38px' : '24px 32px',
+                borderRadius: 24,
+                background: on ? 'rgba(24,24,37,0.84)' : 'rgba(24,24,37,0.46)',
+                border: on ? `1.5px solid ${c.accent}88` : '1px solid rgba(205,214,244,0.12)',
+                opacity: on ? 1 : 0.56,
+                boxShadow: on ? 'inset 0 1px 0 rgba(255,255,255,0.16), 0 26px 60px -22px rgba(0,0,0,0.8)' : 'none',
+              }}
+            >
+              <div style={{ fontFamily: FONT, fontSize: 16, fontWeight: 700, letterSpacing: '0.08em', color: on ? c.accent : '#9399b2', marginBottom: 10 }}>
+                {c.eyebrow}
+              </div>
+              <div style={{ fontFamily: FONT, fontSize: on ? 40 : 30, fontWeight: 700, color: '#cdd6f4', letterSpacing: '-0.02em', marginBottom: on ? 12 : 0 }}>
+                {c.title}
+              </div>
+              {on && <p style={{ margin: 0, fontFamily: FONT, fontSize: 23, lineHeight: 1.46, color: '#bac2de' }}>{c.desc}</p>}
+            </div>
+          );
+        })}
+      </div>
+    </AbsoluteFill>
+  );
+};
+
+const DiffAndGateScene: React.FC<{ lang: 'en' | 'vi'; durationFrames: number }> = ({ lang, durationFrames }) => {
+  const fDesktop = Math.round(durationFrames * 0.62);
+  const fMobile = durationFrames - fDesktop;
+  const diffStops: CameraKeyframe[] = [
+    { at: 0, x: 0.5, y: 0.5, scale: 1.0 },
+    { at: 0.16, x: 0.85, y: 0.56, scale: 1.54, cursorX: 0.912, cursorY: 0.558, click: true, label: lang === 'vi' ? 'Stage hunk một chạm' : 'One-click Stage hunk' },
+    { at: 0.56, x: 0.82, y: 0.94, scale: 1.50, cursorX: 0.806, cursorY: 0.978, click: true, label: lang === 'vi' ? 'Sign-off (-s) & Commit' : 'DCO Sign-off & Commit' },
+  ];
+  return (
+    <AbsoluteFill>
+      <Sequence from={0} durationInFrames={fDesktop}>
+        <DesktopCameraStage
+          src="screens/desktop_glass_diff.png"
+          durationFrames={fDesktop}
+          canvasW={1920}
+          canvasH={1080}
+          boxW={1380}
+          boxH={824}
+          boxLeft={270}
+          boxTop={100}
+          keyframes={diffStops}
+          accent="#cba6f7"
+        />
+      </Sequence>
+      <Sequence from={fDesktop} durationInFrames={fMobile}>
+        <AbsoluteFill>
+          <div style={{ position: 'absolute', left: 300, top: 102 }}>
+            <PhoneFrame src="screens/android_safety_gates.png" width={384} height={811} durationFrames={fMobile} accent="#f5c2e7" />
+          </div>
+          <div
+            style={{
+              position: 'absolute',
+              left: 790,
+              top: 290,
+              width: 820,
+              padding: '38px 42px',
+              borderRadius: 26,
+              background: 'rgba(24,24,37,0.84)',
+              border: '1.5px solid rgba(245,194,231,0.45)',
+              boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.16), 0 28px 64px -22px rgba(0,0,0,0.82)',
+            }}
+          >
+            <div style={{ fontFamily: FONT, fontSize: 17, fontWeight: 700, letterSpacing: '0.08em', color: '#f5c2e7', marginBottom: 12 }}>
+              {lang === 'vi' ? 'ANDROID · CỔNG DUYỆT AN TOÀN' : 'ANDROID · ZERO-TRUST GATE'}
+            </div>
+            <div style={{ fontFamily: FONT, fontSize: 42, fontWeight: 700, color: '#cdd6f4', letterSpacing: '-0.02em', marginBottom: 16 }}>
+              {lang === 'vi' ? 'Duyệt một chạm kèm Git Checkpoint' : 'One-tap approval & Checkpoints'}
+            </div>
+            <p style={{ margin: 0, fontFamily: FONT, fontSize: 24, lineHeight: 1.48, color: '#bac2de' }}>
+              {lang === 'vi'
+                ? 'Mọi lệnh nhạy cảm dừng lại chờ bạn xác nhận ngay trên điện thoại. Trước mỗi lượt chạy đều tự chụp shadow Git để hoàn tác an toàn.'
+                : 'Sensitive commands pause cleanly for phone approval. Every turn snapshots an isolated shadow Git checkpoint for safe one-tap undo.'}
+            </p>
+          </div>
+        </AbsoluteFill>
+      </Sequence>
+    </AbsoluteFill>
+  );
+};
+
+const RelayOutroScene: React.FC<{ lang: 'en' | 'vi'; durationFrames: number }> = ({ lang, durationFrames }) => {
+  const fRelay = Math.round(durationFrames * 0.44);
+  const fOutro = durationFrames - fRelay;
+  return (
+    <AbsoluteFill>
+      <Sequence from={0} durationInFrames={fRelay}>
+        <AbsoluteFill style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 40, padding: '80px 96px 110px' }}>
+          <div style={{ width: 820, height: 512, borderRadius: 20, overflow: 'hidden', border: '1.5px solid rgba(205,214,244,0.2)', boxShadow: '0 30px 72px -22px rgba(0,0,0,0.82)' }}>
+            <Img src={staticFile('screens/relay_glass_dark.png')} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+          </div>
+          <div style={{ width: 820, height: 512, borderRadius: 20, overflow: 'hidden', border: '1.5px solid rgba(205,214,244,0.2)', boxShadow: '0 30px 72px -22px rgba(0,0,0,0.82)' }}>
+            <Img src={staticFile('screens/relay_account_dark.png')} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+          </div>
+        </AbsoluteFill>
+      </Sequence>
+      <Sequence from={fRelay} durationInFrames={fOutro}>
+        <OutroCard lang={lang} durationFrames={fOutro} />
+      </Sequence>
+    </AbsoluteFill>
+  );
+};
+
+const OutroCard: React.FC<{ lang: 'en' | 'vi'; durationFrames: number }> = ({ lang, durationFrames }) => {
+  const frame = useCurrentFrame();
+  const enterOp = interpolate(frame, [0, 14], [0, 1], { extrapolateRight: 'clamp' });
+  const exitOp = interpolate(frame, [durationFrames - 10, durationFrames], [1, 0], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' });
+  const sc = interpolate(frame, [0, 20], [0.95, 1], { extrapolateRight: 'clamp', easing: EASE_OUT });
+  return (
+    <AbsoluteFill style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', paddingBottom: 80, opacity: Math.min(enterOp, exitOp), transform: `scale(${sc})` }}>
       <div
         style={{
           display: 'flex',
           flexDirection: 'column',
           alignItems: 'center',
-          padding: '58px 76px',
+          padding: '54px 74px',
           borderRadius: 28,
-          background: 'rgba(24,24,37,0.78)',
-          border: '1px solid rgba(205,214,244,0.2)',
-          boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.16), 0 36px 90px -24px rgba(0,0,0,0.82)',
+          background: 'rgba(24,24,37,0.84)',
+          border: '1px solid rgba(205,214,244,0.20)',
+          boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.16), 0 36px 90px -24px rgba(0,0,0,0.84)',
         }}
       >
-        <Img src={staticFile('icons/modex-mark.svg')} style={{ width: 92, height: 92, borderRadius: 24, marginBottom: 26 }} />
-        <h2
-          style={{
-            margin: 0,
-            color: '#cdd6f4',
-            fontFamily: FONT,
-            fontSize: 64,
-            fontWeight: 700,
-            letterSpacing: '-0.03em',
-          }}
-        >
+        <Img src={staticFile('icons/modex-mark.svg')} style={{ width: 88, height: 88, borderRadius: 22, marginBottom: 22 }} />
+        <h2 style={{ margin: 0, color: '#cdd6f4', fontFamily: FONT, fontSize: 62, fontWeight: 700, letterSpacing: '-0.03em' }}>
           Modex v0.2.0-beta.1
         </h2>
-        <p style={{ margin: '16px 0 34px', color: '#bac2de', fontFamily: FONT, fontSize: 28 }}>
+        <p style={{ margin: '14px 0 30px', color: '#bac2de', fontFamily: FONT, fontSize: 27 }}>
           {lang === 'vi'
             ? '100% miễn phí · Mã nguồn mở AGPLv3 · Chạy trên máy bạn'
-            : '100% free · Open source AGPLv3 · Runs on your own hardware'}
+            : '100% free · Open source AGPLv3 · Strictly BYO Host'}
         </p>
         <div
           style={{
-            padding: '18px 34px',
+            padding: '16px 32px',
             borderRadius: 16,
-            background: 'rgba(17,17,27,0.85)',
+            background: 'rgba(17,17,27,0.9)',
             border: '1px solid rgba(137,180,250,0.38)',
             color: '#a6e3a1',
             fontFamily: '"JetBrains Mono", "DejaVu Sans Mono", ui-monospace, monospace',
-            fontSize: 28,
-            marginBottom: 28,
+            fontSize: 27,
+            marginBottom: 26,
           }}
         >
           curl -fsSL https://modex.io.vn/install.sh | sh
         </div>
-        <div
-          style={{
-            padding: '12px 30px',
-            borderRadius: 999,
-            background: '#89b4fa',
-            color: '#11111b',
-            fontFamily: FONT,
-            fontSize: 26,
-            fontWeight: 700,
-          }}
-        >
+        <div style={{ padding: '12px 32px', borderRadius: 999, background: '#89b4fa', color: '#11111b', fontFamily: FONT, fontSize: 25, fontWeight: 700 }}>
           modex.io.vn
         </div>
       </div>
@@ -325,293 +446,107 @@ export const ModexDemo: React.FC<{ timeline: LangTimeline }> = ({ timeline }) =>
   const progressPct = (frame / Math.max(1, timeline.totalFrames - 1)) * 100;
   const lang = timeline.lang;
 
-  const computerStops: FocusStop[] = [
+  const desktopWorkspaceStops: CameraKeyframe[] = [
     { at: 0, x: 0.5, y: 0.5, scale: 1.0 },
-    { at: 0.16, x: 0.36, y: 0.48, scale: 1.78, click: true, label: lang === 'vi' ? 'Gắn thẻ @tab Chrome thật' : 'Tag live Chrome @tab' },
-    { at: 0.46, x: 0.78, y: 0.56, scale: 1.88, label: lang === 'vi' ? 'Viền chiếm quyền & live stream' : 'Live stream & control border' },
-    { at: 0.76, x: 0.74, y: 0.94, scale: 2.05, click: true, label: lang === 'vi' ? 'Take Over & Panic Stop tức thì' : 'Instant Take Over & Panic Stop' },
+    { at: 0.22, x: 0.14, y: 0.42, scale: 1.44, cursorX: 0.10, cursorY: 0.26, click: true, label: lang === 'vi' ? 'Ghim phiên & gập Projects' : 'Pinned chats & Projects' },
+    { at: 0.60, x: 0.40, y: 0.88, scale: 1.38, cursorX: 0.30, cursorY: 0.92, click: true, label: lang === 'vi' ? 'Chuyển nhanh 4 agent' : 'Switch across 4 agents' },
   ];
 
-  const desktopStops: FocusStop[] = [
+  const orchestratorStops: CameraKeyframe[] = [
     { at: 0, x: 0.5, y: 0.5, scale: 1.0 },
-    { at: 0.18, x: 0.12, y: 0.34, scale: 1.9, click: true, label: lang === 'vi' ? 'Ghim phiên & gập/mở Projects' : 'Pinned chats & collapsible Projects' },
-    { at: 0.48, x: 0.87, y: 0.56, scale: 2.05, click: true, label: lang === 'vi' ? 'Stage hunk một chạm' : 'One-click hunk staging' },
-    { at: 0.78, x: 0.87, y: 0.92, scale: 1.95, label: lang === 'vi' ? 'Commit kèm DCO (-s)' : 'DCO-signed commit' },
+    { at: 0.22, x: 0.55, y: 0.19, scale: 1.42, label: lang === 'vi' ? '4 vai trò · Git worktree cô lập' : '4 roles · Isolated worktree' },
+    { at: 0.62, x: 0.84, y: 0.42, scale: 1.54, cursorX: 0.92, cursorY: 0.439, click: true, label: lang === 'vi' ? 'Duyệt 1 chạm trước khi merge' : '1-tap Deployer gate' },
   ];
 
-  const tuiStops: FocusStop[] = [
+  const desktopComputerStops: CameraKeyframe[] = [
     { at: 0, x: 0.5, y: 0.5, scale: 1.0 },
-    { at: 0.20, x: 0.52, y: 0.42, scale: 1.65, label: lang === 'vi' ? 'Horizon TUI · /computer status' : 'Horizon TUI · /computer status' },
-    { at: 0.56, x: 0.5, y: 0.5, scale: 1.08 },
-    { at: 0.68, x: 0.5, y: 0.48, scale: 1.45, click: true, label: lang === 'vi' ? 'Cloud Relay · Liquid Glass' : 'Cloud Relay · Liquid Glass' },
+    { at: 0.18, x: 0.38, y: 0.49, scale: 1.42, cursorX: 0.39, cursorY: 0.48, label: lang === 'vi' ? 'Gắn thẻ @tab Chrome thật' : 'Tag live Chrome @tab' },
+    { at: 0.46, x: 0.77, y: 0.56, scale: 1.46, label: lang === 'vi' ? 'Stream trực tiếp trong buồng lái' : 'Live browser stream' },
+    { at: 0.74, x: 0.74, y: 0.95, scale: 1.54, cursorX: 0.585, cursorY: 0.972, click: true, label: lang === 'vi' ? 'Take Over & Panic Stop tức thì' : 'Instant Take Over & Panic Stop' },
+  ];
+
+  const tuiStops: CameraKeyframe[] = [
+    { at: 0, x: 0.5, y: 0.5, scale: 1.0 },
+    { at: 0.52, x: 0.5, y: 0.5, scale: 1.08, label: lang === 'vi' ? 'Ctrl+G · /prompts toàn phiên' : 'Ctrl+G · Full-session /prompts' },
   ];
 
   return (
     <AbsoluteFill style={{ backgroundColor: '#1e1e2e' }}>
-      <AmbientAura />
+      <AmbientBackdrop />
       <Audio src={staticFile(timeline.audioFile)} />
 
       {timeline.scenes.map((sc) => (
         <Sequence key={sc.id} from={sc.startFrame} durationInFrames={sc.durationFrames}>
           {sc.id === 'hook' && <HookScene lang={lang} durationFrames={sc.durationFrames} />}
-          {sc.id === 'mobile' && (
-            <>
-              <MobileSceneWrapper lang={lang} durationFrames={sc.durationFrames} />
-            </>
-          )}
-          {sc.id === 'computer' && (
-            <ZoomStage
-              src="screens/desktop_glass_computer_use.png"
-              aspect="landscape"
+          {sc.id === 'desktop_workspace' && (
+            <DesktopCameraStage
+              src="screens/desktop_glass_chat.png"
               durationFrames={sc.durationFrames}
-              stops={computerStops}
+              canvasW={1920}
+              canvasH={1080}
+              boxW={1380}
+              boxH={824}
+              boxLeft={270}
+              boxTop={100}
+              keyframes={desktopWorkspaceStops}
               accent="#89b4fa"
             />
           )}
-          {sc.id === 'desktop' && (
-            <ZoomStage
-              src="screens/desktop_glass_diff.png"
-              aspect="landscape"
+          {sc.id === 'orchestrator' && (
+            <DesktopCameraStage
+              src="screens/desktop_glass_orchestrator.png"
               durationFrames={sc.durationFrames}
-              stops={desktopStops}
-              accent="#cba6f7"
-            />
-          )}
-          {sc.id === 'tui_relay' && (
-            <ZoomStage
-              src="screens/tui_horizon_prompts.png"
-              altSrc="screens/relay_glass_dark.png"
-              crossfadeAt={0.54}
-              aspect="landscape"
-              durationFrames={sc.durationFrames}
-              stops={tuiStops}
+              canvasW={1920}
+              canvasH={1080}
+              boxW={1380}
+              boxH={824}
+              boxLeft={270}
+              boxTop={100}
+              keyframes={orchestratorStops}
               accent="#a6e3a1"
             />
           )}
-          {sc.id === 'outro' && <OutroScene lang={lang} durationFrames={sc.durationFrames} />}
-          {sc.id !== 'hook' && sc.id !== 'outro' && <BadgePill text={sc.badge} />}
+          {sc.id === 'mobile_glass' && <MobileGlassScene lang={lang} durationFrames={sc.durationFrames} />}
+          {sc.id === 'desktop_computer' && (
+            <DesktopCameraStage
+              src="screens/desktop_glass_computer_use.png"
+              durationFrames={sc.durationFrames}
+              canvasW={1920}
+              canvasH={1080}
+              boxW={1380}
+              boxH={824}
+              boxLeft={270}
+              boxTop={100}
+              keyframes={desktopComputerStops}
+              accent="#89b4fa"
+            />
+          )}
+          {sc.id === 'tui_horizon' && (
+            <DesktopCameraStage
+              src="screens/tui_horizon_prompts.png"
+              altSrc="screens/tui_prompts_modal.png"
+              crossfadeAt={0.48}
+              durationFrames={sc.durationFrames}
+              canvasW={1920}
+              canvasH={1080}
+              boxW={1440}
+              boxH={820}
+              boxLeft={240}
+              boxTop={102}
+              keyframes={tuiStops}
+              accent="#a6e3a1"
+            />
+          )}
+          {sc.id === 'desktop_diff_gate' && <DiffAndGateScene lang={lang} durationFrames={sc.durationFrames} />}
+          {sc.id === 'relay_outro' && <RelayOutroScene lang={lang} durationFrames={sc.durationFrames} />}
+          {sc.id !== 'hook' && sc.id !== 'relay_outro' && <BadgePill text={sc.badge} />}
           <CaptionBar caption={sc.caption} durationFrames={sc.durationFrames} />
         </Sequence>
       ))}
 
-      {/* Subtle bottom progress bar */}
       <div style={{ position: 'absolute', left: 0, right: 0, bottom: 0, height: 6, background: 'rgba(205,214,244,0.12)' }}>
         <div style={{ height: '100%', width: `${progressPct}%`, background: '#89b4fa' }} />
       </div>
-    </AbsoluteFill>
-  );
-};
-
-const MobileHighlightPanel: React.FC<{
-  lang: 'en' | 'vi';
-  activeIndex: 0 | 1 | 2;
-  totalDurationFrames: number;
-}> = ({ lang, activeIndex, totalDurationFrames }) => {
-  const frame = useCurrentFrame();
-  const { fps } = useVideoConfig();
-  const enter = spring({ frame, fps, config: { damping: 20, stiffness: 90 } });
-  const exit = interpolate(frame, [totalDurationFrames - 10, totalDurationFrames], [1, 0], {
-    extrapolateLeft: 'clamp',
-    extrapolateRight: 'clamp',
-  });
-  const items =
-    lang === 'vi'
-      ? [
-          {
-            eyebrow: '01 · GIAO DIỆN KÍNH MỜ',
-            title: 'Dark & Light Liquid Glass',
-            desc: 'Lớp kính mờ có thấu kính AGSL, giữ độ tương phản rõ ràng trên cả Mocha tối lẫn Latte sáng và cuộn lịch sử turn gọn nhẹ.',
-            accent: '#89b4fa',
-            chips: ['AGSL Lens', 'Compact History', '60fps Smooth'],
-          },
-          {
-            eyebrow: '02 · HỆ MÀU ĐỒNG BỘ',
-            title: '19 theme · 9 accent',
-            desc: 'Chọn phong cách một lần trong bảng Theme Picker, tự động đồng bộ tức thì xuyên Android, Modex Desktop và Horizon TUI.',
-            accent: '#cba6f7',
-            chips: ['WCAG Checked', '~/.config/modex/', 'Dark & Light'],
-          },
-          {
-            eyebrow: '03 · CỔNG DUYỆT ZERO-TRUST',
-            title: 'Duyệt diff trước khi chạy',
-            desc: 'Mọi lệnh nhạy cảm dừng lại chờ bạn gật đầu một chạm ngay trên điện thoại, kèm Checkpoint Git để hoàn tác an toàn.',
-            accent: '#f5c2e7',
-            chips: ['One-Tap Approve', 'Git Checkpoint', 'Zero Keys'],
-          },
-        ]
-      : [
-          {
-            eyebrow: '01 · FROSTED INTERFACE',
-            title: 'Dark & Light Liquid Glass',
-            desc: 'AGSL frosted glass keeps conversations razor crisp across Dark Mocha and Light Latte, paired with compact turn history scrolling.',
-            accent: '#89b4fa',
-            chips: ['AGSL Lens', 'Compact History', '60fps Smooth'],
-          },
-          {
-            eyebrow: '02 · SYNCED PALETTE',
-            title: '19 themes · 9 accents',
-            desc: 'Pick once inside Theme Picker and stay visually consistent across Android, Modex Desktop, and Horizon TUI in real time.',
-            accent: '#cba6f7',
-            chips: ['WCAG Checked', '~/.config/modex/', 'Dark & Light'],
-          },
-          {
-            eyebrow: '03 · ZERO-TRUST GATES',
-            title: 'One-tap approval gates',
-            desc: 'Sensitive diffs and commands pause cleanly for phone approval, backed by isolated Git checkpoints for instant undo.',
-            accent: '#f5c2e7',
-            chips: ['One-Tap Approve', 'Git Checkpoint', 'Zero Keys'],
-          },
-        ];
-
-  return (
-    <div
-      style={{
-        position: 'absolute',
-        left: 790,
-        top: 180,
-        width: 810,
-        opacity: Math.min(enter, exit),
-        transform: `translateY(${interpolate(enter, [0, 1], [24, 0])}px)`,
-        display: 'flex',
-        flexDirection: 'column',
-        gap: 20,
-      }}
-    >
-      {items.map((item, idx) => {
-        const isActive = idx === activeIndex;
-        return (
-          <div
-            key={item.eyebrow}
-            style={{
-              padding: isActive ? '30px 34px' : '22px 28px',
-              borderRadius: 24,
-              background: isActive ? 'rgba(24,24,37,0.82)' : 'rgba(24,24,37,0.46)',
-              border: isActive ? `1.5px solid ${item.accent}88` : '1px solid rgba(205,214,244,0.12)',
-              boxShadow: isActive
-                ? `inset 0 1px 0 rgba(255,255,255,0.16), 0 28px 64px -22px rgba(0,0,0,0.78)`
-                : 'none',
-              opacity: isActive ? 1 : 0.56,
-              transform: `scale(${isActive ? 1 : 0.97})`,
-              transformOrigin: 'left center',
-            }}
-          >
-            <div
-              style={{
-                fontFamily: FONT,
-                fontSize: 16,
-                fontWeight: 700,
-                letterSpacing: '0.08em',
-                color: isActive ? item.accent : '#9399b2',
-                marginBottom: 8,
-              }}
-            >
-              {item.eyebrow}
-            </div>
-            <div
-              style={{
-                fontFamily: FONT,
-                fontSize: isActive ? 38 : 28,
-                fontWeight: 700,
-                letterSpacing: '-0.02em',
-                color: '#cdd6f4',
-                marginBottom: isActive ? 12 : 0,
-              }}
-            >
-              {item.title}
-            </div>
-            {isActive && (
-              <>
-                <p
-                  style={{
-                    margin: '0 0 18px',
-                    fontFamily: FONT,
-                    fontSize: 22,
-                    lineHeight: 1.45,
-                    color: '#bac2de',
-                  }}
-                >
-                  {item.desc}
-                </p>
-                <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-                  {item.chips.map((chip) => (
-                    <span
-                      key={chip}
-                      style={{
-                        padding: '7px 16px',
-                        borderRadius: 999,
-                        background: `${item.accent}22`,
-                        border: `1px solid ${item.accent}55`,
-                        color: '#e6ecff',
-                        fontFamily: FONT,
-                        fontSize: 17,
-                        fontWeight: 600,
-                      }}
-                    >
-                      {chip}
-                    </span>
-                  ))}
-                </div>
-              </>
-            )}
-          </div>
-        );
-      })}
-    </div>
-  );
-};
-
-// Use clean Sequence offsets inside MobileScene so each sub-shot animates from frame 0
-const MobileSceneWrapper: React.FC<{ lang: 'en' | 'vi'; durationFrames: number }> = ({ lang, durationFrames }) => {
-  const frame = useCurrentFrame();
-  const f1 = Math.round(durationFrames * 0.48);
-  const f2 = Math.round(durationFrames * 0.26);
-  const f3 = durationFrames - f1 - f2;
-  const activeIndex: 0 | 1 | 2 = frame < f1 ? 0 : frame < f1 + f2 ? 1 : 2;
-  return (
-    <AbsoluteFill>
-      <MobileHighlightPanel lang={lang} activeIndex={activeIndex} totalDurationFrames={durationFrames} />
-      <Sequence from={0} durationInFrames={f1}>
-        <ZoomStage
-          src="screens/android_glass_chat_dark.png"
-          altSrc="screens/android_glass_chat_light.png"
-          crossfadeAt={0.52}
-          aspect="portrait"
-          boxLeftOverride={320}
-          durationFrames={f1}
-          accent="#89b4fa"
-          stops={[
-            { at: 0, x: 0.5, y: 0.5, scale: 1.0 },
-            { at: 0.20, x: 0.5, y: 0.16, scale: 1.72, click: true, label: lang === 'vi' ? 'Kính mờ + thấu kính AGSL' : 'Frosted blur + AGSL lens' },
-            { at: 0.56, x: 0.5, y: 0.88, scale: 1.65, label: lang === 'vi' ? 'Light Latte Liquid Glass' : 'Light Latte Liquid Glass' },
-          ]}
-        />
-      </Sequence>
-      <Sequence from={f1} durationInFrames={f2}>
-        <ZoomStage
-          src="screens/android_theme_picker.png"
-          aspect="portrait"
-          boxLeftOverride={320}
-          durationFrames={f2}
-          accent="#f5c2e7"
-          stops={[
-            { at: 0, x: 0.5, y: 0.5, scale: 1.0 },
-            { at: 0.18, x: 0.5, y: 0.62, scale: 1.56, click: true, label: lang === 'vi' ? '19 theme · 9 accent đồng bộ' : '19 synced themes · 9 accents' },
-          ]}
-        />
-      </Sequence>
-      <Sequence from={f1 + f2} durationInFrames={f3}>
-        <ZoomStage
-          src="screens/android_safety_gates.png"
-          aspect="portrait"
-          boxLeftOverride={320}
-          durationFrames={f3}
-          accent="#f5c2e7"
-          stops={[
-            { at: 0, x: 0.5, y: 0.5, scale: 1.0 },
-            { at: 0.18, x: 0.58, y: 0.64, scale: 1.62, click: true, label: lang === 'vi' ? 'Duyệt diff trước khi tiếp tục' : 'One-tap approval gate' },
-          ]}
-        />
-      </Sequence>
     </AbsoluteFill>
   );
 };

@@ -4,8 +4,10 @@
   "version": "0.2.0-beta.1",
   "scripts": {
     "studio": "remotion studio src/index.ts",
-    "render:en": "remotion render src/index.ts ModexDemoEN out/raw-en.mp4 --browser-executable /usr/sbin/google-chrome-stable",
-    "render:vi": "remotion render src/index.ts ModexDemoVI out/raw-vi.mp4 --browser-executable /usr/sbin/google-chrome-stable"
+    "render:en": "remotion render src/index.ts ModexDemoEN out/raw-en.mp4 --concurrency=8 --jpeg-quality=85 --browser-executable /usr/sbin/google-chrome-stable",
+    "render:vi": "remotion render src/index.ts ModexDemoVI out/raw-vi.mp4 --concurrency=8 --jpeg-quality=85 --browser-executable /usr/sbin/google-chrome-stable",
+    "render:tiktok:vi": "remotion render src/index.ts ModexTikTokVI out/raw-tiktok-vi.mp4 --concurrency=8 --jpeg-quality=85 --browser-executable /usr/sbin/google-chrome-stable",
+    "render:tiktok:en": "remotion render src/index.ts ModexTikTokEN out/raw-tiktok-en.mp4 --concurrency=8 --jpeg-quality=85 --browser-executable /usr/sbin/google-chrome-stable"
   },
   "dependencies": {
     "@remotion/cli": "4.0.289",
