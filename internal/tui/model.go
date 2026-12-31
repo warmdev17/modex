@@ -209,6 +209,7 @@ type Model struct {
 	pendingJumpThreadID      string
 	pendingJumpMsgID         string
 	promptAnchor             *PromptAnchor
+	promptIndex              []PromptIndexItem
 	jumpingPrompt            bool
 	jumpedActive             bool
 	jumpedMessages           []ChatMessage
@@ -1363,6 +1364,7 @@ func (m *Model) resetTransientChatState() {
 	m.searchMatches = nil
 	m.searchMatchIdx = 0
 	m.promptAnchor = nil
+	m.promptIndex = nil
 	m.jumpingPrompt = false
 	m.jumpedActive = false
 	m.jumpedMessages = nil

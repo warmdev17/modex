@@ -637,11 +637,12 @@ func (m *Model) loadOlderHistoryCmd() tea.Cmd {
 		rctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
 		raw, err := hub.Call(rctx, "threads/read", map[string]any{
-			"thread_id":     tid,
-			"workspace":     ws,
-			"include_turns": true,
-			"cursor":        cursor,
-			"limit":         defaultHistoryReadLimit,
+			"thread_id":            tid,
+			"workspace":            ws,
+			"include_turns":        true,
+			"include_prompt_index": true,
+			"cursor":               cursor,
+			"limit":                defaultHistoryReadLimit,
 		})
 		if err != nil {
 			return olderHistoryLoadedMsg{gen: gen, threadID: tid, err: err}
@@ -658,6 +659,7 @@ func (m *Model) loadOlderHistoryCmd() tea.Cmd {
 			subagents:    extractSubagentsFromHistory(rawMsgs, "", true),
 			nextCursor:   finalCursor,
 			promptAnchor: anchor,
+			promptIndex:  hist.PromptIndex,
 		}
 	}
 }

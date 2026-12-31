@@ -73,6 +73,7 @@ func builtinSlashCommands() []SlashItem {
 		{Name: "stash", Description: "Manage Git stashes (/stash [save|pop|apply|drop])", Kind: "builtin", Builtin: true},
 		{Name: "takeover", Description: "Take over active session ownership (/takeover confirm)", Kind: "builtin", Builtin: true},
 		{Name: "update", Description: "Check or apply host update (/update [check|apply])", Kind: "builtin", Builtin: true},
+		{Name: "computer", Description: "Control host computer & browser companion (/computer [status|stop|reload-ext])", Kind: "builtin", Builtin: true},
 		{Name: "older", Description: "Load earlier messages in this conversation", Kind: "builtin", Builtin: true},
 		{Name: "usage", Description: "Inspect context window and provider quota limits", Kind: "builtin", Builtin: true},
 		{Name: "paste", Description: "Paste clipboard screenshot/image or text into composer (Ctrl+V)", Kind: "builtin", Builtin: true},
@@ -717,10 +718,11 @@ func openThreadStage1WithEffort(ctx context.Context, hub HubTransport, agent Age
 	go func() {
 		defer wg.Done()
 		readRaw, readErr = hub.Call(ctx, "threads/read", map[string]any{
-			"thread_id":     threadID,
-			"workspace":     workspace,
-			"include_turns": true,
-			"limit":         defaultHistoryReadLimit,
+			"thread_id":            threadID,
+			"workspace":            workspace,
+			"include_turns":        true,
+			"include_prompt_index": true,
+			"limit":                defaultHistoryReadLimit,
 		})
 	}()
 	if agent.HasCapability("session_options") {
@@ -768,6 +770,7 @@ func openThreadStage1WithEffort(ctx context.Context, hub HubTransport, agent Age
 	}
 	var rawMsgs []historyWireMsg
 	msg.messages, rawMsgs, msg.historyCursor, msg.promptAnchor = backfillHistoryPagesWithRaw(ctx, hub, threadID, workspace, hist.Messages, hist.NextCursor, hist.PromptAnchor)
+	msg.promptIndex = slices.Clone(hist.PromptIndex)
 	msg.subagents = extractSubagentsFromHistory(rawMsgs, msg.activeTurn, true)
 
 	var optModels []ModelInfo

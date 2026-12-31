@@ -345,9 +345,13 @@ func (m *Model) promptJumpOptions() []PickerOption {
 			Badge:    "live",
 		})
 	}
+	seenIDs := make(map[string]bool, len(userIdx))
 	for k := len(userIdx) - 1; k >= 0; k-- {
 		idx := userIdx[k]
 		cm := msgs[idx]
+		if id := strings.TrimSpace(cm.ID); id != "" {
+			seenIDs[id] = true
+		}
 		preview := singleLineTruncate(hubclient.SanitizeTerminalText(cm.Text), 96)
 		if preview == "" && len(cm.Attachments) > 0 {
 			preview = fmt.Sprintf("[%d attachment(s)]", len(cm.Attachments))
@@ -362,15 +366,43 @@ func (m *Model) promptJumpOptions() []PickerOption {
 			Badge:    fmt.Sprintf("#%d", k+1),
 		})
 	}
-	if anchor := m.activePromptAnchor(); anchor != nil && strings.TrimSpace(anchor.Cursor) != "" {
-		prev := singleLineTruncate(hubclient.SanitizeTerminalText(anchor.Preview), 96)
+	seenCursors := make(map[string]bool, len(m.promptIndex)+1)
+	for i := len(m.promptIndex) - 1; i >= 0; i-- {
+		entry := m.promptIndex[i]
+		cur := strings.TrimSpace(entry.Cursor)
+		if cur == "" {
+			continue
+		}
+		eid := strings.TrimSpace(entry.ID)
+		if (eid != "" && seenIDs[eid]) || seenCursors[cur] {
+			continue
+		}
+		seenCursors[cur] = true
+		if eid != "" {
+			seenIDs[eid] = true
+		}
+		prev := singleLineTruncate(hubclient.SanitizeTerminalText(entry.Preview), 96)
 		opts = append(opts, PickerOption{
-			ID:          "anchor:" + anchor.Cursor,
-			Title:       "↑ Earlier prompt: " + firstNonEmpty(prev, "Jump via host anchor"),
-			Subtitle:    "O(1) jump to earlier prompt without scrolling",
-			Badge:       "O(1)",
-			PayloadText: strings.TrimSpace(anchor.ID),
+			ID:          "anchor:" + cur,
+			Title:       firstNonEmpty(prev, "(earlier prompt)"),
+			Subtitle:    "O(1) jump to session prompt",
+			Badge:       fmt.Sprintf("#%d", i+1),
+			PayloadText: eid,
 		})
+	}
+	if anchor := m.activePromptAnchor(); anchor != nil && strings.TrimSpace(anchor.Cursor) != "" {
+		cur := strings.TrimSpace(anchor.Cursor)
+		aid := strings.TrimSpace(anchor.ID)
+		if !seenCursors[cur] && (aid == "" || !seenIDs[aid]) {
+			prev := singleLineTruncate(hubclient.SanitizeTerminalText(anchor.Preview), 96)
+			opts = append(opts, PickerOption{
+				ID:          "anchor:" + cur,
+				Title:       "↑ Earlier prompt: " + firstNonEmpty(prev, "Jump via host anchor"),
+				Subtitle:    "O(1) jump to earlier prompt without scrolling",
+				Badge:       "O(1)",
+				PayloadText: aid,
+			})
+		}
 	}
 	if len(opts) == 0 {
 		opts = append(opts, PickerOption{
@@ -416,11 +448,12 @@ func (m *Model) jumpPromptAnchorCmd(openGen uint64, tid, ws, cursor, anchorID st
 		jctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		defer cancel()
 		raw, err := hub.Call(jctx, "threads/read", map[string]any{
-			"thread_id":     tid,
-			"workspace":     ws,
-			"include_turns": true,
-			"cursor":        cleanCursor,
-			"limit":         defaultHistoryReadLimit,
+			"thread_id":            tid,
+			"workspace":            ws,
+			"include_turns":        true,
+			"include_prompt_index": true,
+			"cursor":               cleanCursor,
+			"limit":                defaultHistoryReadLimit,
 		})
 		if err != nil {
 			return promptAnchorJumpedMsg{gen: openGen, threadID: tid, targetAnchorID: cleanAnchorID, err: err}
@@ -441,6 +474,7 @@ func (m *Model) jumpPromptAnchorCmd(openGen uint64, tid, ws, cursor, anchorID st
 			messages:       msgs,
 			nextCursor:     finalCursor,
 			promptAnchor:   anchor,
+			promptIndex:    hist.PromptIndex,
 		}
 	}
 }
