@@ -438,6 +438,23 @@ func (r *Router) lockRegistration(ctx context.Context) error {
 	}
 }
 
+// HasFreshDiscovery reports whether a valid discovery cache entry already covers
+// workspace (or all workspaces) without spawning ACP discovery.
+func (r *Router) HasFreshDiscovery(workspace string, all bool) bool {
+	if r == nil {
+		return false
+	}
+	ws, err := canonical(workspace)
+	if err != nil {
+		return false
+	}
+	r.mu.Lock()
+	env := r.childEnvironment()
+	r.mu.Unlock()
+	_, _, ok := r.discoveryCacheHit(ws, all, strings.Join(env, "\x00"))
+	return ok
+}
+
 func (r *Router) discoveryCacheHit(workspace string, all bool, envKey string) (stale bool, refreshAll bool, ok bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

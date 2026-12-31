@@ -321,6 +321,8 @@ func (m *Model) submitComposer() (tea.Model, tea.Cmd) {
 			return m.triggerTakeoverCommand(strings.EqualFold(strings.TrimSpace(arg), "confirm"))
 		case "update":
 			return m.handleUpdateSlash(arg)
+		case "computer":
+			return m.handleComputerSlash(arg)
 		case "older":
 			if cmd := m.triggerLoadOlderCommand(); cmd != nil {
 				return m, cmd

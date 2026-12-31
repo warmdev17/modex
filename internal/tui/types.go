@@ -455,6 +455,7 @@ type threadOpenedMsg struct {
 	subagents           []SubagentItem
 	historyCursor       string
 	promptAnchor        *PromptAnchor
+	promptIndex         []PromptIndexItem
 	activeTurn          string
 	activeTurnStartedAt time.Time
 	historySeq          uint64
@@ -492,6 +493,7 @@ type olderHistoryLoadedMsg struct {
 	subagents    []SubagentItem
 	nextCursor   string
 	promptAnchor *PromptAnchor
+	promptIndex  []PromptIndexItem
 	err          error
 }
 
@@ -691,6 +693,14 @@ type PromptAnchor struct {
 	Cursor  string `json:"cursor"`
 }
 
+// PromptIndexItem points to a user prompt anywhere in a session returned by include_prompt_index.
+type PromptIndexItem struct {
+	ID      string `json:"id"`
+	TurnID  string `json:"turn_id"`
+	Preview string `json:"preview"`
+	Cursor  string `json:"cursor"`
+}
+
 type checkpointsLoadedMsg struct {
 	gen         uint64
 	cpGen       uint64
@@ -729,6 +739,7 @@ type promptAnchorJumpedMsg struct {
 	messages       []ChatMessage
 	nextCursor     string
 	promptAnchor   *PromptAnchor
+	promptIndex    []PromptIndexItem
 	err            error
 }
 

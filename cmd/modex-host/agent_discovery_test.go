@@ -73,6 +73,19 @@ func agentDiscoveryFixture(t *testing.T) (cwd, binary, marker string) {
 	if err := os.Chmod(state, 0700); err != nil {
 		t.Fatal(err)
 	}
+	isoRoot := t.TempDir()
+	for _, env := range []struct{ key, sub string }{
+		{"HOME", "home"},
+		{"CLAUDE_CONFIG_DIR", "claude"},
+		{"XDG_DATA_HOME", "xdg-data"},
+		{"XDG_CONFIG_HOME", "xdg-config"},
+	} {
+		dir := filepath.Join(isoRoot, env.sub)
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv(env.key, dir)
+	}
 	t.Setenv("MODEX_AGENT_STATE_DIR", state)
 	marker = filepath.Join(t.TempDir(), "list-marker")
 	t.Setenv("MODEX_DISCOVERY_LIST_MARKER", marker)
@@ -109,8 +122,10 @@ func TestStalledAntigravityDiscoveryDoesNotBlockCodexOrSavedRows(t *testing.T) {
 			}
 		}
 	}()
+	missingOpenCode := filepath.Join(t.TempDir(), "missing-opencode")
+	missingClaude := filepath.Join(t.TempDir(), "missing-claude")
 	go func() {
-		err := serveAgentChatsWithHostOptions(context.Background(), in, output, cwd, binary, "", "claude", func(context.Context, string, any, func(string, json.RawMessage)) (json.RawMessage, error) {
+		err := serveAgentChatsWithHostOptions(context.Background(), in, output, cwd, binary, missingOpenCode, missingClaude, func(context.Context, string, any, func(string, json.RawMessage)) (json.RawMessage, error) {
 			return json.RawMessage(`{"data":[],"nextCursor":null}`), nil
 		}, false, nil, nil, nil)
 		_ = in.Close()
@@ -189,7 +204,9 @@ func TestListOnlyAntigravityKeepsSavedRowsAndWarns(t *testing.T) {
 	t.Setenv("MODEX_DISCOVERY_LIST_ONLY", "1")
 	var output bytes.Buffer
 	input := strings.NewReader("{\"id\":1,\"method\":\"threads/list\",\"params\":{\"agent\":\"antigravity\"}}\n")
-	if err := serveAgentChatsWithHostOptions(context.Background(), input, &output, cwd, binary, "", "claude", nil, false, nil, nil, nil); err != nil {
+	missingOpenCode := filepath.Join(t.TempDir(), "missing-opencode")
+	missingClaude := filepath.Join(t.TempDir(), "missing-claude")
+	if err := serveAgentChatsWithHostOptions(context.Background(), input, &output, cwd, binary, missingOpenCode, missingClaude, nil, false, nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if raw := output.String(); !strings.Contains(raw, `"id":"agy:0"`) || !strings.Contains(raw, `"discovery_warning":"antigravity_unavailable"`) || strings.Contains(raw, "Native chat") {
@@ -208,8 +225,10 @@ func TestConcurrentAntigravityDiscoveryCoalescesWithoutFalseWarning(t *testing.T
 	reader, writer := io.Pipe()
 	out, output := io.Pipe()
 	done := make(chan error, 1)
+	missingOpenCode := filepath.Join(t.TempDir(), "missing-opencode")
+	missingClaude := filepath.Join(t.TempDir(), "missing-claude")
 	go func() {
-		err := serveAgentChatsWithHostOptions(context.Background(), reader, output, cwd, binary, "", "claude", nil, false, nil, nil, nil)
+		err := serveAgentChatsWithHostOptions(context.Background(), reader, output, cwd, binary, missingOpenCode, missingClaude, nil, false, nil, nil, nil)
 		_ = reader.Close()
 		done <- err
 	}()

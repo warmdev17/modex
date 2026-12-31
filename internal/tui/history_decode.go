@@ -62,9 +62,10 @@ type historyWirePayload struct {
 	Active              bool          `json:"active_turn"`
 	ActiveID            string        `json:"active_turn_id"`
 	ActiveTurnElapsedMs *int64        `json:"active_turn_elapsed_ms"`
-	NextCursor          string        `json:"next_cursor"`
-	PromptAnchor        *PromptAnchor `json:"prompt_anchor,omitempty"`
-	Mode                string        `json:"mode"`
+	NextCursor          string            `json:"next_cursor"`
+	PromptAnchor        *PromptAnchor     `json:"prompt_anchor,omitempty"`
+	PromptIndex         []PromptIndexItem `json:"prompt_index,omitempty"`
+	Mode                string            `json:"mode"`
 	Model               string        `json:"model"`
 	Thread              struct {
 		Agent string `json:"agent"`

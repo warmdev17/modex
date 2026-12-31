@@ -783,6 +783,9 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.historyCursor = msg.nextCursor
 		added := m.prependOlderMessages(msg.messages)
 		m.subagents = mergeOlderSubagents(msg.subagents, m.subagents)
+		if len(msg.promptIndex) > 0 {
+			m.promptIndex = slices.Clone(msg.promptIndex)
+		}
 		if msg.promptAnchor != nil && strings.TrimSpace(msg.promptAnchor.Cursor) != "" && !containsMessageID(m.messages, msg.promptAnchor.ID) {
 			m.promptAnchor = msg.promptAnchor
 		} else if m.historyCursor == "" || (m.promptAnchor != nil && containsMessageID(m.messages, m.promptAnchor.ID)) {
@@ -809,6 +812,9 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.jumpedMessages = msg.messages
 		m.jumpedNextCursor = msg.nextCursor
 		m.jumpedAnchor = msg.promptAnchor
+		if len(msg.promptIndex) > 0 {
+			m.promptIndex = slices.Clone(msg.promptIndex)
+		}
 		m.txCache.reset()
 		if m.searchActive {
 			m.recomputeSearchMatches(false)
@@ -834,6 +840,17 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.scrollOffset = 0
 		}
 		m.setToast("Jumped to earlier prompt · End returns to live")
+		return m, nil
+
+	case computerSlashResultMsg:
+		if msg.err != nil {
+			return m, m.showNotice(msg.summary, true)
+		}
+		if m.threadID != "" {
+			m.appendSystemMsg(msg.summary, false)
+		} else {
+			m.setToast(msg.summary)
+		}
 		return m, nil
 
 	case checkpointsLoadedMsg:
@@ -1706,6 +1723,7 @@ func (m *Model) applyOpenedThread(msg threadOpenedMsg) tea.Cmd {
 	m.permissionProfiles = nil
 	m.historyCursor = msg.historyCursor
 	m.promptAnchor = msg.promptAnchor
+	m.promptIndex = slices.Clone(msg.promptIndex)
 	m.loadingOlder = false
 	m.planMode = strings.EqualFold(msg.mode, "plan")
 	settleHistoricalRunningTools(msg.messages, msg.activeTurn != "")

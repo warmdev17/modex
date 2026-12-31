@@ -106,52 +106,145 @@ var webTemplates = template.Must(template.New("base").Parse(`
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark light">
 <title>{{.Title}} · Modex Cloud</title>
 <style>
-:root{--base:#1e1e2e;--mantle:#181825;--crust:#11111b;--surface:#313244;--surface1:#45475a;--text:#cdd6f4;--subtext:#a6adc8;--blue:#89b4fa;--green:#a6e3a1;--red:#f38ba8;--yellow:#f9e2af;}
+:root{
+  --base:#1e1e2e;--mantle:#181825;--crust:#11111b;--surface:#313244;--surface1:#45475a;
+  --text:#cdd6f4;--subtext:#bac2de;--muted:#a6adc8;
+  --blue:#89b4fa;--blue-hover:#a4c6fc;--blue-ink:#11111b;--blue-soft:rgba(137,180,250,.16);
+  --green:#a6e3a1;--green-soft:rgba(166,227,161,.16);
+  --red:#f38ba8;--red-soft:rgba(243,139,168,.14);
+  --glass-bg:rgba(24,24,37,.72);--glass-well:rgba(17,17,27,.56);--input-bg:rgba(17,17,27,.62);
+  --btn-secondary:rgba(49,50,68,.78);--btn-secondary-hover:rgba(69,71,90,.88);
+  --hairline:rgba(205,214,244,.14);--hairline-strong:rgba(205,214,244,.24);
+  --specular:rgba(255,255,255,.09);--shadow:0 20px 44px -26px rgba(0,0,0,.72);
+  --aura-a:rgba(137,180,250,.28);--aura-b:rgba(203,166,247,.23);--aura-c:rgba(166,227,161,.16);--aura-d:rgba(245,194,231,.15);
+  --mark-bg:#313244;--mark-stroke:#89b4fa;
+  --code-bg:rgba(137,180,250,.12);
+}
+@media (prefers-color-scheme: light){
+  :root{
+    --base:#eff1f5;--mantle:#e6e9ef;--crust:#dce0e8;--surface:#ccd0da;--surface1:#bcc0cc;
+    --text:#4c4f69;--subtext:#5c5f77;--muted:#6c6f85;
+    --blue:#1e66f5;--blue-hover:#1754cc;--blue-ink:#ffffff;--blue-soft:rgba(30,102,245,.12);
+    --green:#2d7d20;--green-soft:rgba(64,160,43,.14);
+    --red:#c20e36;--red-soft:rgba(210,15,57,.11);
+    --glass-bg:rgba(255,255,255,.72);--glass-well:rgba(230,233,239,.66);--input-bg:rgba(255,255,255,.78);
+    --btn-secondary:rgba(204,208,218,.72);--btn-secondary-hover:rgba(188,192,204,.84);
+    --hairline:rgba(76,79,105,.14);--hairline-strong:rgba(76,79,105,.24);
+    --specular:rgba(255,255,255,.88);--shadow:0 20px 40px -24px rgba(76,79,105,.26);
+    --aura-a:rgba(30,102,245,.22);--aura-b:rgba(136,57,239,.18);--aura-c:rgba(64,160,43,.13);--aura-d:rgba(234,118,203,.14);
+    --mark-bg:#dce0e8;--mark-stroke:#1e66f5;
+    --code-bg:rgba(30,102,245,.10);
+  }
+}
 *{box-sizing:border-box}
-body{margin:0;background:var(--base);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Inter,sans-serif;min-height:100vh;display:flex;justify-content:center;padding:24px 16px}
-.wrap{width:100%;max-width:460px}
-.wrap.wide{max-width:680px}
-.brand{display:flex;align-items:center;justify-content:space-between;margin-bottom:20px}
-.brand h1{font-size:18px;margin:0;font-weight:600;letter-spacing:-0.01em}
-.badge{display:inline-flex;align-items:center;padding:3px 10px;border-radius:999px;font-size:12px;font-weight:600;background:rgba(137,180,250,.15);color:var(--blue)}
-.badge.online{background:rgba(166,227,161,.15);color:var(--green)}
-.badge.offline{background:var(--surface);color:var(--subtext)}
-.card{background:var(--mantle);border:1px solid var(--surface);border-radius:12px;padding:20px;margin-bottom:14px}
-h2{font-size:16px;margin:0 0 12px 0;font-weight:600}
-p.muted{color:var(--subtext);font-size:13px;line-height:1.5;margin:0 0 14px 0}
-label{display:block;font-size:13px;color:var(--subtext);margin-bottom:6px}
-input[type=email],input[type=password],input[type=text]{width:100%;padding:11px 12px;border-radius:8px;border:1px solid var(--surface1);background:var(--crust);color:var(--text);font-size:14px;margin-bottom:14px;outline:none}
-input:focus{border-color:var(--blue)}
-.code-input{text-transform:uppercase;letter-spacing:0.18em;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;text-align:center;font-size:18px;font-weight:600}
-button,.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;width:100%;min-height:44px;padding:10px 16px;border-radius:10px;border:none;font-size:14px;font-weight:600;cursor:pointer;text-decoration:none;background:var(--blue);color:var(--crust)}
-.btn.secondary,button.secondary{background:var(--surface);color:var(--text)}
-.btn.danger,button.danger{background:transparent;border:1px solid rgba(243,139,168,.4);color:var(--red)}
-.btn.sm,button.sm{width:auto;min-height:34px;padding:6px 12px;font-size:12px;border-radius:8px}
-.row{display:flex;align-items:center;justify-content:space-between;gap:12px}
+html{color-scheme:dark light;background:var(--base)}
+body{
+  position:relative;isolation:isolate;margin:0;min-height:100vh;color:var(--text);background:transparent;
+  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Inter,sans-serif;
+  display:flex;justify-content:center;align-items:flex-start;padding:40px 16px 48px;
+  -webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;
+}
+body::before{
+  content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;
+  background:
+    radial-gradient(64% 38% at 88% 8%,var(--aura-a) 0%,transparent 72%),
+    radial-gradient(72% 40% at 12% 94%,var(--aura-b) 0%,transparent 74%),
+    radial-gradient(54% 30% at 90% 88%,var(--aura-c) 0%,transparent 72%),
+    radial-gradient(40% 24% at 6% 24%,var(--aura-d) 0%,transparent 72%);
+}
+::selection{background:var(--blue-soft);color:var(--text)}
+.wrap{width:100%;max-width:448px;margin-top:clamp(0px,4vh,36px)}
+.wrap.wide{max-width:720px;margin-top:0}
+.brand{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:20px;padding:0 2px}
+.brand-id{display:inline-flex;align-items:center;gap:10px;text-decoration:none;color:var(--text)}
+.brand-mark{width:28px;height:28px;flex:none;display:block}
+.brand h1{font-size:16px;margin:0;font-weight:600;letter-spacing:-0.015em;line-height:1.2}
+.badge{
+  display:inline-flex;align-items:center;gap:6px;padding:4px 11px;border-radius:999px;
+  font-size:12px;font-weight:600;background:var(--blue-soft);color:var(--blue);white-space:nowrap;
+}
+.badge.online{background:var(--green-soft);color:var(--green)}
+.badge.online::before{content:"";width:7px;height:7px;border-radius:999px;background:var(--green)}
+.badge.offline{background:var(--btn-secondary);color:var(--subtext)}
+.card{
+  background:var(--glass-bg);
+  -webkit-backdrop-filter:blur(18px) saturate(1.25);
+  backdrop-filter:blur(18px) saturate(1.25);
+  border:0.5px solid var(--hairline);
+  border-radius:18px;
+  padding:22px;
+  margin-bottom:14px;
+  box-shadow:inset 0 1px 0 var(--specular),var(--shadow);
+}
+.well{
+  background:var(--glass-well);
+  border:0.5px solid var(--hairline);
+  border-radius:14px;
+  padding:14px 15px;
+  margin-bottom:16px;
+}
+h2{font-size:17px;margin:0 0 8px 0;font-weight:600;letter-spacing:-0.015em;line-height:1.3}
+p.muted{color:var(--subtext);font-size:13.5px;line-height:1.55;margin:0 0 16px 0}
+code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;padding:2px 6px;border-radius:6px;background:var(--code-bg);color:var(--text)}
+label{display:block;font-size:12.5px;font-weight:500;color:var(--subtext);margin-bottom:6px}
+input[type=email],input[type=password],input[type=text]{
+  width:100%;min-height:44px;padding:10px 14px;border-radius:14px;
+  border:0.5px solid var(--hairline-strong);background:var(--input-bg);color:var(--text);
+  font-size:14px;margin-bottom:14px;outline:none;caret-color:var(--blue);
+  transition:border-color 160ms ease,background-color 160ms ease;
+}
+input:focus-visible{border-color:var(--blue);box-shadow:0 0 0 3px var(--blue-soft)}
+.code-input{text-transform:uppercase;letter-spacing:0.2em;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;text-align:center;font-size:19px;font-weight:600}
+button,.btn{
+  display:inline-flex;align-items:center;justify-content:center;gap:8px;width:100%;min-height:44px;
+  padding:10px 18px;border-radius:999px;border:none;font-size:14px;font-weight:600;
+  cursor:pointer;text-decoration:none;background:var(--blue);color:var(--blue-ink);
+  transition:background-color 140ms ease,transform 120ms ease;
+}
+button:hover,.btn:hover{background:var(--blue-hover)}
+button:active,.btn:active{transform:scale(0.99)}
+button:focus-visible,.btn:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+.btn.secondary,button.secondary{background:var(--btn-secondary);color:var(--text)}
+.btn.secondary:hover,button.secondary:hover{background:var(--btn-secondary-hover)}
+.btn.danger,button.danger{background:var(--red-soft);color:var(--red)}
+.btn.danger:hover,button.danger:hover{background:rgba(243,139,168,.24)}
+.btn.sm,button.sm{width:auto;min-height:36px;padding:6px 14px;font-size:12.5px}
+.row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.row-nowrap{display:flex;align-items:center;justify-content:space-between;gap:12px}
 .stack{display:flex;flex-direction:column;gap:10px}
-.alert{padding:11px 13px;border-radius:8px;font-size:13px;margin-bottom:14px;background:rgba(243,139,168,.12);border:1px solid rgba(243,139,168,.35);color:var(--red)}
-.alert.ok{background:rgba(166,227,161,.12);border-color:rgba(166,227,161,.35);color:var(--green)}
-.item{padding:12px 0;border-top:1px solid var(--surface)}
+.alert{padding:11px 14px;border-radius:14px;font-size:13px;line-height:1.45;margin-bottom:14px;background:var(--red-soft);border:0.5px solid rgba(243,139,168,.35);color:var(--red)}
+.alert.ok{background:var(--green-soft);border-color:rgba(166,227,161,.35);color:var(--green)}
+.item{padding:13px 0;border-top:0.5px solid var(--hairline)}
 .item:first-of-type{border-top:none;padding-top:4px}
-.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;color:var(--subtext);word-break:break-all}
-.footer{text-align:center;font-size:13px;color:var(--subtext);margin-top:12px}
-a{color:var(--blue);text-decoration:none}
-.divider{display:flex;align-items:center;gap:10px;color:var(--subtext);font-size:12px;margin:14px 0}
-.divider::before,.divider::after{content:"";flex:1;height:1px;background:var(--surface)}
+.item:last-of-type{padding-bottom:2px}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;color:var(--muted);overflow-wrap:anywhere;margin-top:3px}
+.footer{text-align:center;font-size:12.5px;color:var(--subtext);margin-top:14px;line-height:1.5}
+.footer.meta{color:var(--muted);margin-top:8px}
+a{color:var(--blue);text-decoration:none;text-underline-offset:3px}
+a:hover{text-decoration:underline}
+.divider{display:flex;align-items:center;gap:10px;color:var(--muted);font-size:12px;margin:16px 0}
+.divider::before,.divider::after{content:"";flex:1;height:0.5px;background:var(--hairline)}
+@media (max-width:480px){
+  body{padding:24px 12px 36px}
+  .card{padding:18px;border-radius:16px}
+}
 </style>
 </head>
 <body>
 {{end}}
 
+{{define "mark"}}<svg class="brand-mark" viewBox="0 0 28 28" width="28" height="28" fill="none" aria-hidden="true"><rect width="28" height="28" rx="8" fill="var(--mark-bg)"/><g transform="translate(2 2)" stroke="var(--mark-stroke)" stroke-width="2.55" stroke-linecap="round" stroke-linejoin="round"><path d="M4.3 5.2L7.5 8.4L4.3 11.6"/><path d="M4.3 15.6V18.7"/><path d="M8.9 18.7H15.1"/><path d="M11.1 11.9L12.8 13.6L19.7 5.2V18.7"/></g></svg>{{end}}
+
 {{define "login"}}
 {{template "head" .}}
 <div class="wrap">
-  <div class="brand"><h1>Modex Cloud</h1><span class="badge">Sign in</span></div>
+  <div class="brand"><div class="brand-id">{{template "mark"}}<h1>Modex Cloud</h1></div><span class="badge">Sign in</span></div>
   <div class="card">
     <h2>Sign in to your account</h2>
-    <p class="muted">Connect your computers and Android app with zero-knowledge end-to-end SSH.</p>
+    <p class="muted">Connect your computers, desktop app, and phone with zero-knowledge end-to-end SSH.</p>
     {{if .Error}}<div class="alert">{{.Error}}</div>{{end}}
     {{if .Success}}<div class="alert ok">{{.Success}}</div>{{end}}
     {{if .PasswordEnabled}}
@@ -187,7 +280,7 @@ a{color:var(--blue);text-decoration:none}
   {{if .PasswordRegistrationOpen}}
     <div class="footer">New to Modex Cloud? <a href="/register{{if .Next}}?next={{.Next}}{{end}}">Create an account</a></div>
   {{end}}
-  <div class="footer">Zero-Trust BYO Host · End-to-end encrypted SSH · Self-host anytime</div>
+  <div class="footer meta">Zero-Trust BYO Host · End-to-end encrypted SSH · Self-host anytime</div>
 </div>
 </body></html>
 {{end}}
@@ -195,10 +288,10 @@ a{color:var(--blue);text-decoration:none}
 {{define "register"}}
 {{template "head" .}}
 <div class="wrap">
-  <div class="brand"><h1>Modex Cloud</h1><span class="badge">Create account</span></div>
+  <div class="brand"><div class="brand-id">{{template "mark"}}<h1>Modex Cloud</h1></div><span class="badge">Create account</span></div>
   <div class="card">
     <h2>Create your Modex account</h2>
-    <p class="muted">Link your computers via <code>modex-host --login</code> and sign in on Android.</p>
+    <p class="muted">Link your computers via <code>modex-host --login</code> and sign in from Android, Desktop, or TUI.</p>
     {{if .Error}}<div class="alert">{{.Error}}</div>{{end}}
     <form method="post" action="/register">
       <input type="hidden" name="next" value="{{.Next}}">
@@ -219,7 +312,7 @@ a{color:var(--blue);text-decoration:none}
 {{define "device"}}
 {{template "head" .}}
 <div class="wrap">
-  <div class="brand"><h1>Modex Cloud</h1><span class="badge">{{if .IsClientDevice}}Sign in client{{else}}Authorize computer{{end}}</span></div>
+  <div class="brand"><div class="brand-id">{{template "mark"}}<h1>Modex Cloud</h1></div><span class="badge">{{if .IsClientDevice}}Sign in client{{else}}Authorize computer{{end}}</span></div>
   <div class="card">
     <h2>{{if .IsClientDevice}}Sign in to Modex Cloud{{else}}Link a computer{{end}}</h2>
     {{if .Error}}<div class="alert">{{.Error}}</div>{{end}}
@@ -230,12 +323,12 @@ a{color:var(--blue);text-decoration:none}
     {{else}}
       <p class="muted">Signed in as <strong>{{if .Account.Email}}{{.Account.Email}}{{else}}{{.Account.DisplayName}}{{end}}</strong>. {{if .IsClientDevice}}Confirm the code shown in Modex to authorize this client to access your linked computers.{{else}}Confirm the code shown in your terminal to link this computer.{{end}}</p>
       {{if .PendingHost}}
-        <div class="card" style="background:var(--crust);margin-bottom:14px">
+        <div class="well">
           {{if .IsClientDevice}}
-            <div class="row"><strong>{{if .PendingHost.DeviceLabel}}{{.PendingHost.DeviceLabel}}{{else}}Modex Client{{end}}</strong><span class="badge">{{.UserCode}}</span></div>
+            <div class="row-nowrap"><strong>{{if .PendingHost.DeviceLabel}}{{.PendingHost.DeviceLabel}}{{else}}Modex Client{{end}}</strong><span class="badge">{{.UserCode}}</span></div>
             <div class="mono" style="margin-top:6px">Client access: view linked computers &amp; manage device SSH keys</div>
           {{else}}
-            <div class="row"><strong>{{.PendingHost.HostName}}</strong><span class="badge">{{.UserCode}}</span></div>
+            <div class="row-nowrap"><strong>{{.PendingHost.HostName}}</strong><span class="badge">{{.UserCode}}</span></div>
             {{if .PendingHost.SSHUser}}<div class="mono" style="margin-top:6px">SSH user: {{.PendingHost.SSHUser}}</div>{{end}}
             {{if .PendingHost.SSHHostPin}}<div class="mono" style="margin-top:4px">Host pin: {{.PendingHost.SSHHostPin}}</div>{{end}}
           {{end}}
@@ -262,7 +355,7 @@ a{color:var(--blue);text-decoration:none}
 {{template "head" .}}
 <div class="wrap wide">
   <div class="brand">
-    <h1>Modex Cloud</h1>
+    <div class="brand-id">{{template "mark"}}<h1>Modex Cloud</h1></div>
     <div class="row">
       <span class="badge">Zero-Trust Relay</span>
       <form method="post" action="/logout" style="margin:0">
@@ -286,7 +379,7 @@ a{color:var(--blue);text-decoration:none}
     </p>
   </div>
   <div class="card">
-    <div class="row" style="margin-bottom:8px">
+    <div class="row" style="margin-bottom:10px">
       <h2 style="margin:0">Linked computers ({{len .Hosts}}{{if gt .MaxHostsPerOwner 0}} / {{.MaxHostsPerOwner}}{{end}})</h2>
       <a class="btn secondary sm" href="/auth/device">Link via code</a>
     </div>
@@ -311,7 +404,7 @@ a{color:var(--blue);text-decoration:none}
     {{end}}
   </div>
   <div class="card">
-    <h2>Authorized device keys ({{len .SSHKeys}})</h2>
+    <h2 style="margin-bottom:10px">Authorized device keys ({{len .SSHKeys}})</h2>
     {{if not .SSHKeys}}
       <p class="muted" style="margin-bottom:0">Sign in on Modex Android, Desktop, or CLI to register this device's automatic Ed25519 key.</p>
     {{end}}
