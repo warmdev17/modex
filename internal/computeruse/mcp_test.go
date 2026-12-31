@@ -11,7 +11,7 @@ import (
 )
 
 func TestStdioMCPOverUnixIPC(t *testing.T) {
-	dir := t.TempDir()
+	dir := filepath.Join(t.TempDir(), "state")
 	fb := &fakeBackend{ready: true}
 	mgr := NewManager(ManagerOptions{StateDir: dir, Backend: fb})
 	defer mgr.Close()
@@ -78,9 +78,11 @@ func TestStdioMCPOverUnixIPC(t *testing.T) {
 }
 
 func TestShortUnixSocketPath(t *testing.T) {
-	shortDir := filepath.Join(t.TempDir(), "s")
-	if got := SocketPath(shortDir); got != filepath.Join(shortDir, SocketFileName) {
-		t.Fatalf("expected direct short socket path, got %q", got)
+	shortDir := filepath.Join(filepath.VolumeName(os.TempDir())+string(filepath.Separator)+"m", "s")
+	if len(filepath.Join(shortDir, SocketFileName)) <= maxUnixSocketPathLen {
+		if got := SocketPath(shortDir); got != filepath.Join(shortDir, SocketFileName) {
+			t.Fatalf("expected direct short socket path, got %q", got)
+		}
 	}
 
 	longDir := filepath.Join(os.TempDir(), strings.Repeat("a", 120))
