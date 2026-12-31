@@ -6,6 +6,23 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [v0.1.0-dev.129] - 2026-12-31
+
+### Added
+- **Cross-Platform Computer Use v3 IPC & Zero-UAC Windows Native Messaging:** Replaced OS stubs with cross-platform `AF_UNIX` IPC and browser bridge transports across Linux, macOS, and native Windows 10 1803+/11 (`shortUnixSocketPath` ≤ 95 bytes with deterministic private temp-dir fallback), added zero-UAC Windows `HKCU` Native Messaging registry registration (`browser_registry_windows.go`), and enabled full `modex-computer` MCP/browser tests on macOS and Windows (`f4c69f9`, `d2de9df`). *(Virtual Desktop Sandbox remains Linux-only.)*
+- **Chrome tab close action setting (`detach` default vs `close`):** Added `extension_tab_close_action` (`"detach"` | `"close"`) across Go host, Desktop, and Android, synchronously removing closed `ext:<id>` tabs, hiding dead `×` buttons on unshared Chrome tabs, and clearing stale frames cleanly (`35b2fc9`, `af3432b`, `403e7ec`).
+- **`browser_batch`, `browser_type(submit)`, & remote **Reload extension** (`v0.3.0`):** Added `browser_batch` (1–8 sequential steps with Domain Guard and Auto-Takeover on every step), `browser_type(submit=true, include_snapshot=true)`, `computer/browser/reload_extension` RPC, and 1-tap **Reload extension** buttons plus `browser_batch` tool scoping on Desktop and Android (`9b1bea7`, `9d17c41`, `37c78fc`).
+
+### Changed
+- **Release Android `versionCode` offset bump:** Updated `.github/workflows/release.yml` `MODEX_VERSION_CODE` offset `+1075 → +1077` (`versionCode 1116` at run `#39`, upgrading cleanly over `v0.1.0-dev.128` `1113` and local `preview.2` `1115`).
+
+### Performance
+- **CDP `Page.startScreencast` push streaming, zero-redecode JPEG & persistent Linux `ffmpeg` MJPEG grabber (Chrome Companion `v0.3.0`):** Added push-based screencast streaming for both the internal browser and Chrome Companion `v0.3.0` (`DefaultStreamMaxFPS = 10`, clamp `1..15`), zero-redecode CDP JPEG passthrough, a persistent lazy Linux `ffmpeg` MJPEG grabber with `5s` idle reaper, event-driven `Page.loadEventFired` settle, and ref-safe compact DOM deltas (`662ceeb`, `9b1bea7`).
+
+### Fixed
+- **SPA `<script>` text leak & restricted-tab `browser_navigate` fallback:** Switched `extractCleanText` / `cdpReadPageState` to `innerText` when hidden tags are present and waited past blank `complete` SPA shells so YouTube no longer leaks inline `window.WIZ_global_data` scripts; added a Domain-Guard-checked `chrome.tabs.update` fallback in Chrome Companion `v0.3.0` so `browser_navigate` works smoothly on restricted-scheme tabs (`chrome-extension://`, `chrome://`) without opening a redundant tab (`8471952`).
+- **Android composer stale text / stray spinner on `turn/start` & live timer kerning:** Decoupled `turn/start` from `steeringDrafts` via `turnStartDrafts` so the composer clears immediately (0ms) with no stray spinner on `sessionOptions` runtimes (restoring draft on rejection/invalid ack), added `PromptDrafts.externalRevision` + `clearExternally`/`restoreExternally` + `ComposerTextSync.applyExternal`, locked `BasicTextField(readOnly = steerSending)` during `turn/steer`, and replaced `fontFeatureSettings = "tnum"` with `letterSpacing = 0.sp` on `LiveTurnActivityRow` duration text to fix wide digit spacing on OxygenOS/ColorOS fonts (`46a6d94`, `a15d88a`).
+
 ## [v0.1.0-dev.128] - 2026-12-30
 
 ### Added
