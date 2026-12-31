@@ -10,7 +10,17 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;600&display=swap" rel="stylesheet">
-  <script>document.documentElement.classList.add('js');</script>
+  <script>
+    document.documentElement.classList.add('js');
+    try {
+      var qTheme = new URLSearchParams(location.search).get('theme');
+      var sTheme = localStorage.getItem('modex_theme');
+      var t = (qTheme === 'light' || qTheme === 'dark') ? qTheme : (sTheme === 'light' || sTheme === 'dark' ? sTheme : 'dark');
+      document.documentElement.dataset.theme = t;
+    } catch (e) {
+      document.documentElement.dataset.theme = 'dark';
+    }
+  </script>
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -23,6 +33,7 @@
         <span>Modex</span>
       </a>
       <nav class="nav" aria-label="Điều hướng chính">
+        <a class="nav__link" href="#demo-video" data-i18n="nav.video">Video</a>
         <a class="nav__link" href="#studio" data-i18n="nav.studio">Studio</a>
         <a class="nav__link" href="#desktop" data-i18n="nav.desktop">Desktop</a>
         <a class="nav__link" href="#features" data-i18n="nav.features">Tính năng</a>
@@ -31,11 +42,15 @@
         <a class="nav__link" href="https://relay.modex.io.vn/login" target="_blank" rel="noopener noreferrer" data-i18n="nav.relay">Relay</a>
       </nav>
       <div class="topbar__actions">
+        <button type="button" class="theme-toggle" id="theme-toggle" data-ui data-theme-toggle aria-pressed="false" aria-label="Chuyển giao diện Sáng/Tối" title="Chuyển giao diện Sáng/Tối">
+          <svg id="theme-icon-sun" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg id="theme-icon-moon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
         <div class="lang-switch" data-ui role="group" aria-label="Ngôn ngữ">
           <button type="button" class="lang-switch__btn is-active" data-lang="vi" aria-pressed="true">VI</button>
           <button type="button" class="lang-switch__btn" data-lang="en" aria-pressed="false">EN</button>
         </div>
-        <a class="btn btn--small" href="https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.129" target="_blank" rel="noopener noreferrer" data-release-link data-i18n="cta.primary">Tải bản xem trước</a>
+        <a class="btn btn--small" href="https://github.com/warmdev17/modex/releases/tag/v0.2.0-beta.1" target="_blank" rel="noopener noreferrer" data-release-link data-i18n="cta.primary">Tải bản Beta</a>
       </div>
     </div>
   </header>
@@ -52,8 +67,8 @@
           Điều khiển Codex, Claude Code, OpenCode và Antigravity trên máy bạn từ Android, Horizon TUI và Modex Desktop qua SSH hoặc Cloud Relay, kèm live preview và khoanh vùng sửa UI.
         </p>
         <div class="hero__cta" data-load style="--d:420ms">
-          <a class="btn" href="https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.129" target="_blank" rel="noopener noreferrer" data-release-link data-i18n="cta.primary">Tải bản xem trước</a>
-          <a class="text-link" href="#studio" data-i18n="hero.secondary">Thử buồng lái ngay</a>
+          <a class="btn" href="https://github.com/warmdev17/modex/releases/tag/v0.2.0-beta.1" target="_blank" rel="noopener noreferrer" data-release-link data-i18n="cta.primary">Tải bản Beta</a>
+          <a class="text-link" href="#demo-video" data-i18n="hero.secondary">Xem video giới thiệu</a>
         </div>
       </div>
 
@@ -142,6 +157,44 @@
                 </div>
               </div>
             </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 0.5: PRODUCT TOUR VIDEO THEATER (EN + VI Neural Voiceover) -->
+    <section class="section video-section" id="demo-video" aria-labelledby="video-title">
+      <div class="section__head" data-reveal>
+        <h2 id="video-title" class="head" data-i18n="video.title">Tour sản phẩm v0.2.0-beta.1</h2>
+        <p class="section__lead" data-i18n="video.lead">
+          Trình diễn trực tiếp Liquid Glass trên Android, Modex Desktop, Computer Use v3, Horizon TUI và Cloud Relay — zoom theo từng thao tác kèm thuyết minh Anh/Việt.
+        </p>
+      </div>
+
+      <div class="video-theater" data-reveal>
+        <div class="video-theater__head">
+          <div class="video-theater__meta">
+            <strong data-i18n="video.cardTitle">Bản quay 1080p · Thuyết minh AI tự nhiên</strong>
+            <span data-i18n="video.cardSub">Chuyển nhanh giữa bản tiếng Việt và tiếng Anh — phụ đề WebVTT đi kèm.</span>
+          </div>
+          <div class="video-lang-switch" data-ui role="group" aria-label="Ngôn ngữ thuyết minh video">
+            <button type="button" class="lang-switch__btn is-active" data-video-lang="vi" aria-pressed="true">VI</button>
+            <button type="button" class="lang-switch__btn" data-video-lang="en" aria-pressed="false">EN</button>
+          </div>
+        </div>
+
+        <div class="video-theater__frame">
+          <video id="demo-video-player" controls playsinline preload="metadata" poster="assets/video/poster-vi.webp">
+            <source id="demo-video-src" src="https://github.com/warmdev17/modex/releases/download/v0.2.0-beta.1/modex-demo-vi.mp4" type="video/mp4">
+            <track id="demo-video-track" kind="subtitles" srclang="vi" label="Tiếng Việt" src="assets/video/modex-demo-vi.vtt" default>
+          </video>
+        </div>
+
+        <div class="video-theater__foot">
+          <span data-i18n="video.hostingNote">Phát trực tuyến từ GitHub Release assets (v0.2.0-beta.1) — hoàn toàn không tracker hay cookie quảng cáo.</span>
+          <div class="video-theater__links">
+            <a href="https://github.com/warmdev17/modex/releases/download/v0.2.0-beta.1/modex-demo-vi.mp4" target="_blank" rel="noopener noreferrer" data-i18n="video.dlVi">Tải MP4 (VI)</a>
+            <a href="https://github.com/warmdev17/modex/releases/download/v0.2.0-beta.1/modex-demo-en.mp4" target="_blank" rel="noopener noreferrer" data-i18n="video.dlEn">Tải MP4 (EN)</a>
           </div>
         </div>
       </div>
@@ -332,7 +385,7 @@
             <p class="studio-controls__hint" id="studio-live-status" data-i18n="ctrl.hint">
               Chạm vào bất kỳ thẻ nào bên khung xem trước để đổi component đang soi.
             </p>
-            <a class="ui-link-accent" href="https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.129" target="_blank" rel="noopener noreferrer" data-release-link><span data-i18n="ctrl.releaseLink">Xem bản phát hành</span> <span data-release-ver>v0.1.0-dev.129</span></a>
+            <a class="ui-link-accent" href="https://github.com/warmdev17/modex/releases/tag/v0.2.0-beta.1" target="_blank" rel="noopener noreferrer" data-release-link><span data-i18n="ctrl.releaseLink">Xem bản phát hành</span> <span data-release-ver>v0.2.0-beta.1</span></a>
           </div>
         </div>
       </div>
@@ -475,60 +528,62 @@
       </div>
     </section>
 
-    <!-- SECTION 2: FEATURES — Small proof beside text (9 real Pixel 4 XL screenshots) -->
+    <!-- SECTION 2: FEATURES — 11 fresh v0.2.0-beta.1 Liquid Glass screenshots -->
     <section class="section features" id="features" aria-labelledby="features-title">
       <div class="section__head" data-reveal>
-        <h2 id="features-title" class="head" data-i18n="features.title">Thiết kế mượt xuyên thiết bị</h2>
+        <h2 id="features-title" class="head" data-i18n="features.title">Thiết kế Liquid Glass xuyên thiết bị</h2>
       </div>
 
       <div class="proof-list">
-        <!-- Proof 1: Auto-Open card + clickable localhost link (Signature Shutter Image) -->
+        <!-- Proof 1: Android Liquid Glass Dark & Light pair (Signature Shutter) -->
         <article class="proof-row" data-reveal>
-          <figure class="proof-media proof-media--single shutter" data-shutter>
-            <img src="assets/screens/preview_chat_card.png" width="1440" height="3040" decoding="async"
-                 alt="Ảnh chụp màn hình Modex Android hiện thẻ Live app Vite cổng 5173 cùng đường link localhost có thể chạm trực tiếp trong cuộc trò chuyện">
+          <figure class="proof-media proof-media--pair shutter" data-shutter>
+            <img src="assets/screens/android_glass_chat_dark.png" width="1440" height="3040" decoding="async"
+                 alt="Giao diện Modex Android Liquid Glass nền tối Catppuccin Mocha với thẻ công cụ và khung nhập kính mờ">
+            <img src="assets/screens/android_glass_chat_light.png" width="1440" height="3040" loading="lazy" decoding="async"
+                 alt="Giao diện Modex Android Liquid Glass nền sáng Catppuccin Latte sắc nét và tương phản rõ ràng">
           </figure>
           <div class="proof-copy">
-            <h3 data-i18n="f1.title">Tự bật ứng dụng đang chạy</h3>
-            <p data-i18n="f1.p1">Mỗi khi mở phiên hoặc agent vừa kết thúc lượt làm việc, Modex âm thầm rà cổng dev server thuộc đúng dự án và đẩy gọn thẻ Mở ngay phía trên khung nhập lệnh.</p>
-            <p data-i18n="f1.p2">Mọi địa chỉ localhost trong câu trả lời Markdown hay khối mã nội tuyến đều mở thẳng vào Preview Studio thay vì đá sang trình duyệt ngoài.</p>
+            <h3 data-i18n="f1.title">Liquid Glass Dark &amp; Light sắc nét</h3>
+            <p data-i18n="f1.p1">Thanh điều hướng, thẻ tin nhắn và khung nhập liệu kính mờ hòa cùng nền cực quang mềm ở cả Catppuccin Mocha tối lẫn Latte sáng, kèm thấu kính AGSL tinh chỉnh trên Android.</p>
+            <p data-i18n="f1.p2">Phân trang lịch sử lượt nén 3 tầng (compact history) và nạp lười Turn Activity giúp cuộn các phiên dài nhẹ tênh, không giật khựng khung hình.</p>
           </div>
         </article>
 
-        <!-- Proof 2: Tap-to-Inspect Mobile + Desktop 1280px pair -->
+        <!-- Proof 2: Computer Use v3 + Chrome Companion -->
         <article class="proof-row" data-reveal>
-          <figure class="proof-media proof-media--pair drift-frame">
-            <img src="assets/screens/preview_inspect_mobile.png" width="1440" height="3040" loading="lazy" decoding="async"
-                 alt="Chế độ Tap-to-Inspect trên khung hình Mobile 412px của Modex đang khoanh sáng phần tử ProductCard">
-            <img src="assets/screens/preview_inspect_desktop.png" width="1440" height="3040" loading="lazy" decoding="async"
-                 alt="Chế độ Tap-to-Inspect trên khung hình Desktop 1283px bốn cột của Modex vẫn giữ khung viền xanh chuẩn xác">
+          <figure class="proof-media proof-media--wide drift-frame">
+            <img src="assets/screens/desktop_glass_computer_use.png" width="1440" height="900" loading="lazy" decoding="async"
+                 alt="Modex Desktop Computer Use v3 hiển thị trực tiếp tab trình duyệt đang được điều khiển kèm viền báo chiếm quyền và nút Take Over, Panic Stop">
           </figure>
           <div class="proof-copy">
-            <h3 data-i18n="f2.title">Chạm soi đúng component</h3>
-            <p data-i18n="f2.p1">Bật Inspect ở cả giao diện Mobile 412px lẫn Desktop 1280px thu gọn. Chạm bất kỳ nút hay thẻ nào để khung Mocha Blue ôm sát phần tử và truy ra đúng tệp mã nguồn cùng số dòng.</p>
-            <p data-i18n="f2.p2">Cơ chế thăm dò một lượt hỗ trợ React Fiber, Vue, Svelte và thuộc tính data-source mà không gắn cầu nối JavaScript vào WebView.</p>
+            <h3 data-i18n="f2.title">Computer Use v3 &amp; Chrome Companion</h3>
+            <p data-i18n="f2.p1">Gắn thẻ @tab trực tiếp từ trình duyệt Chrome thật của bạn qua tiện ích mở rộng Zero-Trust không mở cổng debug TCP, xem luồng màn hình trực tiếp ngay trong buồng lái.</p>
+            <p data-i18n="f2.p2">Viền chiếm quyền rõ ràng, tự nhả quyền ngay khi xong lượt, kèm nút Take Over và Panic Stop tức thì để bạn luôn giữ quyền kiểm soát tối đa.</p>
           </div>
         </article>
 
-        <!-- Proof 3: Annotate + Unified Console & Network 4xx/5xx -->
+        <!-- Proof 3: Modex Desktop 3-column Chat + Hunk-level Diff -->
         <article class="proof-row" data-reveal>
-          <figure class="proof-media proof-media--single">
-            <img src="assets/screens/preview_annotate.png" width="1440" height="3040" loading="lazy" decoding="async"
-                 alt="Màn hình Annotate của Modex đính kèm khung chụp Desktop, thẻ ProductCard.tsx dòng 42, 2 sự cố mạng và ô nhập ghi chú hoặc giọng nói">
+          <figure class="proof-media proof-media--wide-stack">
+            <img src="assets/screens/desktop_glass_chat.png" width="1440" height="900" loading="lazy" decoding="async"
+                 alt="Modex Desktop 3 cột kính mờ hiển thị thanh sidebar dự án, cuộc trò chuyện mượt mà và khung xem tệp">
+            <img src="assets/screens/desktop_glass_diff.png" width="1440" height="900" loading="lazy" decoding="async"
+                 alt="Bảng Git Diff chế độ Unified trong Modex Desktop với nút Stage hunk, Discard và commit kèm DCO">
           </figure>
           <div class="proof-copy">
-            <h3 data-i18n="f3.title">Khoanh lỗi, nói và gửi thẳng</h3>
-            <p data-i18n="f3.p1">Vẽ trực tiếp lên khung hình chụp tĩnh, đọc ghi chú bằng giọng nói và kẹp kèm danh sách lỗi Console lẫn yêu cầu HTTP 4xx hoặc 5xx bắt ở tầng WebView gốc.</p>
-            <p data-i18n="f3.p2">Chuỗi truy vấn chứa token hay thông tin xác thực trong đường dẫn đều được lọc sạch trước khi hiển thị hoặc gửi vào ngữ cảnh agent.</p>
+            <h3 data-i18n="f3.title">Modex Desktop &amp; Git Diff từng hunk</h3>
+            <p data-i18n="f3.p1">Bộ cài Linux, macOS và Windows đã gói sẵn local host tự chạy ngầm ngay lần đầu mở app. Ghim phiên quan trọng, gập/mở danh sách dự án và chuyển host SSH/Relay không rời cửa sổ.</p>
+            <p data-i18n="f3.p2">Soi Git diff tô màu ngay bên phải, stage/discard từng hunk một chạm, để lại bình luận dòng và tạo commit kèm DCO (-s) sạch sẽ.</p>
           </div>
         </article>
 
-        <!-- Proof 4: Four Agent Runtimes + Active Preview Bar -->
+        <!-- Proof 4: Four Agent Runtimes + Horizon TUI -->
         <article class="proof-row" data-reveal>
-          <div class="proof-media proof-media--stack">
+          <div class="proof-media proof-media--wide-with-card">
             <figure class="proof-media__img">
-              <img src="assets/screens/preview_active_bar.png" width="1440" height="3040" loading="lazy" decoding="async"
-                   alt="Thanh Preview Active Bar trong màn hình chat Modex báo trạng thái Updated màu xanh lá sau khi agent hoàn thành chỉnh sửa">
+              <img src="assets/screens/tui_horizon_prompts.png" width="1280" height="760" loading="lazy" decoding="async"
+                   alt="Horizon TUI thuần Go của Modex với danh sách prompt nhảy nhanh Ctrl+G và thanh lệnh slash /computer">
             </figure>
             <div class="ui-runtime-card" data-ui aria-label="Mức độ hỗ trợ 4 agent trên Modex">
               <div class="ui-runtime-row">
@@ -555,53 +610,51 @@
           </div>
           <div class="proof-copy">
             <h3 data-i18n="f4.title">Bốn agent, ba màn hình đồng bộ</h3>
-            <p data-i18n="f4.p1">Máy chủ và dự án luôn trung lập. Đồng bộ giữa Android, Horizon TUI (/hosts, /checkpoints, /resume, Ctrl+F, /snip) và Modex Desktop 3 cột chuẩn Android kèm /snip đồng bộ.</p>
+            <p data-i18n="f4.p1">Máy chủ và dự án luôn trung lập. Chuyển mượt giữa Android, Horizon TUI thuần Go (/prompts nhảy toàn phiên bằng Ctrl+G, /computer status|stop|reload-ext, /snip) và Modex Desktop.</p>
             <p data-i18n="f4.p2">Mở từng cuộc trò chuyện với Codex, Claude Code, OpenCode hoặc Antigravity kèm streaming adaptive mượt mà, duyệt lệnh đồng nhất và chế độ Plan riêng biệt.</p>
           </div>
         </article>
 
-        <!-- Proof 5: Route Bar + Code Updated Reload Cue -->
+        <!-- Proof 5: Synced Theme Picker & Glass Settings -->
         <article class="proof-row" data-reveal>
           <figure class="proof-media proof-media--pair">
-            <img src="assets/screens/preview_route_bar.png" width="1440" height="3040" loading="lazy" decoding="async"
-                 alt="Thanh điều hướng Route bar trên Modex gồm nút Back, Forward, ô nhập đường dẫn và nhãn 2 sự cố">
-            <img src="assets/screens/preview_code_updated.png" width="1440" height="3040" loading="lazy" decoding="async"
-                 alt="Biểu ngữ Code updated màu xanh trên Preview Studio của Modex với nút Reload ngay lập tức">
+            <img src="assets/screens/android_theme_picker.png" width="1440" height="3040" loading="lazy" decoding="async"
+                 alt="Bảng chọn 19 bộ màu Sáng/Tối đồng bộ cùng 9 màu Accent trên Modex Android">
+            <img src="assets/screens/android_glass_settings.png" width="1440" height="3040" loading="lazy" decoding="async"
+                 alt="Màn hình Cài đặt Liquid Glass trên Modex Android hiển thị tùy chọn giao diện, thông báo và máy chủ">
           </figure>
           <div class="proof-copy">
-            <h3 data-i18n="f5.title">Điều hướng mượt, hoàn tác an toàn</h3>
-            <p data-i18n="f5.p1">Chạm vào đường dẫn trên thanh tiêu đề để mở gọn thanh Route bar có nút Tiến, Lùi theo lịch sử SPA và tự nhận cảnh báo khi agent vừa ghi xong mã mới.</p>
-            <p data-i18n="f5.p2">Trước mỗi lượt chạy, Modex tự chụp Checkpoint bằng kho Git độc lập để bạn soi diff và khôi phục nguyên trạng chỉ với một chạm.</p>
+            <h3 data-i18n="f5.title">19 theme đồng bộ, cài đặt gọn mắt</h3>
+            <p data-i18n="f5.p1">Chọn 19 bộ màu Sáng/Tối đạt chuẩn tương phản WCAG và 9 màu nhấn, đồng bộ tức thì giữa Android, TUI và Desktop thông qua ~/.config/modex/.</p>
+            <p data-i18n="f5.p2">Các thanh công cụ gọn gàng theo chuẩn DESIGN.md, nút nhấn mềm không viền và thông báo OS/in-app giúp thao tác một tay cực kỳ thoải mái.</p>
           </div>
         </article>
 
-        <!-- Proof 6: Custom Themes, System Dark/Light + Symmetric Right Session Drawer -->
+        <!-- Proof 6: Zero-Trust Safety Gates & Checkpoints -->
         <article class="proof-row" data-reveal>
-          <figure class="proof-media proof-media--pair">
-            <img src="assets/screens/theme_picker_sheet.png" width="1440" height="3040" loading="lazy" decoding="async"
-                 alt="Bảng chọn 19 bộ màu Sáng/Tối theo hệ thống kèm bảng màu Accent trên Modex">
-            <img src="assets/screens/right_session_drawer.png" width="1440" height="3040" loading="lazy" decoding="async"
-                 alt="Ngăn kéo phiên bên phải mở bằng vuốt trái từ lòng chat, thu gọn Mode và Context & Quota thuận tiện một tay">
+          <figure class="proof-media proof-media--single">
+            <img src="assets/screens/android_safety_gates.png" width="1440" height="3040" loading="lazy" decoding="async"
+                 alt="Thẻ cổng duyệt an toàn trên Modex Android dừng lệnh nhạy cảm để người dùng xem trước diff và xác nhận một chạm">
           </figure>
           <div class="proof-copy">
-            <h3 data-i18n="f6.title">19 theme đồng bộ, OS notify &amp; vuốt đối xứng</h3>
-            <p data-i18n="f6.p1">Chọn phong cách Vibe Code hay Kỹ thuật ngay khi mở, đồng bộ 19 theme Sáng/Tối, 9 accent và thông báo OS/in-app xuyên Android, TUI và Desktop qua ~/.config/modex/.</p>
-            <p data-i18n="f6.p2">Vuốt trái ngay từ lòng chat để mở Ngăn kéo phiên rộng toàn màn hình với Mode, Context &amp; Quota thu gọn sẵn và dải Hosts dễ chạm bằng ngón cái.</p>
+            <h3 data-i18n="f6.title">Cổng duyệt an toàn &amp; hoàn tác tức thì</h3>
+            <p data-i18n="f6.p1">Trước mỗi thay đổi nhạy cảm hoặc lệnh hệ thống, agent dừng chờ bạn xem diff và gật đầu một chạm ngay trên điện thoại hay máy tính.</p>
+            <p data-i18n="f6.p2">Mỗi lượt chạy được tự động chụp Checkpoint bằng kho Git độc lập để bạn so sánh thay đổi và khôi phục nguyên trạng an toàn bất cứ lúc nào.</p>
           </div>
         </article>
 
-        <!-- Proof 7: Native Windows Host, Zero-Downtime Reload & Multi-Agent Orchestrator -->
+        <!-- Proof 7: Liquid Glass Cloud Relay + Native Windows + Wave 3 -->
         <article class="proof-row" data-reveal>
-          <figure class="proof-media proof-media--pair">
-            <img src="assets/screens/host_reload_draining.png" width="1440" height="3040" loading="lazy" decoding="async"
-                 alt="Thẻ Host reload trong Host Settings của Modex Android hiển thị trạng thái Draining, phiên đang chạy và nút Cancel reload">
-            <img src="assets/screens/orchestrator_timeline.png" width="1440" height="3040" loading="lazy" decoding="async"
-                 alt="Dòng thời gian Multi-Agent Orchestrator trên Modex phối hợp Reviewer, Implementer và Deployer giữa Codex, Claude Code và OpenCode">
+          <figure class="proof-media proof-media--wide-stack">
+            <img src="assets/screens/relay_glass_dark.png" width="1280" height="800" loading="lazy" decoding="async"
+                 alt="Trang đăng nhập Modex Cloud Relay thiết kế Liquid Glass tối màu với hiệu ứng cực quang mềm và không JS ngoài">
+            <img src="assets/screens/relay_account_dark.png" width="1280" height="800" loading="lazy" decoding="async"
+                 alt="Trang quản lý thiết bị và khóa SSH trên Modex Cloud Relay phong cách Liquid Glass">
           </figure>
           <div class="proof-copy">
-            <h3 data-i18n="f7.title">Windows bản địa, Wave 3 Engine &amp; Orchestrator</h3>
-            <p data-i18n="f7.p1">Chạy modex-host trực tiếp trên Linux, macOS và Windows 10/11 (không cần WSL2). Kiến trúc Wave 3 tách riêng Engine và Gateway để modex service reload --gateway tráo nóng mà không rớt lượt chạy.</p>
-            <p data-i18n="f7.p2">Điều phối đa agent như hội thoại hạng nhất trên Android, Desktop và CLI/TUI với cổng duyệt rõ ràng, dòng thời gian từng bước và Git worktree cô lập.</p>
+            <h3 data-i18n="f7.title">Cloud Relay kính mờ &amp; Wave 3 Hot-Reload</h3>
+            <p data-i18n="f7.p1">Cổng Cloud Relay được thiết kế lại chuẩn Liquid Glass (không JS, CSP chặt, hỗ trợ tự động Sáng/Tối) giúp ghép nối thiết bị và thu hồi khóa SSH trong nháy mắt.</p>
+            <p data-i18n="f7.p2">Chạy modex-host native trên Linux, macOS và Windows 10/11 (không cần WSL2). Kiến trúc Wave 3 tách riêng Engine và Gateway để modex service reload --gateway tráo nóng mà không rớt lượt chạy.</p>
           </div>
         </article>
       </div>
@@ -654,7 +707,7 @@ modex service install --workspace ~/work/app</code></pre>
               <div class="ui-host-status">
                 <div class="ui-host-status__row">
                   <span class="ui-live-dot" aria-hidden="true"></span>
-                  <span>modex-host <span data-release-ver>v0.1.0-dev.129</span></span>
+                  <span>modex-host <span data-release-ver>v0.2.0-beta.1</span></span>
                   <span class="ui-host-status__meta" data-i18n="wfUi.s0Ready">modex doctor · 4 runtime sẵn sàng</span>
                 </div>
                 <div class="ui-host-status__icons">
@@ -753,17 +806,17 @@ modex service install --workspace ~/work/app</code></pre>
       <div class="cta__inner" data-reveal>
         <h2 id="cta-title" class="cta__heading" data-i18n="cta.heading">Thử Modex xuyên mọi thiết bị</h2>
         <p class="cta__sentence">
-          <span data-i18n="cta.sentencePrefix">Tải gói cài đặt xem trước</span>
-          <strong data-release-ver>v0.1.0-dev.129</strong>
+          <span data-i18n="cta.sentencePrefix">Tải gói cài đặt Public Beta</span>
+          <strong data-release-ver>v0.2.0-beta.1</strong>
           <span data-i18n="cta.sentenceSuffix">cho bộ cài Modex Desktop độc lập (Linux, macOS, Windows 10/11), Android 8.0+ APK và bộ cài host một dòng — mã nguồn mở trên GitHub.</span>
         </p>
         <div class="cta__platforms" data-ui>
-          <a class="cta-pill" href="https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.129" target="_blank" rel="noopener noreferrer" data-release-link data-i18n="cta.desktopPill">Modex Desktop · Linux / macOS / Windows</a>
-          <a class="cta-pill" href="https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.129" target="_blank" rel="noopener noreferrer" data-release-link data-i18n="cta.androidPill">Android 8.0+ · Signed APK</a>
-          <a class="cta-pill" href="https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.129" target="_blank" rel="noopener noreferrer" data-release-link data-i18n="cta.cliPill">CLI &amp; Headless Host</a>
+          <a class="cta-pill" href="https://github.com/warmdev17/modex/releases/tag/v0.2.0-beta.1" target="_blank" rel="noopener noreferrer" data-release-link data-i18n="cta.desktopPill">Modex Desktop · Linux / macOS / Windows</a>
+          <a class="cta-pill" href="https://github.com/warmdev17/modex/releases/tag/v0.2.0-beta.1" target="_blank" rel="noopener noreferrer" data-release-link data-i18n="cta.androidPill">Android 8.0+ · Signed APK</a>
+          <a class="cta-pill" href="https://github.com/warmdev17/modex/releases/tag/v0.2.0-beta.1" target="_blank" rel="noopener noreferrer" data-release-link data-i18n="cta.cliPill">CLI &amp; Headless Host</a>
         </div>
         <div class="cta__actions">
-          <a class="btn" href="https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.129" target="_blank" rel="noopener noreferrer" data-release-link data-i18n="cta.primary">Tải bản xem trước</a>
+          <a class="btn" href="https://github.com/warmdev17/modex/releases/tag/v0.2.0-beta.1" target="_blank" rel="noopener noreferrer" data-release-link data-i18n="cta.primary">Tải bản Beta</a>
           <a class="text-link" href="https://github.com/warmdev17/modex/blob/main/docs/install.md" target="_blank" rel="noopener noreferrer" data-i18n="cta.secondary">Xem hướng dẫn cài host</a>
         </div>
       </div>
@@ -782,7 +835,7 @@ modex service install --workspace ~/work/app</code></pre>
         <a href="https://github.com/warmdev17/modex/blob/main/docs/install.md" target="_blank" rel="noopener noreferrer" data-i18n="footer.install">Cài đặt</a>
         <a href="https://github.com/warmdev17/modex/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">AGPL-3.0</a>
       </nav>
-      <p class="footer__meta">2026 · <span data-release-ver>v0.1.0-dev.129</span></p>
+      <p class="footer__meta">2026 · <span data-release-ver>v0.2.0-beta.1</span></p>
     </div>
   </footer>
 
