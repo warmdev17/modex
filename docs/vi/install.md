@@ -2,7 +2,7 @@
 
 [English](../install.md) · **Tiếng Việt**
 
-Modex là phần mềm mã nguồn mở tự do theo giấy phép GNU AGPLv3 ([LICENSE](../../LICENSE)); thông báo mã nguồn bên thứ ba nằm trong `docs/licenses/`. Quy trình phát hành tạo các bản pre-release theo phiên bản (`v0.1.0-dev.*`).
+Modex là phần mềm mã nguồn mở tự do theo giấy phép GNU AGPLv3 ([LICENSE](../../LICENSE)); thông báo mã nguồn bên thứ ba nằm trong `docs/licenses/`. Quy trình phát hành tạo các bản Public Beta và pre-release theo phiên bản (`v0.2.0-beta.*`).
 
 ## Android
 
@@ -30,7 +30,7 @@ Hoặc tải về đọc trước / ghim phiên bản cụ thể:
 ```sh
 curl -fsSL https://modex.io.vn/install.sh -o install.sh
 less install.sh
-sh install.sh --version v0.1.0-dev.129
+sh install.sh --version v0.2.0-beta.1
 # Tùy chọn: --prefix /duong/dan/tuyet/doi/toi/bin
 
 modex doctor
@@ -53,7 +53,7 @@ modex service start
 modex service status
 ```
 
-Tùy chọn khi tải script chạy riêng: `-Version v0.1.0-dev.129`, `-Prefix C:\duong\dan` (cài file thực thi vào `C:\duong\dan\bin`), `-SkipPath`. Có thể tự build từ mã nguồn bằng `powershell -ExecutionPolicy Bypass -File scripts\build.ps1`.
+Tùy chọn khi tải script chạy riêng: `-Version v0.2.0-beta.1`, `-Prefix C:\duong\dan` (cài file thực thi vào `C:\duong\dan\bin`), `-SkipPath`. Có thể tự build từ mã nguồn bằng `powershell -ExecutionPolicy Bypass -File scripts\build.ps1`.
 
 - **Dịch vụ theo user (zero UAC):** Đăng ký Scheduled Task `\ModexHost` chạy `--service-watch` trong Win32 Job Object và lưu state riêng tại `%USERPROFILE%\.local\state\modex-phone` với NTFS DACL chủ sở hữu + `LockFileEx`. `modex service reload` xả phiên an toàn rồi tráo binary (`exit 75`).
 - **Windows OpenSSH Server:** Nếu tài khoản Windows nằm trong nhóm `Administrators`, OpenSSH đọc `%PROGRAMDATA%\ssh\administrators_authorized_keys` (trừ khi bạn bỏ block `Match Group administrators` trong `sshd_config`). Kết nối host Windows từ Android cần Modex `v0.1.0-dev.91` trở lên.

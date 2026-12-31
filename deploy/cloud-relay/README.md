@@ -2,7 +2,7 @@
 
 **English** · [Tiếng Việt](#tu-host-modex-cloud-relay)
 
-Production-ready templates for running `modex-cloud` behind automatic HTTPS with zero hardcoded secrets. `modex-cloud serve` enforces loopback-only binding on `--plain-listen` (`127.0.0.1` or `::1`), and requires `--listen=` (empty) when TLS terminates at a reverse proxy.
+Production-ready templates for running `modex-cloud` (featuring the zero-JS Liquid Glass web portal) behind automatic HTTPS with zero hardcoded secrets. `modex-cloud serve` enforces loopback-only binding on `--plain-listen` (`127.0.0.1` or `::1`), and requires `--listen=` (empty) when TLS terminates at a reverse proxy.
 
 ## Firewall & DNS
 

@@ -9,7 +9,7 @@ check-ins, and SFTP end-to-end encrypted between Android and `modex-host`.
 
 ## Architecture
 
-- **Control Plane + Edge POP (`cmd/modex-cloud`)**: Single Go binary supporting
+- **Control Plane + Edge POP (`cmd/modex-cloud`)**: Single Go binary with a zero-JS Liquid Glass web portal (`internal/cloud/web.go`, automatic Dark Mocha / Light Latte, strict CSP) supporting
   `--mode=all` (single VPS), `--mode=control`, and `--mode=edge` (additional
   regional POPs).
 - **Host Connector (`modex-host --relay`)**: Runs separately from

@@ -9,7 +9,7 @@ vẫn được **mã hóa đầu-cuối (E2E)** trực tiếp giữa Android và
 
 ## Kiến trúc
 
-- **Control Plane + Edge POP (`cmd/modex-cloud`):** Một binary Go duy nhất hỗ
+- **Control Plane + Edge POP (`cmd/modex-cloud`):** Một binary Go duy nhất kèm cổng web Liquid Glass không JS (`internal/cloud/web.go`, tự động Sáng/Tối, CSP chặt) hỗ
   trợ `--mode=all` (chạy trên 1 VPS), `--mode=control` và `--mode=edge` (bổ
   sung các điểm POP theo khu vực).
 - **Host Connector (`modex-host --relay`):** Tách tiến trình độc lập với

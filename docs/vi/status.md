@@ -2,7 +2,7 @@
 
 [English](../status.md) · **Tiếng Việt**
 
-Modex `v0.1.0-dev.129` là bản xem trước dành cho phát triển, chưa sẵn sàng cho production. Đợt phát hành gồm APK Android đã ký (`dev.modex`, Android 8.0 / API 26+), bộ cài `modex-desktop` đa hệ điều hành (Linux `.deb`/`.rpm`/`.tar.gz`, macOS `.dmg`, Windows NSIS `-setup.exe`), bộ ZIP Chrome Companion `v0.3.0` (CWS & unpacked), Horizon Surface TUI thuần Go (`modex`) và các binary host/relay (`modex-host`, `modex-cloud`).
+Modex `v0.2.0-beta.1` là bản Public Beta (bước đệm trước `v0.2.0` GA theo giấy phép AGPLv3). Đợt phát hành gồm APK Android đã ký (`dev.modex`, Android 8.0 / API 26+), bộ cài `modex-desktop` đa hệ điều hành (Linux `.deb`/`.rpm`/`.tar.gz`, macOS `.dmg`, Windows NSIS `-setup.exe`), bộ ZIP Chrome Companion `v0.3.0` (CWS & unpacked), Horizon Surface TUI thuần Go (`modex`), giao diện Liquid Glass Cloud Relay & trang giới thiệu (`modex.io.vn`), và các binary host/relay (`modex-host`, `modex-cloud`).
 
 | Hạng mục | Trạng thái hiện tại |
 | --- | --- |
