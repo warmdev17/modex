@@ -1,6 +1,7 @@
 package dev.modex
 
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CoroutineScope
@@ -33,6 +34,8 @@ internal class PromptDrafts(
     @Volatile private var revision = 0L
     @Volatile private var savedRevision = 0L
     var error by mutableStateOf("")
+        private set
+    var externalRevision by mutableLongStateOf(0L)
         private set
 
     private var drafts by mutableStateOf(load())
@@ -70,6 +73,16 @@ internal class PromptDrafts(
         }
     }
 
+    fun clearExternally(thread: String) {
+        update(thread, PromptDraft())
+        externalRevision++
+    }
+
+    fun restoreExternally(thread: String, draft: PromptDraft) {
+        update(thread, draft)
+        externalRevision++
+    }
+
     fun flush() {
         if (!writable || savedRevision == revision) return
         job?.cancel()
@@ -101,6 +114,7 @@ internal class PromptDrafts(
             }
         }
         writable = success
+        externalRevision++
         showResult(success)
     }
 

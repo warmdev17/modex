@@ -95,8 +95,9 @@ func TestResolveComputerUseStateDirAndWrapper(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read wrapper: %v", err)
 	}
-	if !strings.Contains(string(raw), sock) || !strings.HasSuffix(sock, filepath.Join("agent-chats", computeruse.BrowserBridgeSocketName)) {
-		t.Fatalf("wrapper %q missing expected socket path %q", string(raw), sock)
+	wantSock := computeruse.BrowserBridgeSocketPath(filepath.Join(tmp, "agent-chats"))
+	if !strings.Contains(string(raw), sock) || sock != wantSock {
+		t.Fatalf("wrapper %q missing expected socket path %q (want %q)", string(raw), sock, wantSock)
 	}
 }
 
@@ -125,7 +126,7 @@ func TestComputerInstallMCPCLI(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read codex config: %v", err)
 	}
-	wantSock := filepath.Join(stateDir, "agent-chats", computeruse.SocketFileName)
+	wantSock := computeruse.SocketPath(filepath.Join(stateDir, "agent-chats"))
 	if !strings.Contains(string(raw), "[mcp_servers.modex-computer]") || !strings.Contains(string(raw), strconv.Quote(wantSock)) {
 		t.Fatalf("unexpected codex config:\n%s", string(raw))
 	}

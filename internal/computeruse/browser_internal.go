@@ -67,9 +67,11 @@ type internalBrowser struct {
 	runtimeTmpDir string
 	width         int
 	height        int
-	onChange      func()
-	onTabOpened   func(childID, openerID, title, url string)
-	onTabClosed   func(tabID string)
+	onChange          func()
+	onTabOpened       func(childID, openerID, title, url string)
+	onTabClosed       func(tabID string)
+	onScreencastFrame func(tabID, b64Data string, width, height int)
+	onLoadEvent       func(tabID string)
 
 	cmd    *exec.Cmd
 	pgid   int
@@ -315,6 +317,56 @@ func internalBrowserEnv(runtimeTmpDir string) []string {
 
 func (b *internalBrowser) handleCDPEvent(sessionID, method string, params json.RawMessage) {
 	switch method {
+	case "Page.screencastFrame":
+		var p struct {
+			Data     string `json:"data"`
+			Metadata struct {
+				DeviceWidth  float64 `json:"deviceWidth"`
+				DeviceHeight float64 `json:"deviceHeight"`
+			} `json:"metadata"`
+			SessionID int `json:"sessionId"`
+		}
+		if json.Unmarshal(params, &p) != nil {
+			return
+		}
+		if p.SessionID > 0 && b.cdp != nil && sessionID != "" {
+			sid := sessionID
+			ackID := p.SessionID
+			go func() {
+				ackCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				defer cancel()
+				_, _ = b.cdp.Call(ackCtx, sid, "Page.screencastFrameAck", map[string]any{"sessionId": ackID})
+			}()
+		}
+		if p.Data == "" || b.onScreencastFrame == nil {
+			return
+		}
+		b.mu.Lock()
+		rawID := b.sessToTab[sessionID]
+		b.mu.Unlock()
+		if rawID == "" {
+			return
+		}
+		w := int(p.Metadata.DeviceWidth)
+		h := int(p.Metadata.DeviceHeight)
+		if w <= 0 {
+			w = b.width
+		}
+		if h <= 0 {
+			h = b.height
+		}
+		b.onScreencastFrame("int:"+rawID, p.Data, w, h)
+		return
+	case "Page.loadEventFired", "Page.domContentEventFired":
+		if b.onLoadEvent != nil {
+			b.mu.Lock()
+			rawID := b.sessToTab[sessionID]
+			b.mu.Unlock()
+			if rawID != "" {
+				b.onLoadEvent("int:" + rawID)
+			}
+		}
+		return
 	case "Target.targetCreated":
 		var p struct {
 			TargetInfo struct {
@@ -771,6 +823,31 @@ func (b *internalBrowser) CallCDP(ctx context.Context, tabID, method string, par
 		return nil, err
 	}
 	return b.cdp.Call(ctx, sid, method, params)
+}
+
+func (b *internalBrowser) StartScreencast(ctx context.Context, rawTabID string, quality, maxW, maxH int) error {
+	if quality <= 0 {
+		quality = DefaultStreamJPEGQuality
+	}
+	if maxW <= 0 {
+		maxW = 1280
+	}
+	if maxH <= 0 {
+		maxH = 720
+	}
+	_, err := b.CallCDP(ctx, rawTabID, "Page.startScreencast", map[string]any{
+		"format":        "jpeg",
+		"quality":       quality,
+		"maxWidth":      maxW,
+		"maxHeight":     maxH,
+		"everyNthFrame": 1,
+	})
+	return err
+}
+
+func (b *internalBrowser) StopScreencast(ctx context.Context, rawTabID string) error {
+	_, err := b.CallCDP(ctx, rawTabID, "Page.stopScreencast", map[string]any{})
+	return err
 }
 
 func (b *internalBrowser) Console(tabID string) []BrowserConsoleEntry {

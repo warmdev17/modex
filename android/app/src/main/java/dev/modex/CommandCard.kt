@@ -29,6 +29,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -138,7 +139,7 @@ internal fun LiveTurnActivityRow(
                 if (durationText != null) {
                     Text(
                         durationText,
-                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.sp),
                         color = palette.subtext.copy(alpha = 0.78f),
                         maxLines = 1,
                         softWrap = false,
@@ -176,7 +177,7 @@ internal fun LiveTurnActivityRow(
                 if (durationText != null) {
                     Text(
                         durationText,
-                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.sp),
                         color = palette.subtext.copy(alpha = 0.78f),
                         maxLines = 1,
                         softWrap = false,

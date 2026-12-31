@@ -1,17 +1,17 @@
-//go:build !windows
-
 package computeruse
 
 import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
 
 func TestStdioMCPOverUnixIPC(t *testing.T) {
-	dir := t.TempDir()
+	dir := filepath.Join(t.TempDir(), "state")
 	fb := &fakeBackend{ready: true}
 	mgr := NewManager(ManagerOptions{StateDir: dir, Backend: fb})
 	defer mgr.Close()
@@ -74,5 +74,29 @@ func TestStdioMCPOverUnixIPC(t *testing.T) {
 	}
 	if !blockedResp.Result.IsError || !strings.Contains(blockedResp.Result.Content[0].Text, "takeover_active") {
 		t.Fatalf("expected takeover_active error after request_takeover, got %+v", blockedResp.Result)
+	}
+}
+
+func TestShortUnixSocketPath(t *testing.T) {
+	shortDir := filepath.Join(filepath.VolumeName(os.TempDir())+string(filepath.Separator)+"m", "s")
+	if len(filepath.Join(shortDir, SocketFileName)) <= maxUnixSocketPathLen {
+		if got := SocketPath(shortDir); got != filepath.Join(shortDir, SocketFileName) {
+			t.Fatalf("expected direct short socket path, got %q", got)
+		}
+	}
+
+	longDir := filepath.Join(os.TempDir(), strings.Repeat("a", 120))
+	got := SocketPath(longDir)
+	if len(got) > maxUnixSocketPathLen {
+		t.Fatalf("expected shortened socket path <= %d bytes, got len=%d (%q)", maxUnixSocketPathLen, len(got), got)
+	}
+	if got != SocketPath(longDir) {
+		t.Fatalf("expected deterministic shortened socket path, got %q", got)
+	}
+	if gotBridge := BrowserBridgeSocketPath(longDir); len(gotBridge) > maxUnixSocketPathLen {
+		t.Fatalf("expected shortened bridge socket path <= %d bytes, got len=%d (%q)", maxUnixSocketPathLen, len(gotBridge), gotBridge)
+	}
+	if filepath.Dir(got) != filepath.Dir(BrowserBridgeSocketPath(longDir)) {
+		t.Fatalf("expected IPC and bridge sockets to share private short dir")
 	}
 }

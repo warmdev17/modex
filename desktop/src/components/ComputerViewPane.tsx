@@ -25,6 +25,8 @@ import {
   COMPUTER_QUICK_KEYS,
   isBrowserTabStreamable,
   mapClientPointToNorm,
+  normalizeExtensionTabCloseAction,
+  shouldShowBrowserTabCloseButton,
   type ComputerUseAction,
   type ComputerUseFrame,
   type ComputerUseInputRequest,
@@ -142,6 +144,7 @@ export function ComputerViewPane({
   const session = status?.session;
   const sessionState = session?.state ?? 'stopped';
   const isBrowserMode = viewSource === 'browser';
+  const extTabCloseAction = normalizeExtensionTabCloseAction(status?.config.extension_tab_close_action);
   const hasBrowserLive = Boolean(browser?.internal_running || (browser?.extension_connected && tabs.length > 0));
   const isLive = isBrowserMode ? hasBrowserLive : Boolean(session && sessionState !== 'stopped');
   const isTakeover = isBrowserMode ? Boolean(browserTakeover || sessionState === 'takeover') : sessionState === 'takeover';
@@ -319,19 +322,24 @@ export function ComputerViewPane({
                 <span className="mx-computer-tab-title" aria-label={`${browserBrandLabel(tab.brand, tab.source)}: ${tab.title || tab.url || tab.slug}`}>
                   {tab.title || tab.url || tab.slug}
                 </span>
-                {onCloseBrowserTab && (
-                  <button
-                    type="button"
-                    className="mx-computer-tab-close"
-                    aria-label={`Close ${tab.slug}`}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      void onCloseBrowserTab(tab.id);
-                    }}
-                  >
-                    <X size={11} />
-                  </button>
-                )}
+                {onCloseBrowserTab && shouldShowBrowserTabCloseButton(tab, extTabCloseAction) && (() => {
+                  const isDetach = tab.source === 'extension' && extTabCloseAction === 'detach';
+                  const closeLabel = `${isDetach ? t.computerTabStopSharing : t.computerTabClose} ${tab.slug}`;
+                  return (
+                    <button
+                      type="button"
+                      className="mx-computer-tab-close"
+                      aria-label={closeLabel}
+                      title={closeLabel}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void onCloseBrowserTab(tab.id);
+                      }}
+                    >
+                      <X size={11} />
+                    </button>
+                  );
+                })()}
               </div>
             );
           })}

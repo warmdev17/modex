@@ -1728,6 +1728,7 @@ private fun WorkspaceMainScaffold(
                 .windowInsetsPadding(WindowInsets.safeDrawing.union(WindowInsets.ime).only(WindowInsetsSides.Bottom)),
             onDockedHeightChanged = { composerHeightPx = it },
             dockedBannerSlot = effectiveCheckpointSlot,
+            draftExternalRevision = composer.promptDrafts?.externalRevision ?: 0L,
             prompt = prompt,
             onChange = promptActions.onUpdatePrompt,
             busy = chat.busy,

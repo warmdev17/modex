@@ -393,3 +393,27 @@ func TestTurnBrowserTrackerIgnoresProseAndPrunesStaleEntries(t *testing.T) {
 		t.Fatal("last browser thread ending must release Chrome")
 	}
 }
+
+func TestComputerReloadExtensionRPCOfflineAndStrict(t *testing.T) {
+	mgr := computeruse.NewManager(computeruse.ManagerOptions{StateDir: t.TempDir()})
+	defer mgr.Close()
+
+	// Strict JSON rejects unexpected params.
+	if _, err := handleComputerCommand(context.Background(), mgr, bridge.Command{
+		ID:     1,
+		Method: "computer/browser/reload_extension",
+		Params: json.RawMessage(`{"bogus":true}`),
+	}); err == nil {
+		t.Fatal("expected strict JSON rejection for unknown field")
+	}
+
+	// Valid call routes cleanly to ReloadBrowserExtension and surfaces offline error.
+	_, err := handleComputerCommand(context.Background(), mgr, bridge.Command{
+		ID:     2,
+		Method: "computer/browser/reload_extension",
+		Params: json.RawMessage(`{}`),
+	})
+	if err == nil || !strings.Contains(err.Error(), "browser_extension_offline") {
+		t.Fatalf("expected browser_extension_offline error, got %v", err)
+	}
+}

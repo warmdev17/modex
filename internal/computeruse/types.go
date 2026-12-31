@@ -1,6 +1,9 @@
 package computeruse
 
-import "errors"
+import (
+	"errors"
+	"strings"
+)
 
 const (
 	DefaultWidth             = 1280
@@ -8,7 +11,7 @@ const (
 	DefaultIdleTimeoutSec    = 900
 	DefaultMaxStepsPerTurn   = 60
 	DefaultRateLimitPerSec   = 6
-	DefaultStreamMaxFPS      = 6
+	DefaultStreamMaxFPS      = 10
 	DefaultStreamIdleFPS     = 1
 	DefaultStreamJPEGQuality = 68
 	DefaultMaxFrameBytes     = 153600 // 150 KiB
@@ -41,6 +44,11 @@ const (
 
 const (
 	ModeVirtualSandbox = "virtual_sandbox"
+)
+
+const (
+	ExtensionTabCloseActionDetach = "detach"
+	ExtensionTabCloseActionClose  = "close"
 )
 
 var (
@@ -77,6 +85,7 @@ type Config struct {
 	DomainDenylist           []string `json:"domain_denylist,omitempty"`
 	DomainAllowlist          []string `json:"domain_allowlist,omitempty"`
 	AutoTakeoverSensitive    bool     `json:"auto_takeover_sensitive"`
+	ExtensionTabCloseAction  string   `json:"extension_tab_close_action,omitempty"`
 }
 
 // ConfigPatch represents a partial update applied via computer/config/set.
@@ -97,6 +106,7 @@ type ConfigPatch struct {
 	DomainDenylist           *[]string `json:"domain_denylist,omitempty"`
 	DomainAllowlist          *[]string `json:"domain_allowlist,omitempty"`
 	AutoTakeoverSensitive    *bool     `json:"auto_takeover_sensitive,omitempty"`
+	ExtensionTabCloseAction  *string   `json:"extension_tab_close_action,omitempty"`
 }
 
 // DefaultConfig returns safe fail-closed defaults.
@@ -117,6 +127,7 @@ func DefaultConfig() Config {
 		BrowserExtensionEnabled:  true,
 		DomainDenylist:           DefaultDomainDenylist(),
 		AutoTakeoverSensitive:    true,
+		ExtensionTabCloseAction:  ExtensionTabCloseActionDetach,
 	}
 }
 
@@ -127,7 +138,7 @@ func (c Config) Normalize() Config {
 	c.IdleTimeoutSec = clampOrDefault(c.IdleTimeoutSec, DefaultIdleTimeoutSec, 60, 7200)
 	c.MaxStepsPerTurn = clampOrDefault(c.MaxStepsPerTurn, DefaultMaxStepsPerTurn, 1, 500)
 	c.RateLimitPerSec = clampOrDefault(c.RateLimitPerSec, DefaultRateLimitPerSec, 1, 30)
-	c.StreamMaxFPS = clampOrDefault(c.StreamMaxFPS, DefaultStreamMaxFPS, 1, 10)
+	c.StreamMaxFPS = clampOrDefault(c.StreamMaxFPS, DefaultStreamMaxFPS, 1, 15)
 	c.StreamIdleFPS = clampOrDefault(c.StreamIdleFPS, DefaultStreamIdleFPS, 1, 5)
 	if c.StreamIdleFPS > c.StreamMaxFPS {
 		c.StreamIdleFPS = c.StreamMaxFPS
@@ -136,6 +147,11 @@ func (c Config) Normalize() Config {
 	c.MaxFrameBytes = clampOrDefault(c.MaxFrameBytes, DefaultMaxFrameBytes, 32768, 524288)
 	c.DomainDenylist = NormalizeDomainPatterns(c.DomainDenylist)
 	c.DomainAllowlist = NormalizeDomainPatterns(c.DomainAllowlist)
+	if strings.ToLower(strings.TrimSpace(c.ExtensionTabCloseAction)) == ExtensionTabCloseActionClose {
+		c.ExtensionTabCloseAction = ExtensionTabCloseActionClose
+	} else {
+		c.ExtensionTabCloseAction = ExtensionTabCloseActionDetach
+	}
 	return c
 }
 
@@ -188,6 +204,9 @@ func (c Config) Apply(p ConfigPatch) Config {
 	}
 	if p.AutoTakeoverSensitive != nil {
 		c.AutoTakeoverSensitive = *p.AutoTakeoverSensitive
+	}
+	if p.ExtensionTabCloseAction != nil {
+		c.ExtensionTabCloseAction = *p.ExtensionTabCloseAction
 	}
 	return c.Normalize()
 }

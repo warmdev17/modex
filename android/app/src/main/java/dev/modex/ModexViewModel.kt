@@ -193,6 +193,7 @@ class ModexViewModel(application: Application, internal val storageName: String 
     val activeSubagentsCount: Int get() = sessions.activeSubagentsCount
     val steerSending: Boolean get() = steeringDrafts.values.any { it.thread == selected }
     internal val steeringDrafts = mutableStateMapOf<Long, SteeringDraft>()
+    internal val turnStartDrafts = mutableMapOf<Long, SteeringDraft>()
     var nextCursor by mutableStateOf<String?>(null); internal set
     internal var sessionStatus by mutableStateOf<SessionStatus?>(null); internal set
     var sessionStatusLoading by mutableStateOf(false); internal set
@@ -912,6 +913,7 @@ class ModexViewModel(application: Application, internal val storageName: String 
     fun closeBrowserTab(tabId: String) = computerState.closeBrowserTab(tabId)
     fun clearBrowserProfile() = computerState.clearBrowserProfile()
     fun connectBrowser(browserId: String) = computerState.connectBrowser(browserId)
+    fun reloadBrowserExtension() = computerState.reloadBrowserExtension()
     fun registerComputerMcp(agent: String, enabled: Boolean) = computerState.registerMcp(agent, enabled)
     fun setComputerViewSource(source: String, tabId: String = "") = computerState.setViewSource(source, tabId)
     fun pickBrowserElement(nx: Int, ny: Int, tabId: String = "") = computerState.pickBrowserElement(nx, ny, tabId)

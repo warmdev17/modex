@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/warmdev/modex/internal/computeruse"
+	"github.com/warmdev/modex/internal/hoststate"
 )
 
 const (
@@ -144,6 +145,9 @@ func runBrowserBridge(ctx context.Context, args []string, deps wrapperDeps) erro
 	}
 	if sockPath == "" {
 		return errors.New("browser bridge socket path is required")
+	}
+	if err := hoststate.ValidateUnixSocket(sockPath); err != nil {
+		return fmt.Errorf("validate browser bridge socket: %w", err)
 	}
 
 	var d net.Dialer

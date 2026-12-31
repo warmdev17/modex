@@ -796,4 +796,47 @@ class HostComputerTest {
         assertNull(ctrl.uiState.frame)
         assertEquals("", ctrl.uiState.error)
     }
+
+    @Test
+    fun extensionTabCloseActionConfigAndVisibility() {
+        assertEquals("detach", parseComputerConfig(JSONObject()).extensionTabCloseAction)
+        assertEquals("close", parseComputerConfig(JSONObject().put("extension_tab_close_action", " CLOSE ")).extensionTabCloseAction)
+        assertEquals("detach", parseComputerConfig(JSONObject().put("extension_tab_close_action", "unknown")).extensionTabCloseAction)
+
+        val unsharedExt = BrowserTab(id = "ext:1", source = "extension", slug = "ext-1", shared = false, attached = false)
+        val sharedExt = BrowserTab(id = "ext:2", source = "extension", slug = "ext-2", shared = true, attached = false)
+        val attachedExt = BrowserTab(id = "ext:3", source = "extension", slug = "ext-3", shared = false, attached = true)
+        val internalTab = BrowserTab(id = "int:1", source = "internal", slug = "int-1", shared = false, attached = false)
+
+        assertFalse(shouldShowBrowserTabCloseButton(unsharedExt, "detach"))
+        assertTrue(shouldShowBrowserTabCloseButton(sharedExt, "detach"))
+        assertTrue(shouldShowBrowserTabCloseButton(attachedExt, "detach"))
+        assertTrue(shouldShowBrowserTabCloseButton(internalTab, "detach"))
+
+        assertTrue(shouldShowBrowserTabCloseButton(unsharedExt, "close"))
+        assertTrue(shouldShowBrowserTabCloseButton(sharedExt, "close"))
+        assertTrue(shouldShowBrowserTabCloseButton(internalTab, "close"))
+    }
+
+    @Test
+    fun browserBatchKeywordAndReloadExtensionRpc() {
+        assertTrue(isComputerUseToolText("mcp__modex-computer__browser_batch"))
+        assertTrue("computer/browser/reload_extension" in COMPUTER_RPC_METHODS)
+
+        val requests = mutableListOf<String>()
+        val ctrl = ComputerUseController(
+            isConnected = { true },
+            isSupported = { true },
+            onRequest = { method, _, _ ->
+                requests.add(method)
+                42L
+            },
+        )
+        ctrl.reloadBrowserExtension()
+        assertEquals(listOf("computer/browser/reload_extension"), requests)
+        ctrl.applyResponse(42L, "computer/browser/reload_extension", JSONObject().put("result", JSONObject().put("ok", true)))
+        assertFalse(ctrl.uiState.busy)
+        assertEquals("", ctrl.uiState.error)
+        assertTrue(ctrl.uiState.browserConnectNotice.isNotBlank())
+    }
 }

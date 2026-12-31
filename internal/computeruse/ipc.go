@@ -2,20 +2,39 @@ package computeruse
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 )
 
 const SocketFileName = "computeruse.sock"
 
-// SocketPath returns the private local IPC socket path inside stateDir.
+const maxUnixSocketPathLen = 95
+
+func shortUnixSocketPath(stateDir, fileName string) string {
+	clean := filepath.Clean(strings.TrimSpace(stateDir))
+	if clean == "" || clean == "." {
+		return ""
+	}
+	candidate := filepath.Join(clean, fileName)
+	if len(candidate) <= maxUnixSocketPathLen {
+		return candidate
+	}
+	sum := sha256.Sum256([]byte(strings.ToLower(clean)))
+	return filepath.Join(os.TempDir(), "modex-"+hex.EncodeToString(sum[:6]), fileName)
+}
+
+// SocketPath returns the private local IPC socket path inside stateDir,
+// falling back to a short deterministic temp dir if candidate exceeds sun_path limits.
 func SocketPath(stateDir string) string {
 	if strings.TrimSpace(stateDir) == "" {
 		return ""
 	}
-	return filepath.Join(stateDir, SocketFileName)
+	return shortUnixSocketPath(stateDir, SocketFileName)
 }
 
 // IPCRequest is one line-delimited JSON RPC sent by modex __computer-mcp.
@@ -150,6 +169,7 @@ func (m *Manager) dispatchIPC(ctx context.Context, req IPCRequest) (any, error) 
 			IncludeScreenshot *bool  `json:"include_screenshot"`
 			FullText          bool   `json:"full_text"`
 			Selector          string `json:"selector"`
+			Diff              bool   `json:"diff"`
 		}{}
 		if err := decodeIPCParams(req.Params, &p); err != nil {
 			return nil, err
@@ -162,6 +182,7 @@ func (m *Manager) dispatchIPC(ctx context.Context, req IPCRequest) (any, error) 
 			IncludeScreenshot: incShot,
 			FullText:          p.FullText,
 			Selector:          p.Selector,
+			Diff:              p.Diff,
 		})
 	case "browser_click":
 		var p struct {
@@ -190,22 +211,62 @@ func (m *Manager) dispatchIPC(ctx context.Context, req IPCRequest) (any, error) 
 			if evt.OpenedTabID != "" {
 				targetTab = evt.OpenedTabID
 			}
-			if obs, oerr := m.ObserveBrowserTabWithOptions(ctx, targetTab, BrowserObserveOptions{IncludeScreenshot: false}); oerr == nil {
+			if obs, oerr := m.ObserveBrowserTabWithOptions(ctx, targetTab, BrowserObserveOptions{IncludeScreenshot: false, Diff: evt.OpenedTabID == ""}); oerr == nil {
 				out["snapshot"] = obs.Snapshot
 			}
 		}
 		return out, nil
 	case "browser_type":
 		var p struct {
-			TabID string `json:"tab_id"`
-			Ref   string `json:"ref"`
-			Text  string `json:"text"`
-			Clear bool   `json:"clear"`
+			TabID           string `json:"tab_id"`
+			Ref             string `json:"ref"`
+			Text            string `json:"text"`
+			Clear           bool   `json:"clear"`
+			Submit          bool   `json:"submit"`
+			IncludeSnapshot *bool  `json:"include_snapshot"`
 		}
 		if err := decodeIPCParams(req.Params, &p); err != nil {
 			return nil, err
 		}
-		return m.TypeBrowserTab(ctx, "agent", p.TabID, p.Ref, p.Text, p.Clear)
+		evt, err := m.TypeBrowserTabWithSubmit(ctx, "agent", p.TabID, p.Ref, p.Text, p.Clear, p.Submit)
+		if err != nil {
+			return nil, err
+		}
+		if !p.Submit {
+			return evt, nil
+		}
+		incSnap := true
+		if p.IncludeSnapshot != nil {
+			incSnap = *p.IncludeSnapshot
+		}
+		out := map[string]any{"event": evt}
+		if evt.OpenedTabID != "" {
+			out["opened_tab_id"] = evt.OpenedTabID
+		}
+		if incSnap {
+			targetTab := evt.SessionID
+			if evt.OpenedTabID != "" {
+				targetTab = evt.OpenedTabID
+			}
+			if obs, oerr := m.ObserveBrowserTabWithOptions(ctx, targetTab, BrowserObserveOptions{IncludeScreenshot: false, Diff: evt.OpenedTabID == ""}); oerr == nil {
+				out["snapshot"] = obs.Snapshot
+			}
+		}
+		return out, nil
+	case "browser_batch":
+		var p struct {
+			TabID           string             `json:"tab_id"`
+			Steps           []BrowserBatchStep `json:"steps"`
+			IncludeSnapshot *bool              `json:"include_snapshot"`
+		}
+		if err := decodeIPCParams(req.Params, &p); err != nil {
+			return nil, err
+		}
+		incSnap := true
+		if p.IncludeSnapshot != nil {
+			incSnap = *p.IncludeSnapshot
+		}
+		return m.BatchBrowserActions(ctx, "agent", p.TabID, p.Steps, incSnap)
 	case "browser_key":
 		var p struct {
 			TabID string `json:"tab_id"`
@@ -237,7 +298,7 @@ func (m *Manager) dispatchIPC(ctx context.Context, req IPCRequest) (any, error) 
 		}
 		out := map[string]any{"event": evt}
 		if incSnap {
-			if obs, oerr := m.ObserveBrowserTabWithOptions(ctx, evt.SessionID, BrowserObserveOptions{IncludeScreenshot: false}); oerr == nil {
+			if obs, oerr := m.ObserveBrowserTabWithOptions(ctx, evt.SessionID, BrowserObserveOptions{IncludeScreenshot: false, Diff: true}); oerr == nil {
 				out["snapshot"] = obs.Snapshot
 			}
 		}

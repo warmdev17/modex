@@ -136,6 +136,7 @@ internal fun HostSettings(
     onPanicStopComputer: ((Boolean) -> Unit)? = null,
     onClearBrowserProfile: (() -> Unit)? = null,
     onConnectBrowser: ((String) -> Unit)? = null,
+    onReloadBrowserExtension: (() -> Unit)? = null,
     onRegisterComputerMcp: ((String, Boolean) -> Unit)? = null,
     onPairComplete: ((String, Connection, ByteArray, Boolean) -> String?)? = null,
 ) {
@@ -668,6 +669,7 @@ internal fun HostSettings(
                     onPanicStop = onPanicStopComputer,
                     onClearBrowserProfile = onClearBrowserProfile ?: {},
                     onConnectBrowser = onConnectBrowser ?: {},
+                    onReloadBrowserExtension = onReloadBrowserExtension ?: {},
                     onRegisterMcp = onRegisterComputerMcp ?: { _, _ -> },
                 )
             }

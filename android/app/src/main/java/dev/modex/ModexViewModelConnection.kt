@@ -660,7 +660,7 @@ internal fun ModexViewModel.forgetImpl() {
             .edit { clear() }
     }
     pendingAutoSend = null
-    attachments.clear(); sentAttachmentPaths.clear(); steeringDrafts.clear(); modelChoices = emptyMap(); hostChoice = ModelChoice()
+    attachments.clear(); sentAttachmentPaths.clear(); steeringDrafts.clear(); turnStartDrafts.clear(); modelChoices = emptyMap(); hostChoice = ModelChoice()
     disconnectImpl(); transport = null; connected = false; connecting = false; projectCreating = false; reconnectAllowed = false; saveDirty = false; saveUrgent = false; saveJobUrgent = false; saveWriting = false; saveJobSeq++; saveJob?.cancel()
     historyCache.clear(); lastThread = ""; ownedThread = ""; loadedTurnActivities = emptyMap(); loadingTurnActivityKeys = emptySet(); turnActivityErrors = emptyMap(); turnActivityRequests.clear(); sessionPromptIndex = emptyList()
     saved.clear(); key?.fill(0); key = null; keyLoaded = false; savedConnection = null
@@ -708,7 +708,7 @@ internal fun ModexViewModel.clearJournalStateImpl(replacement: JournalState = Jo
     hostSnippetsError = ""
     antigravityTitleEventRequests.clear()
     queuedAnswerRequests.clear()
-    sentAttachmentPaths.clear(); steeringDrafts.clear()
+    sentAttachmentPaths.clear(); steeringDrafts.clear(); turnStartDrafts.clear()
     threadListLoading = false
     threadListStatus = ""
     lastThreadsRefreshedAtMs = 0L
@@ -865,6 +865,7 @@ internal fun ModexViewModel.connectInternalImpl(value: Connection, fromAutoRecon
                                     answeringDecisionIds = emptySet()
                                     sentAttachmentPaths.clear()
                                     steeringDrafts.clear()
+                                    turnStartDrafts.clear()
                                     planSending = false
                                     modeChanging = false
                                     goalUncertain = false

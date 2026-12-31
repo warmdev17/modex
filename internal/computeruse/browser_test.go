@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -147,8 +148,9 @@ func TestExtensionBridgeTabsConsoleCDPAndPanicDetach(t *testing.T) {
 	if err != nil || len(written) == 0 {
 		t.Fatalf("InstallExtensionNativeHost failed: written=%v err=%v", written, err)
 	}
-	if !strings.HasSuffix(sockPath, filepath.Join("agent-chats", BrowserBridgeSocketName)) {
-		t.Fatalf("unexpected sockPath: %q", sockPath)
+	expectedSock := BrowserBridgeSocketPath(filepath.Join(supDir, "agent-chats"))
+	if sockPath != expectedSock || len(sockPath) > maxUnixSocketPathLen {
+		t.Fatalf("unexpected sockPath: got %q (len=%d), want %q", sockPath, len(sockPath), expectedSock)
 	}
 	rawWrapper, err := os.ReadFile(wrapper)
 	if err != nil || !strings.Contains(string(rawWrapper), sockPath) {
@@ -1873,16 +1875,16 @@ func TestFastBrowserObserveFullTextSelectorAndAutoSnapshot(t *testing.T) {
 		if err := client.Call(ctx, "browser_scroll", map[string]any{"tab_id": "ext:70", "x": 500, "y": 500, "delta_y": 3}, &scrollOut); err != nil {
 			t.Fatalf("ipc browser_scroll: %v", err)
 		}
-		if snap, _ := scrollOut["snapshot"].(string); !strings.Contains(snap, "Article content ready") {
-			t.Fatalf("expected auto-snapshot on browser_scroll, got %#v", scrollOut)
+		if snap, _ := scrollOut["snapshot"].(string); !strings.Contains(snap, "Article content ready") && !strings.Contains(snap, "DELTA same URL") {
+			t.Fatalf("expected auto-snapshot or compact delta on browser_scroll, got %#v", scrollOut)
 		}
 
 		var clickOut map[string]any
 		if err := client.Call(ctx, "browser_click", map[string]any{"tab_id": "ext:70", "ref": "@e1"}, &clickOut); err != nil {
 			t.Fatalf("ipc browser_click: %v", err)
 		}
-		if snap, _ := clickOut["snapshot"].(string); !strings.Contains(snap, "Article content ready") {
-			t.Fatalf("expected auto-snapshot on browser_click, got %#v", clickOut)
+		if snap, _ := clickOut["snapshot"].(string); !strings.Contains(snap, "Article content ready") && !strings.Contains(snap, "DELTA same URL") {
+			t.Fatalf("expected auto-snapshot or compact delta on browser_click, got %#v", clickOut)
 		}
 		_ = cExt.Close()
 		<-done
@@ -1947,5 +1949,466 @@ func TestFastBrowserObserveFullTextSelectorAndAutoSnapshot(t *testing.T) {
 	}
 	if _, err := mgr.ObserveBrowserTabWithOptions(ctx, tabID, BrowserObserveOptions{Selector: "#missing-id"}); err == nil || !strings.Contains(err.Error(), "selector_not_found") {
 		t.Fatalf("expected selector_not_found for missing selector, got %v", err)
+	}
+}
+
+func TestCloseBrowserTabRespectsExtensionTabCloseAction(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix domain socket browser bridge is not used on Windows")
+	}
+	dir, err := os.MkdirTemp("/tmp", "mcu-close-action-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+
+	mgr := NewManager(ManagerOptions{StateDir: dir, Backend: &fakeBackend{ready: true}})
+	defer mgr.Close()
+	ctx := context.Background()
+	en := true
+	if _, err := mgr.UpdateConfig(ctx, ConfigPatch{Enabled: &en}); err != nil {
+		t.Fatalf("UpdateConfig: %v", err)
+	}
+
+	sock, err := mgr.StartBrowserBridge()
+	if err != nil {
+		t.Fatalf("StartBrowserBridge: %v", err)
+	}
+	cExt, err := net.Dial("unix", sock)
+	if err != nil {
+		t.Fatalf("dial bridge: %v", err)
+	}
+	defer cExt.Close()
+
+	enc := json.NewEncoder(cExt)
+	var mu sync.Mutex
+	var calls []string
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		dec := json.NewDecoder(cExt)
+		for {
+			var req map[string]any
+			if err := dec.Decode(&req); err != nil {
+				return
+			}
+			if req["type"] == "pong" {
+				continue
+			}
+			method, _ := req["method"].(string)
+			params, _ := req["params"].(map[string]any)
+			mu.Lock()
+			if method == "detach_tab" || method == "close_tab" {
+				calls = append(calls, fmt.Sprintf("%s:%v", method, params["tab_id"]))
+			}
+			mu.Unlock()
+			_ = enc.Encode(map[string]any{"id": req["id"], "result": map[string]any{"ok": true}})
+		}
+	}()
+
+	_ = enc.Encode(map[string]any{"type": "hello", "version": ExpectedExtensionVersion, "brand": "chrome"})
+	_ = enc.Encode(map[string]any{
+		"type": "tabs_snapshot",
+		"tabs": []map[string]any{
+			{"tab_id": 41, "title": "Docs", "url": "https://docs.test", "shared": true, "attached": true, "active": true},
+			{"tab_id": 42, "title": "Video", "url": "https://video.test", "shared": false, "attached": false, "active": false},
+		},
+	})
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if len(mgr.BrowserStatus(ctx).Tabs) == 2 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if got := len(mgr.BrowserStatus(ctx).Tabs); got != 2 {
+		t.Fatalf("expected 2 tabs synced, got %d", got)
+	}
+
+	// Default "detach" mode calls detach_tab and keeps the tab listed with Shared=false/Attached=false.
+	if err := mgr.CloseBrowserTab(ctx, "ext:41"); err != nil {
+		t.Fatalf("CloseBrowserTab detach ext:41: %v", err)
+	}
+	st := mgr.BrowserStatus(ctx)
+	if len(st.Tabs) != 2 {
+		t.Fatalf("expected 2 tabs retained in detach mode, got %d", len(st.Tabs))
+	}
+	for _, tab := range st.Tabs {
+		if tab.ID == "ext:41" && (tab.Shared || tab.Attached) {
+			t.Fatalf("expected ext:41 detached, got %+v", tab)
+		}
+	}
+
+	// Switching to "close" dispatches close_tab and synchronously drops ext:42 from BrowserStatus.
+	closeMode := ExtensionTabCloseActionClose
+	if _, err := mgr.UpdateConfig(ctx, ConfigPatch{ExtensionTabCloseAction: &closeMode}); err != nil {
+		t.Fatalf("UpdateConfig close: %v", err)
+	}
+	if err := mgr.CloseBrowserTab(ctx, "ext:42"); err != nil {
+		t.Fatalf("CloseBrowserTab close ext:42: %v", err)
+	}
+	st = mgr.BrowserStatus(ctx)
+	if len(st.Tabs) != 1 || st.Tabs[0].ID != "ext:41" {
+		t.Fatalf("expected only ext:41 remaining after close_tab, got %+v", st.Tabs)
+	}
+
+	mu.Lock()
+	gotCalls := append([]string(nil), calls...)
+	mu.Unlock()
+	if len(gotCalls) != 2 || gotCalls[0] != "detach_tab:41" || gotCalls[1] != "close_tab:42" {
+		t.Fatalf("unexpected extension RPC sequence: %v", gotCalls)
+	}
+
+	_ = cExt.Close()
+	<-done
+}
+
+func TestScreencastPushDedupGuardsAndReloadExtension(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix domain socket browser bridge is not used on Windows")
+	}
+	dir, err := os.MkdirTemp("/tmp", "mcu-sc-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+
+	mgr := NewManager(ManagerOptions{StateDir: dir, Backend: &fakeBackend{ready: true}})
+	defer mgr.Close()
+	ctx := context.Background()
+	en := true
+	_, _ = mgr.UpdateConfig(ctx, ConfigPatch{Enabled: &en})
+
+	sock, err := mgr.StartBrowserBridge()
+	if err != nil {
+		t.Fatalf("StartBrowserBridge: %v", err)
+	}
+	cExt, err := net.Dial("unix", sock)
+	if err != nil {
+		t.Fatalf("dial bridge: %v", err)
+	}
+	defer cExt.Close()
+
+	enc := json.NewEncoder(cExt)
+	var mu sync.Mutex
+	var methods []string
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		dec := json.NewDecoder(cExt)
+		for {
+			var req map[string]any
+			if err := dec.Decode(&req); err != nil {
+				return
+			}
+			if req["type"] == "pong" {
+				continue
+			}
+			m, _ := req["method"].(string)
+			mu.Lock()
+			methods = append(methods, m)
+			mu.Unlock()
+			_ = enc.Encode(map[string]any{"id": req["id"], "result": map[string]any{"ok": true}})
+		}
+	}()
+
+	_ = enc.Encode(map[string]any{"type": "hello", "version": ExpectedExtensionVersion, "brand": "chrome"})
+	_ = enc.Encode(map[string]any{
+		"type": "tabs_snapshot",
+		"tabs": []map[string]any{
+			{"tab_id": 77, "title": "Live", "url": "https://live.test", "shared": true, "attached": true, "active": true},
+		},
+	})
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if len(mgr.BrowserStatus(ctx).Tabs) == 1 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	var buf bytes.Buffer
+	img := image.NewRGBA(image.Rect(0, 0, 16, 16))
+	_ = jpeg.Encode(&buf, img, &jpeg.Options{Quality: 70})
+	b64 := base64.StdEncoding.EncodeToString(buf.Bytes())
+
+	// Guard: viewerCount == 0 ignores pushed screencast frames.
+	mgr.mu.Lock()
+	mgr.viewSource = ViewSourceBrowser
+	mgr.activeTabID = "ext:77"
+	mgr.viewerCount = 0
+	mgr.mu.Unlock()
+	mgr.handleScreencastFrame("ext:77", b64, 16, 16)
+	mgr.mu.Lock()
+	if mgr.lastFrame != nil {
+		mgr.mu.Unlock()
+		t.Fatal("expected screencast frame ignored when viewerCount==0")
+	}
+	mgr.viewerCount = 1
+	mgr.mu.Unlock()
+
+	// Active viewer accepts pushed frame with passthrough base64 and deduplicates repeats.
+	mgr.handleScreencastFrame("ext:77", b64, 16, 16)
+	mgr.mu.Lock()
+	f1 := mgr.lastFrame
+	mgr.mu.Unlock()
+	if f1 == nil || f1.DataBase64 != b64 || f1.Seq != 1 {
+		t.Fatalf("expected passthrough screencast frame seq=1, got %+v", f1)
+	}
+	mgr.handleScreencastFrame("ext:77", b64, 16, 16)
+	mgr.mu.Lock()
+	seqAfterDup := mgr.frameSeq
+	mgr.mu.Unlock()
+	if seqAfterDup != 1 {
+		t.Fatalf("expected duplicate screencast frame deduplicated, seq=%d", seqAfterDup)
+	}
+
+	// Frozen / paused guards reject frames.
+	mgr.mu.Lock()
+	mgr.browserFrozen = true
+	mgr.mu.Unlock()
+	var buf2 bytes.Buffer
+	img2 := image.NewRGBA(image.Rect(0, 0, 24, 24))
+	_ = jpeg.Encode(&buf2, img2, &jpeg.Options{Quality: 70})
+	b64_2 := base64.StdEncoding.EncodeToString(buf2.Bytes())
+	mgr.handleScreencastFrame("ext:77", b64_2, 24, 24)
+	mgr.mu.Lock()
+	seqFrozen := mgr.frameSeq
+	mgr.mu.Unlock()
+	if seqFrozen != 1 {
+		t.Fatalf("expected frozen state to drop screencast frame, seq=%d", seqFrozen)
+	}
+
+	// ReloadBrowserExtension dispatches reload_extension over bridge.
+	if err := mgr.ReloadBrowserExtension(ctx); err != nil {
+		t.Fatalf("ReloadBrowserExtension: %v", err)
+	}
+	mu.Lock()
+	gotMethods := append([]string(nil), methods...)
+	mu.Unlock()
+	foundReload := false
+	for _, m := range gotMethods {
+		if m == "reload_extension" {
+			foundReload = true
+		}
+	}
+	if !foundReload {
+		t.Fatalf("expected reload_extension dispatched, got %v", gotMethods)
+	}
+
+	_ = cExt.Close()
+	<-done
+}
+
+func TestComputeBrowserSnapshotDelta(t *testing.T) {
+	url := "https://example.test/docs"
+	prev := "Title: Docs\nURL: https://example.test/docs\nViewport: 1280x720\nScroll: top\nInteractive elements:\n  @e1 [link] \"Home\" (10,10)\n  @e2 [button] \"Save\" (20,20)\n\nVisible text excerpt:\nAlpha line\nBeta line\nGamma line\nDelta line\nEpsilon line\nZeta line\n"
+	sameElems := "Title: Docs\nURL: https://example.test/docs\nViewport: 1280x720\nScroll: y=200/800 (25%)\nInteractive elements:\n  @e1 [link] \"Home\" (10,10)\n  @e2 [button] \"Save\" (20,20)\n\nVisible text excerpt:\nAlpha line\nBeta line\nGamma line\nDelta line\nEpsilon line\nNew tail line\n"
+
+	delta, ok := computeBrowserSnapshotDelta(url, prev, url, sameElems)
+	if !ok {
+		t.Fatal("expected delta when URL and elements are unchanged")
+	}
+	if !strings.Contains(delta, "[DELTA same URL — interactive @eN elements unchanged]") || !strings.Contains(delta, "New tail line") {
+		t.Fatalf("unexpected same-elem delta:\n%s", delta)
+	}
+	if strings.Contains(delta, "Alpha line") {
+		t.Fatalf("expected unchanged text lines omitted in delta:\n%s", delta)
+	}
+
+	changedElems := "Title: Docs\nURL: https://example.test/docs\nViewport: 1280x720\nScroll: y=200/800 (25%)\nInteractive elements:\n  @e1 [link] \"Home\" (10,10)\n  @e2 [button] \"Saved!\" (20,20)\n\nVisible text excerpt:\nAlpha line\nBeta line\nGamma line\nDelta line\nEpsilon line\nZeta line\n"
+	delta2, ok2 := computeBrowserSnapshotDelta(url, prev, url, changedElems)
+	if !ok2 || !strings.Contains(delta2, "@e2 [button] \"Saved!\"") || !strings.Contains(delta2, "(page text unchanged)") {
+		t.Fatalf("expected full fresh elements block + unchanged text marker, ok=%v:\n%s", ok2, delta2)
+	}
+
+	// URL change must always return full snapshot with ok=false.
+	full, ok3 := computeBrowserSnapshotDelta(url, prev, "https://example.test/other", changedElems)
+	if ok3 || full != changedElems {
+		t.Fatalf("expected full snapshot on URL change, ok=%v", ok3)
+	}
+}
+
+func TestTypeSubmitAndBatchBrowserActions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix domain socket browser bridge is not used on Windows")
+	}
+	dir, err := os.MkdirTemp("/tmp", "mcu-batch-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+
+	mgr := NewManager(ManagerOptions{StateDir: dir, Backend: &fakeBackend{ready: true}})
+	defer mgr.Close()
+	ctx := context.Background()
+	en := true
+	_, _ = mgr.UpdateConfig(ctx, ConfigPatch{Enabled: &en})
+
+	sock, err := mgr.StartBrowserBridge()
+	if err != nil {
+		t.Fatalf("StartBrowserBridge: %v", err)
+	}
+	cExt, err := net.Dial("unix", sock)
+	if err != nil {
+		t.Fatalf("dial bridge: %v", err)
+	}
+	defer cExt.Close()
+
+	enc := json.NewEncoder(cExt)
+	var mu sync.Mutex
+	var inserted []string
+	var pressedKeys []string
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		dec := json.NewDecoder(cExt)
+		for {
+			var req map[string]any
+			if err := dec.Decode(&req); err != nil {
+				return
+			}
+			if req["type"] == "pong" {
+				continue
+			}
+			params, _ := req["params"].(map[string]any)
+			cdpMethod, _ := params["method"].(string)
+			cdpParams, _ := params["params"].(map[string]any)
+			switch cdpMethod {
+			case "Input.insertText":
+				mu.Lock()
+				inserted = append(inserted, fmt.Sprint(cdpParams["text"]))
+				mu.Unlock()
+				_ = enc.Encode(map[string]any{"id": req["id"], "result": map[string]any{}})
+			case "Input.dispatchKeyEvent":
+				if cdpParams["type"] == "keyDown" {
+					mu.Lock()
+					pressedKeys = append(pressedKeys, fmt.Sprint(cdpParams["key"]))
+					mu.Unlock()
+				}
+				_ = enc.Encode(map[string]any{"id": req["id"], "result": map[string]any{}})
+			case "Runtime.evaluate":
+				expr, _ := cdpParams["expression"].(string)
+				switch {
+				case strings.Contains(expr, "deepElementFromPoint"):
+					_ = enc.Encode(map[string]any{"id": req["id"], "result": map[string]any{"result": map[string]any{"value": map[string]any{"sensitive": false}}}})
+				case strings.Contains(expr, "innerWidth") && strings.Contains(expr, "w:"):
+					_ = enc.Encode(map[string]any{"id": req["id"], "result": map[string]any{"result": map[string]any{"value": map[string]any{"w": 1280, "h": 720}}}})
+				case strings.Contains(expr, "textLen"):
+					_ = enc.Encode(map[string]any{"id": req["id"], "result": map[string]any{"result": map[string]any{"value": map[string]any{"state": "complete", "url": "https://batch.test", "title": "Batch", "textLen": 50}}}})
+				case strings.Contains(expr, "matchText") || strings.Contains(expr, "readyWant"):
+					_ = enc.Encode(map[string]any{"id": req["id"], "result": map[string]any{"result": map[string]any{"value": map[string]any{"ok": true, "url": "https://batch.test", "title": "Batch", "state": "complete"}}}})
+				default:
+					_ = enc.Encode(map[string]any{"id": req["id"], "result": map[string]any{"result": map[string]any{"value": map[string]any{"title": "Batch", "url": "https://batch.test", "width": 1280, "height": 720, "text": "Search results ready", "elements": []map[string]any{}}}}})
+				}
+			default:
+				_ = enc.Encode(map[string]any{"id": req["id"], "result": map[string]any{}})
+			}
+		}
+	}()
+
+	_ = enc.Encode(map[string]any{"type": "hello", "version": ExpectedExtensionVersion, "brand": "chrome"})
+	_ = enc.Encode(map[string]any{
+		"type": "tabs_snapshot",
+		"tabs": []map[string]any{
+			{"tab_id": 88, "title": "Batch", "url": "https://batch.test", "shared": true, "attached": true, "active": true},
+		},
+	})
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if len(mgr.BrowserStatus(ctx).Tabs) == 1 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	// Happy path batch: type with submit=true + key + wait, returning 1 final snapshot.
+	res, err := mgr.BatchBrowserActions(ctx, "agent", "ext:88", []BrowserBatchStep{
+		{Action: "type", Text: "modex fast", Submit: true},
+		{Action: "key", Keys: "Escape"},
+		{Action: "wait", ReadyState: "complete", TimeoutMs: 500},
+	}, true)
+	if err != nil {
+		t.Fatalf("BatchBrowserActions: %v", err)
+	}
+	if res.CompletedSteps != 3 || res.FailedStep != 0 || !strings.Contains(res.Snapshot, "Search results ready") {
+		t.Fatalf("unexpected batch result: %+v", res)
+	}
+	mu.Lock()
+	gotIns := append([]string(nil), inserted...)
+	gotKeys := append([]string(nil), pressedKeys...)
+	mu.Unlock()
+	if len(gotIns) != 1 || gotIns[0] != "modex fast" {
+		t.Fatalf("expected inserted text 'modex fast', got %v", gotIns)
+	}
+	if len(gotKeys) < 2 || gotKeys[0] != "Enter" || gotKeys[1] != "Escape" {
+		t.Fatalf("expected Enter then Escape keys, got %v", gotKeys)
+	}
+
+	// Unsupported step aborts cleanly with FailedStep=2 and CompletedSteps=1.
+	badRes, err := mgr.BatchBrowserActions(ctx, "agent", "ext:88", []BrowserBatchStep{
+		{Action: "key", Keys: "Tab"},
+		{Action: "bogus"},
+		{Action: "key", Keys: "Enter"},
+	}, false)
+	if err != nil {
+		t.Fatalf("BatchBrowserActions bad step returned fatal err: %v", err)
+	}
+	if badRes.CompletedSteps != 1 || badRes.FailedStep != 2 || badRes.Error == "" {
+		t.Fatalf("expected abort at step 2, got %+v", badRes)
+	}
+
+	_ = cExt.Close()
+	<-done
+}
+
+type spaSettleCaller struct {
+	mu    sync.Mutex
+	calls int
+}
+
+func (c *spaSettleCaller) CallCDP(_ context.Context, _, method string, params any) (json.RawMessage, error) {
+	if method != "Runtime.evaluate" {
+		return json.RawMessage(`{}`), nil
+	}
+	pm, _ := params.(map[string]any)
+	expr, _ := pm["expression"].(string)
+	if !strings.Contains(expr, "document.body.innerText") {
+		return nil, fmt.Errorf("expected cdpReadPageState to measure innerText, got expression: %s", expr)
+	}
+	c.mu.Lock()
+	c.calls++
+	n := c.calls
+	c.mu.Unlock()
+	if n <= 2 {
+		return json.RawMessage(`{"result":{"value":{"state":"complete","url":"https://spa.test/watch","title":"","textLen":0}}}`), nil
+	}
+	return json.RawMessage(`{"result":{"value":{"state":"complete","url":"https://spa.test/watch","title":"Loaded SPA","textLen":250}}}`), nil
+}
+
+func TestSPASettleAndSnapshotFilterScriptText(t *testing.T) {
+	js := buildBrowserSnapshotJS(BrowserObserveOptions{})
+	if !strings.Contains(js, "const cleanElementText = (el) =>") {
+		t.Fatal("expected cleanElementText helper in buildBrowserSnapshotJS")
+	}
+	if strings.Contains(js, "(node.textContent || '').replace") {
+		t.Fatal("expected pieces.length===0 fallback to avoid raw node.textContent")
+	}
+	if !strings.Contains(js, "typeof node.innerText === 'string' ? node.innerText : ''") {
+		t.Fatal("expected pieces.length===0 fallback to use node.innerText")
+	}
+
+	caller := &spaSettleCaller{}
+	start := time.Now()
+	cdpSettleAfterActionWithWake(context.Background(), caller, "ext:1", "https://prev.test/", 900*time.Millisecond, true, nil)
+	elapsed := time.Since(start)
+	caller.mu.Lock()
+	calls := caller.calls
+	caller.mu.Unlock()
+	if calls < 3 {
+		t.Fatalf("expected cdpSettleAfterActionWithWake to keep polling past blank SPA shell, got calls=%d", calls)
+	}
+	if elapsed < 80*time.Millisecond {
+		t.Fatalf("expected settle to wait past blank shell polls, elapsed=%v", elapsed)
 	}
 }

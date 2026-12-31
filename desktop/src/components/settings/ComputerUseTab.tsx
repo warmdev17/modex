@@ -91,7 +91,24 @@ export function ComputerUseTab({
   };
 
   const [connectingBrowserId, setConnectingBrowserId] = useState('');
+  const [reloadingExtension, setReloadingExtension] = useState(false);
   const [registeringAgent, setRegisteringAgent] = useState('');
+
+  const handleReloadExtension = async () => {
+    if (!client || !connected || !computerSupported) return;
+    setReloadingExtension(true);
+    try {
+      await client.call('computer/browser/reload_extension', {});
+      onToast(t.computerExtReloadedToast);
+      window.setTimeout(() => {
+        void load();
+      }, 1200);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), true);
+    } finally {
+      setReloadingExtension(false);
+    }
+  };
 
   const parseDomainListInput = (raw: string): string[] =>
     raw
@@ -453,6 +470,19 @@ export function ComputerUseTab({
               .replace('{want}', status.browser.expected_extension_version || '?')}
           </div>
         )}
+        {status?.browser?.extension_connected && (
+          <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+            <button
+              type="button"
+              className="mx-btn mx-btn-sm"
+              disabled={!connected || reloadingExtension}
+              onClick={() => void handleReloadExtension()}
+            >
+              <RefreshCw size={13} />
+              <span>{t.computerExtReloadBtn}</span>
+            </button>
+          </div>
+        )}
       </div>
 
       <div className="mx-settings-card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
@@ -473,6 +503,31 @@ export function ComputerUseTab({
           >
             <span className="mx-switch-thumb" />
           </button>
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+          <div>
+            <div style={{ fontSize: 13, fontWeight: 500 }}>{t.computerExtTabCloseLabel}</div>
+            <div style={{ fontSize: 12, color: 'var(--mx-subtext)' }}>{t.computerExtTabCloseHint}</div>
+          </div>
+          <div className="mx-seg" role="group" aria-label={t.computerExtTabCloseLabel}>
+            {(['detach', 'close'] as const).map((mode) => {
+              const active = (cfg?.extension_tab_close_action ?? 'detach') === mode;
+              return (
+                <button
+                  key={mode}
+                  type="button"
+                  aria-pressed={active}
+                  className={`mx-seg-item${active ? ' active' : ''}`}
+                  disabled={!cfg || saving || !connected}
+                  onClick={() => {
+                    if (!active) void applyPatch({ extension_tab_close_action: mode });
+                  }}
+                >
+                  {mode === 'detach' ? t.computerExtTabCloseDetach : t.computerExtTabCloseClose}
+                </button>
+              );
+            })}
+          </div>
         </div>
         <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
           <span style={{ color: 'var(--mx-subtext)' }}>{t.computerDenylistLabel}</span>

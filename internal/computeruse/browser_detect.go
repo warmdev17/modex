@@ -238,7 +238,7 @@ func DetectInstalledBrowsers(connectedBrands map[string]int, tabsByBrand map[str
 		if dir, err := nativeMessagingHostDirForBrowser(spec.id); err == nil {
 			manifestPath := filepath.Join(dir, NativeMessagingHostName+".json")
 			if st, statErr := os.Stat(manifestPath); statErr == nil && !st.IsDir() {
-				manifestInstalled = true
+				manifestInstalled = runtime.GOOS != "windows" || hasWindowsNativeMessagingManifest(spec.id, manifestPath)
 			}
 		}
 		out = append(out, InstalledBrowser{
@@ -316,13 +316,16 @@ func InstallExtensionNativeHost(stateDir, modexExe, extID, browserID string) (wr
 	if len(written) == 0 {
 		return wrapperPath, sockPath, nil, errors.New("failed to write any NativeMessagingHosts manifest")
 	}
+	if err := registerWindowsNativeMessagingManifest(browserID, written[0]); err != nil {
+		return wrapperPath, sockPath, written, err
+	}
 	return wrapperPath, sockPath, written, nil
 }
 
 func writeBrowserBridgeWrapperFile(wrapperDir, modexExe, sockPath string) (string, error) {
 	if runtime.GOOS == "windows" {
 		p := filepath.Join(wrapperDir, "modex-browser-bridge.cmd")
-		content := fmt.Sprintf("@echo off\r\n\"%s\" __browser-bridge --socket \"%s\"\r\n", modexExe, sockPath)
+		content := fmt.Sprintf("@echo off\r\n\"%s\" __browser-bridge --socket \"%s\" %%*\r\n", modexExe, sockPath)
 		return p, os.WriteFile(p, []byte(content), 0o700)
 	}
 	p := filepath.Join(wrapperDir, "modex-browser-bridge.sh")

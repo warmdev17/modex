@@ -201,6 +201,13 @@ internal class ComputerUseController(
         uiState = uiState.copy(busy = true, error = "", mcpRegisterNotice = "")
     }
 
+    fun reloadBrowserExtension() {
+        if (!isConnected() || !isSupported()) return
+        val id = onRequest("computer/browser/reload_extension", JSONObject(), "computer") ?: return
+        pending[id] = "computer/browser/reload_extension"
+        uiState = uiState.copy(busy = true, error = "", browserConnectNotice = "")
+    }
+
     fun setViewSource(source: String, tabId: String = "") {
         if (!isConnected() || !isSupported()) return
         val params = JSONObject().put("source", source).apply {
@@ -417,6 +424,16 @@ internal class ComputerUseController(
                     pickingElement = false,
                     error = "",
                     pickedElements = if (el != null) upsertPickedElement(el) else uiState.pickedElements,
+                )
+            }
+            "computer/browser/reload_extension" -> {
+                uiState = uiState.copy(
+                    busy = false,
+                    error = "",
+                    browserConnectNotice = trNow(
+                        "Reloading Chrome Companion extension…",
+                        "Đang tải lại extension Chrome Companion…",
+                    ),
                 )
             }
             "computer/mcp/register" -> {

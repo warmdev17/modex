@@ -96,6 +96,12 @@ internal class ComposerTextSync(initialText: String, initialSelection: TextRange
         while (pendingEchoes.size > 32) pendingEchoes.removeFirst()
     }
 
+    fun applyExternal(externalPrompt: String) {
+        pendingEchoes.clear()
+        lastText = externalPrompt
+        lastSelection = TextRange(externalPrompt.length)
+    }
+
     fun shouldApplyExternal(externalPrompt: String, currentFieldText: String): Boolean {
         if (externalPrompt == currentFieldText) {
             pendingEchoes.clear()
@@ -278,6 +284,7 @@ internal fun PromptComposer(
     onDispatchNextFollowUp: (() -> Unit)? = null,
     onDockedHeightChanged: ((Int) -> Unit)? = null,
     dockedBannerSlot: (@Composable () -> Unit)? = null,
+    draftExternalRevision: Long = 0L,
     onSend: (String) -> Boolean,
 ) {
     val palette = LocalModexPalette.current
@@ -311,8 +318,18 @@ internal fun PromptComposer(
     var manualReferences by remember(draftKey) { mutableStateOf(false) }
     var voiceNotice by remember(draftKey) { mutableStateOf("") }
 
-    LaunchedEffect(prompt, draftKey) {
-        if (textSync.shouldApplyExternal(prompt, textState.text.toString())) {
+    var lastExternalRevision by remember(draftKey) { mutableLongStateOf(draftExternalRevision) }
+    LaunchedEffect(prompt, draftKey, draftExternalRevision) {
+        val forcedExternal = draftExternalRevision != lastExternalRevision
+        lastExternalRevision = draftExternalRevision
+        val current = textState.text.toString()
+        val apply = if (forcedExternal) {
+            textSync.applyExternal(prompt)
+            current != prompt
+        } else {
+            textSync.shouldApplyExternal(prompt, current)
+        }
+        if (apply) {
             textState.edit {
                 replace(0, length, prompt)
                 selection = TextRange(prompt.length)
@@ -1026,6 +1043,7 @@ internal fun PromptComposer(
                 Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
                     BasicTextField(
                         state = textState,
+                        readOnly = steerSending,
                         onTextLayout = { getResult -> textLayout = getResult() },
                         textStyle = MaterialTheme.typography.bodyLarge.copy(color = palette.text),
                         cursorBrush = SolidColor(if (isPlanMode) palette.planAccent else palette.accent),

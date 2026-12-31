@@ -26,6 +26,7 @@ var computerToolKeywords = []string{
 	"browser_observe",
 	"browser_click",
 	"browser_type",
+	"browser_batch",
 	"browser_key",
 	"browser_scroll",
 	"browser_navigate",
@@ -348,8 +349,8 @@ func injectBrowserTabReferences(mgr *computeruse.Manager, raw json.RawMessage) j
 			b.WriteString("\n\n")
 		}
 		b.WriteString("[Modex Browser Target]\n")
-		b.WriteString("The user tagged these live browser tab(s). Use Modex browser MCP tools (browser_observe, browser_click, browser_type, browser_key, browser_scroll, browser_navigate, browser_wait, browser_select, browser_fill_form, browser_upload, browser_console, browser_network) targeting the exact tab_id below:\n")
-		b.WriteString("Tip: browser_observe is fast DOM-first (use full_text=true to read full articles/docs in 1 call; set include_screenshot=true only when visuals matter). browser_navigate/click/scroll already return a fresh snapshot.\n")
+		b.WriteString("The user tagged these live browser tab(s). Use Modex browser MCP tools (browser_observe, browser_click, browser_type, browser_batch, browser_key, browser_scroll, browser_navigate, browser_wait, browser_select, browser_fill_form, browser_upload, browser_console, browser_network) targeting the exact tab_id below:\n")
+		b.WriteString("Tip: browser_observe is fast DOM-first (use full_text=true to read full articles/docs in 1 call; set include_screenshot=true only when visuals matter). Use browser_type(submit=true) or browser_batch to chain multi-step actions in 1 turn.\n")
 		b.WriteString("If a click opens a new tab, follow the returned opened_tab_id (or call browser_tabs).\n")
 		for _, t := range tabs {
 			brand := computeruse.NormalizeBrowserBrand(t.Brand)
@@ -718,6 +719,16 @@ func handleComputerCommand(ctx context.Context, mgr *computeruse.Manager, cmd br
 			return nil, err
 		}
 		return mgr.ConnectBrowser(ctx, p.BrowserID)
+
+	case "computer/browser/reload_extension":
+		var p struct{}
+		if err := decodeStrictJSONObject(cmd.Params, &p, "computer/browser/reload_extension"); err != nil {
+			return nil, err
+		}
+		if err := mgr.ReloadBrowserExtension(ctx); err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": true, "reloading": true}, nil
 
 	case "computer/browser/pick":
 		var p struct {

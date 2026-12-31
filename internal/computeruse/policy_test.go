@@ -49,7 +49,7 @@ func TestConfigLoadSaveAndCorruptRecovery(t *testing.T) {
 	if warn != "" {
 		t.Fatalf("unexpected warning after valid save: %q", warn)
 	}
-	if !loaded.Enabled || loaded.Width != 1920 || loaded.StreamMaxFPS != 10 || loaded.StreamIdleFPS != 5 {
+	if !loaded.Enabled || loaded.Width != 1920 || loaded.StreamMaxFPS != 15 || loaded.StreamIdleFPS != 5 {
 		t.Fatalf("unexpected clamped config: %+v", loaded)
 	}
 
@@ -266,5 +266,37 @@ func TestDomainGuardAndSensitiveActionPhrases(t *testing.T) {
 	}
 	if _, ok := DetectSensitiveActionPhrase("Search docs"); ok {
 		t.Fatal("unexpected sensitive phrase hit for Search docs")
+	}
+}
+
+func TestExtensionTabCloseActionConfig(t *testing.T) {
+	def := DefaultConfig()
+	if def.ExtensionTabCloseAction != ExtensionTabCloseActionDetach {
+		t.Fatalf("expected default detach, got %q", def.ExtensionTabCloseAction)
+	}
+
+	upperClose := " CLOSE "
+	applied := def.Apply(ConfigPatch{ExtensionTabCloseAction: &upperClose})
+	if applied.ExtensionTabCloseAction != ExtensionTabCloseActionClose {
+		t.Fatalf("expected normalized close, got %q", applied.ExtensionTabCloseAction)
+	}
+
+	bogus := "yeet"
+	fallback := applied.Apply(ConfigPatch{ExtensionTabCloseAction: &bogus})
+	if fallback.ExtensionTabCloseAction != ExtensionTabCloseActionDetach {
+		t.Fatalf("expected bogus value to normalize to detach, got %q", fallback.ExtensionTabCloseAction)
+	}
+
+	// Legacy computeruse.json without extension_tab_close_action loads safely as detach.
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, configFileName), []byte(`{"enabled":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loaded, warn := LoadConfig(dir)
+	if warn != "" {
+		t.Fatalf("unexpected warn: %q", warn)
+	}
+	if !loaded.Enabled || loaded.ExtensionTabCloseAction != ExtensionTabCloseActionDetach {
+		t.Fatalf("expected legacy config to load enabled+detach, got %+v", loaded)
 	}
 }

@@ -50,6 +50,7 @@ internal fun HostComputerCard(
     modifier: Modifier = Modifier,
     onClearBrowserProfile: () -> Unit = {},
     onConnectBrowser: (String) -> Unit = {},
+    onReloadBrowserExtension: () -> Unit = {},
     onRegisterMcp: (String, Boolean) -> Unit = { _, _ -> },
 ) {
     if (!supported) return
@@ -308,6 +309,22 @@ internal fun HostComputerCard(
                         color = palette.warning,
                     )
                 }
+                if (state.browser.extensionConnected) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        FilledTonalButton(
+                            onClick = onReloadBrowserExtension,
+                            enabled = connected && !state.busy,
+                            shape = CircleShape,
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) {
+                            Text(tr("Reload extension", "Tải lại extension"), maxLines = 1)
+                        }
+                    }
+                }
             }
 
             HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
@@ -331,6 +348,33 @@ internal fun HostComputerCard(
                         onUpdateConfig(JSONObject().put("auto_takeover_sensitive", auto))
                     },
                 )
+                val closeActionMode = normalizeExtensionTabCloseAction(state.config.extensionTabCloseAction)
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        tr("Chrome tab × button", "Nút × trên tab Chrome"),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.text,
+                    )
+                    Text(
+                        tr("Internal browser tabs always close", "Tab trình duyệt nội bộ luôn đóng hẳn"),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.subtext,
+                    )
+                    ModexSegmentedControl(
+                        options = listOf(
+                            "detach" to tr("Stop sharing", "Ngắt chia sẻ"),
+                            "close" to tr("Close tab", "Đóng tab"),
+                        ),
+                        selected = closeActionMode,
+                        enabled = connected && !state.busy && state.hasLoadedStatus,
+                        onSelect = { mode ->
+                            if (mode != closeActionMode) {
+                                onUpdateConfig(JSONObject().put("extension_tab_close_action", mode))
+                            }
+                        },
+                    )
+                }
                 Text(
                     tr("Zero-Trust Domain Guard", "Bộ lọc tên miền Zero-Trust"),
                     style = MaterialTheme.typography.labelMedium,

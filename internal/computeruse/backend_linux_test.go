@@ -221,3 +221,31 @@ func itoa(n int) string {
 	}
 	return string(buf[i:])
 }
+
+func TestExtractMJPEGFrames(t *testing.T) {
+	f1 := []byte{0xFF, 0xD8, 0x01, 0x02, 0xFF, 0xD9}
+	f2 := []byte{0xFF, 0xD8, 0x03, 0x04, 0x05, 0xFF, 0xD9}
+	partial := []byte{0xFF, 0xD8, 0x06, 0x07}
+	stream := append([]byte("--boundary\r\n"), f1...)
+	stream = append(stream, []byte("\r\n--boundary\r\n")...)
+	stream = append(stream, f2...)
+	stream = append(stream, partial...)
+
+	frames, rest := extractMJPEGFrames(stream)
+	if len(frames) != 2 {
+		t.Fatalf("expected 2 complete frames, got %d", len(frames))
+	}
+	if string(frames[0]) != string(f1) || string(frames[1]) != string(f2) {
+		t.Fatalf("extracted frames mismatch: %x / %x", frames[0], frames[1])
+	}
+	if string(rest) != string(partial) {
+		t.Fatalf("expected trailing partial preserved, got %x", rest)
+	}
+
+	// Trailing incomplete frame larger than maxMJPEGBufferBytes must be dropped.
+	huge := append([]byte{0xFF, 0xD8}, make([]byte, maxMJPEGBufferBytes+10)...)
+	frames2, rest2 := extractMJPEGFrames(huge)
+	if len(frames2) != 0 || rest2 != nil {
+		t.Fatalf("expected oversized incomplete buffer dropped, got %d frames, rest=%d", len(frames2), len(rest2))
+	}
+}

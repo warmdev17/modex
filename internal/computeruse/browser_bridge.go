@@ -59,6 +59,9 @@ type extBridgeEnvelope struct {
 	PH           int             `json:"ph,omitempty"`
 	VW           int             `json:"vw,omitempty"`
 	VH           int             `json:"vh,omitempty"`
+	Data         string          `json:"data,omitempty"`
+	Width        int             `json:"width,omitempty"`
+	Height       int             `json:"height,omitempty"`
 }
 
 type extTabPayload struct {
@@ -117,9 +120,11 @@ type browserBridge struct {
 	onChange        func()
 	onTabOpened     func(childID, openerID, title, url string)
 	onTabClosed     func(tabID string)
-	onTabDetached   func(tabID, reason string)
-	onElementPicked func(tabID string, info cdpPickedElementInfo)
-	policyFn        func() ([]string, []string)
+	onTabDetached     func(tabID, reason string)
+	onElementPicked   func(tabID string, info cdpPickedElementInfo)
+	onScreencastFrame func(tabID, b64Data string, width, height int)
+	onLoadEvent       func(tabID string)
+	policyFn          func() ([]string, []string)
 
 	nextClientID atomic.Int64
 	nextReqID    atomic.Int64
@@ -413,6 +418,18 @@ func (bb *browserBridge) CloseTab(ctx context.Context, rawTabID string) error {
 	}
 	cl := bb.clientForTab(rawTabID)
 	_, err = bb.callClient(ctx, cl, "close_tab", map[string]any{"tab_id": numID})
+	if err == nil && cl != nil {
+		targetID := "ext:" + rawTabID
+		cl.mu.Lock()
+		filtered := cl.tabs[:0]
+		for _, t := range cl.tabs {
+			if t.ID != targetID {
+				filtered = append(filtered, t)
+			}
+		}
+		cl.tabs = filtered
+		cl.mu.Unlock()
+	}
 	return err
 }
 
@@ -455,6 +472,53 @@ func (bb *browserBridge) DetachAll(ctx context.Context) {
 		}
 		cl.mu.Unlock()
 	}
+}
+
+func (bb *browserBridge) StartScreencast(ctx context.Context, rawTabID string, quality, maxW, maxH int) error {
+	numID, err := strconv.Atoi(rawTabID)
+	if err != nil || numID <= 0 {
+		return fmt.Errorf("invalid extension tab_id: %s", rawTabID)
+	}
+	cl := bb.clientForTab(rawTabID)
+	_, err = bb.callClient(ctx, cl, "start_screencast", map[string]any{
+		"tab_id":     numID,
+		"quality":    quality,
+		"max_width":  maxW,
+		"max_height": maxH,
+	})
+	return err
+}
+
+func (bb *browserBridge) StopScreencast(ctx context.Context, rawTabID string) error {
+	numID, err := strconv.Atoi(rawTabID)
+	if err != nil || numID <= 0 {
+		return nil
+	}
+	cl := bb.clientForTab(rawTabID)
+	if cl == nil {
+		return nil
+	}
+	_, err = bb.callClient(ctx, cl, "stop_screencast", map[string]any{"tab_id": numID})
+	return err
+}
+
+func (bb *browserBridge) ReloadExtension(ctx context.Context) error {
+	bb.mu.Lock()
+	clients := make([]*bridgeClient, 0, len(bb.clients))
+	for _, cl := range bb.clients {
+		clients = append(clients, cl)
+	}
+	bb.mu.Unlock()
+	if len(clients) == 0 {
+		return errors.New("browser_extension_offline: Chrome Companion extension is not connected")
+	}
+	var firstErr error
+	for _, cl := range clients {
+		if _, err := bb.callClient(ctx, cl, "reload_extension", map[string]any{}); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
 }
 
 func (bb *browserBridge) Close() error {
@@ -704,6 +768,22 @@ func (bb *browserBridge) serveStream(r io.Reader, w io.Writer, closeFn func() er
 					VH:          env.VH,
 				}
 				go bb.onElementPicked(tabID, info)
+			}
+		case "screencast_frame":
+			if env.TabID > 0 && env.Data != "" && bb.onScreencastFrame != nil {
+				tabID := "ext:" + strconv.Itoa(env.TabID)
+				w, h := env.Width, env.Height
+				if w <= 0 {
+					w = DefaultWidth
+				}
+				if h <= 0 {
+					h = DefaultHeight
+				}
+				bb.onScreencastFrame(tabID, env.Data, w, h)
+			}
+		case "page_loaded":
+			if env.TabID > 0 && bb.onLoadEvent != nil {
+				bb.onLoadEvent("ext:" + strconv.Itoa(env.TabID))
 			}
 		case "detached":
 			if env.TabID > 0 {
